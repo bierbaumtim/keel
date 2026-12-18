@@ -851,3 +851,39 @@ restart_server:
 open_server:
   en: "Open %{name}"
   de: "%{name} öffnen"
+state_waiting:
+  en: "Waiting to build…"
+  de: "Wartet auf den Bau …"
+new_group:
+  en: "New group"
+  de: "Neue Gruppe"
+group_name:
+  en: "Group %{n}"
+  de: "Gruppe %{n}"
+start_all:
+  en: "Start all"
+  de: "Alle starten"
+stop_all:
+  en: "Stop all"
+  de: "Alle stoppen"
+add_server:
+  en: "Add server…"
+  de: "Server hinzufügen …"
+server_placeholder:
+  en: "Add which server?"
+  de: "Welchen Server hinzufügen?"
+delete_group:
+  en: "Delete group"
+  de: "Gruppe löschen"
+empty_group:
+  en: "No servers in this group yet."
+  de: "Noch keine Server in dieser Gruppe."
+maximize_tile:
+  en: "Maximize"
+  de: "Maximieren"
+restore_tile:
+  en: "Back to the grid"
+  de: "Zurück zum Raster"
+remove_from_group:
+  en: "Remove from group"
+  de: "Aus der Gruppe nehmen"

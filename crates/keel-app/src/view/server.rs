@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::mem;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -33,6 +34,8 @@ const MIN_SDK: u32 = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
     Stopped,
+    /// In line to be built; one build runs at a time.
+    Waiting,
     Building,
     Starting,
     Running,
@@ -44,7 +47,7 @@ impl State {
     pub fn active(self) -> bool {
         matches!(
             self,
-            State::Building | State::Starting | State::Running | State::Stopping
+            State::Waiting | State::Building | State::Starting | State::Running | State::Stopping
         )
     }
 
@@ -53,13 +56,16 @@ impl State {
             State::Stopped => None,
             State::Running => Some(Tone::Good),
             State::Failed(_) => Some(Tone::Bad),
-            State::Building | State::Starting | State::Stopping => Some(Tone::Warn),
+            State::Waiting | State::Building | State::Starting | State::Stopping => {
+                Some(Tone::Warn)
+            }
         }
     }
 
     pub fn label(self) -> String {
         match self {
             State::Stopped => t!("state_stopped").into(),
+            State::Waiting => t!("state_waiting").into(),
             State::Building => t!("state_building").into(),
             State::Starting => t!("state_starting").into(),
             State::Running => t!("state_running").into(),
@@ -84,6 +90,10 @@ pub struct Server {
     /// Tells the loops of an earlier start to end.
     generation: u64,
     restart: bool,
+    /// The place in the line of builds.
+    turn: u64,
+    /// Only the console: the grid draws its own header.
+    bare: bool,
     scroll: UniformListScrollHandle,
 }
 
@@ -101,6 +111,8 @@ impl Server {
             started: Instant::now(),
             generation: 0,
             restart: false,
+            turn: 0,
+            bare: false,
             scroll: UniformListScrollHandle::new(),
         }
     }
@@ -142,17 +154,33 @@ impl Server {
         cx.notify();
     }
 
-    /// Checks the SDK, builds and runs.
+    /// The place in the line of builds, while waiting for it.
+    pub fn turn(&self) -> Option<u64> {
+        (self.state == State::Waiting).then_some(self.turn)
+    }
+
+    /// Gets in line; the app calls [`Server::begin`] when it is this one's turn.
     pub fn start(&mut self, cx: &mut Context<Self>) {
         if self.state.active() {
             return;
         }
+        static TURNS: AtomicU64 = AtomicU64::new(0);
+        self.turn = TURNS.fetch_add(1, Ordering::Relaxed);
         self.generation += 1;
-        let generation = self.generation;
         self.lines.clear();
         self.ports.clear();
         self.secure.clear();
         self.output = Some(channel());
+        self.state = State::Waiting;
+        cx.notify();
+    }
+
+    /// Checks the SDK, builds and runs.
+    pub fn begin(&mut self, cx: &mut Context<Self>) {
+        if self.state != State::Waiting {
+            return;
+        }
+        let generation = self.generation;
         self.state = State::Building;
         cx.notify();
 
@@ -262,8 +290,8 @@ impl Server {
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         let Some(task) = self.task.take() else {
-            // Still looking for the SDK.
-            if self.state == State::Building {
+            // In line, or still looking for the SDK.
+            if matches!(self.state, State::Waiting | State::Building) {
                 self.generation += 1;
                 self.state = State::Stopped;
                 cx.notify();
@@ -313,6 +341,19 @@ impl Server {
             self.lines.pop_front();
         }
         self.lines.push_back(line);
+    }
+
+    /// The same server is shown with a header in its tab and without in a grid.
+    pub fn set_bare(&mut self, bare: bool, cx: &mut Context<Self>) {
+        if self.bare != bare {
+            self.bare = bare;
+            cx.notify();
+        }
+    }
+
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.lines.clear();
+        cx.notify();
     }
 
     pub fn text(&self) -> String {
@@ -416,10 +457,7 @@ impl Render for Server {
                 .child(
                     button("clear", Lucide::Trash, t!("clear").into())
                         .off_if(self.lines.is_empty())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.lines.clear();
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
                 ),
         );
         // The width of the list is taken from one row.
@@ -437,6 +475,9 @@ impl Render for Server {
         .flex_1()
         .font_family(cx.theme().mono_font_family.clone())
         .text_sm();
+        if self.bare {
+            return v_flex().size_full().child(console).into_any_element();
+        }
         v_flex()
             .size_full()
             .gap_2()
@@ -449,5 +490,6 @@ impl Render for Server {
                 ),
             )
             .child(panel(cx).flex_1().min_h_0().child(console))
+            .into_any_element()
     }
 }

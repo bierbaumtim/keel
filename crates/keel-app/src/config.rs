@@ -51,6 +51,14 @@ impl ServerEntry {
     }
 }
 
+/// Servers shown together, as one tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerGroup {
+    pub name: String,
+    /// Project files.
+    pub servers: Vec<PathBuf>,
+}
+
 /// A page open in the window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tab {
@@ -59,6 +67,8 @@ pub enum Tab {
     Repo(PathBuf),
     /// A project file.
     Server(PathBuf),
+    /// A group of servers, by name.
+    Group(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85,6 +95,7 @@ pub struct Config {
     /// The folders projects were searched in.
     pub server_roots: Vec<PathBuf>,
     pub servers: Vec<ServerEntry>,
+    pub groups: Vec<ServerGroup>,
     /// The `dotnet` to use instead of the one on the `PATH`.
     pub dotnet: Option<String>,
     /// The sizes dragged dividers were left at, the same for every repository.
@@ -108,6 +119,7 @@ impl Default for Config {
             repos: Vec::new(),
             server_roots: Vec::new(),
             servers: Vec::new(),
+            groups: Vec::new(),
             dotnet: None,
             panes: BTreeMap::new(),
         }
@@ -222,6 +234,10 @@ mod tests {
             active_tab: 1,
             sidebar_hidden: true,
             panes: [("sidebar".into(), 312.5)].into(),
+            groups: vec![ServerGroup {
+                name: "All".into(),
+                servers: vec!["/s/Api/Api.csproj".into()],
+            }],
             servers_collapsed: true,
             server_roots: vec!["/s".into()],
             servers: vec![ServerEntry {

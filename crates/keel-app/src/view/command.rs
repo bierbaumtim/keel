@@ -34,12 +34,25 @@ pub(super) enum Cmd {
     AddProjects,
     RescanProjects,
     Server(std::path::PathBuf, ServerAction),
+    NewGroup,
+    Group(String, ServerAction),
+    AddToGroup(String, std::path::PathBuf),
 }
 
 pub(super) struct Entry {
     label: String,
     shortcut: Option<String>,
     command: Cmd,
+}
+
+impl Entry {
+    pub(super) fn new(label: String, command: Cmd) -> Self {
+        Self {
+            label,
+            shortcut: None,
+            command,
+        }
+    }
 }
 
 pub(super) struct Palette {
@@ -138,6 +151,17 @@ impl Keel {
             let label = t!("open_server", name = name).into();
             add(label, None, Cmd::Open(Tab::Server(server.path.clone())));
         }
+        add(t!("new_group").into(), None, Cmd::NewGroup);
+        for group in &self.config.groups {
+            let name = &group.name;
+            let command = |action| Cmd::Group(name.clone(), action);
+            let label = t!("open_server", name = name).into();
+            add(label, None, Cmd::Open(Tab::Group(name.clone())));
+            let label = t!("start_server", name = name).into();
+            add(label, None, command(ServerAction::Start));
+            let label = t!("stop_server", name = name).into();
+            add(label, None, command(ServerAction::Stop));
+        }
         entries
     }
 
@@ -147,7 +171,7 @@ impl Keel {
         self.show_palette(entries, placeholder, window, cx);
     }
 
-    fn show_palette(
+    pub(super) fn show_palette(
         &mut self,
         entries: Vec<Entry>,
         placeholder: String,
@@ -235,6 +259,9 @@ impl Keel {
             Cmd::ToggleRepositories => self.toggle_repositories(cx),
             // The list of what was found is shown on the overview.
             Cmd::Server(path, action) => self.server_action(&path, action, cx),
+            Cmd::NewGroup => self.new_group(window, cx),
+            Cmd::Group(name, action) => self.group_action(&name, action, cx),
+            Cmd::AddToGroup(name, path) => self.add_to_group(&name, path, cx),
             Cmd::AddProjects => {
                 if !self.scanning && self.pending.is_none() {
                     self.open_tab(Tab::Overview, window, cx);
@@ -340,6 +367,9 @@ impl Keel {
             .context_stack()
             .iter()
             .any(|context| context.contains("Input"));
+        if key == "escape" && self.maximized.take().is_some() {
+            cx.notify();
+        }
         match repo {
             Some(view) if key == "escape" => {
                 view.update(cx, |view, cx| view.escape(cx));

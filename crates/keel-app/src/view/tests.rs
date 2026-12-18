@@ -613,7 +613,9 @@ async fn runs_a_server_and_asks_before_quitting(cx: &mut TestAppContext) {
         format!(
             r#"#!/bin/sh
 [ "$1" = --version ] && {{ echo 8.0.100; exit 0; }}
-[ "$1" = build ] && {{ echo built; exit 0; }}
+[ "$1" = build ] && {{ sleep 0.3; echo built; exit 0; }}
+# A second project: a service without a port.
+case "$3" in *Worker*) exec sleep 30;; esac
 printf '\033[32minfo\033[0m: listening on https://localhost:{port}\n'
 /usr/bin/nc -l 127.0.0.1 {port} &
 wait
@@ -707,5 +709,81 @@ wait
     until(cx, &|state, ports| state == State::Stopped && ports == 0);
     frame(cx);
     view.update(cx, |keel, cx| assert!(keel.may_close(cx)));
+
+    // A group starts all of its servers, building one after another.
+    let worker = root.join("Worker.csproj");
+    std::fs::write(&worker, "").unwrap();
+    let name = cx
+        .update_window(window, |_, window, cx| {
+            view.update(cx, |keel, cx| {
+                keel.config.servers.push(crate::config::ServerEntry {
+                    path: worker.clone(),
+                    root: root.clone(),
+                });
+                keel.new_group(window, cx);
+                let name = keel.config.groups[0].name.clone();
+                keel.add_to_group(&name, project.clone(), cx);
+                keel.add_to_group(&name, worker.clone(), cx);
+                keel.rename_group(&name, "Backend", cx);
+                keel.rename_group("Backend", "  ", cx);
+                assert_eq!(
+                    keel.tabs[keel.active],
+                    crate::config::Tab::Group("Backend".into())
+                );
+                "Backend".to_owned()
+            })
+        })
+        .unwrap();
+    frame(cx);
+    view.update(cx, |keel, cx| {
+        keel.group_action(&name, ServerAction::Start, cx)
+    });
+    cx.run_until_parked();
+    let states = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let keel = view.read(cx);
+            [&project, &worker].map(|path| keel.server_state(path, cx))
+        })
+    };
+    assert_eq!(states(cx), [State::Building, State::Waiting]);
+    let both = |cx: &mut TestAppContext, wanted: [State; 2]| {
+        for _ in 0..600 {
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+            let now = states(cx);
+            assert!(
+                now.iter().filter(|s| **s == State::Building).count() < 2,
+                "two builds at once"
+            );
+            if now == wanted {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("servers never got there: {:?}", states(cx));
+    };
+    // The one without a port counts as starting until it has had its time.
+    both(cx, [State::Running, State::Starting]);
+    frame(cx);
+    view.update(cx, |keel, cx| {
+        keel.maximized = Some(worker.clone());
+        cx.notify();
+    });
+    frame(cx);
+    view.update(cx, |keel, cx| {
+        keel.group_action(&name, ServerAction::Stop, cx)
+    });
+    both(cx, [State::Stopped, State::Stopped]);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| keel.delete_group("Backend", window, cx))
+    })
+    .unwrap();
+    let saved = crate::config::Config::load(&root.join("config.toml")).unwrap();
+    assert!(saved.groups.is_empty());
+    assert!(
+        !saved
+            .tabs
+            .contains(&crate::config::Tab::Group("Backend".into()))
+    );
     std::fs::remove_dir_all(root).unwrap();
 }

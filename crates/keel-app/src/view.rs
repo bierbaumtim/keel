@@ -1,6 +1,7 @@
 mod ansi;
 mod clone;
 mod command;
+mod group;
 mod prompt;
 mod render;
 mod repo;
@@ -147,6 +148,10 @@ pub struct Keel {
     repo_tabs: std::collections::HashMap<PathBuf, (Entity<repo::RepoView>, [Subscription; 4])>,
     /// Projects that were opened or started, by project file.
     servers: std::collections::HashMap<PathBuf, (Entity<server::Server>, Subscription)>,
+    /// The server that fills its group's tab for now.
+    maximized: Option<PathBuf>,
+    /// The group being renamed, and the field for it.
+    renaming: Option<(String, Entity<InputState>, Subscription)>,
     /// The loop that asks for ports is running.
     watching_ports: bool,
     /// Asked whether to stop the servers and quit.
@@ -168,6 +173,7 @@ fn restore_tabs(config: &Config, there: impl Fn(&Path) -> bool) -> (Vec<shell::T
             shell::Tab::Server(path) => {
                 !config.servers.iter().any(|server| &server.path == path) || !there(path)
             }
+            shell::Tab::Group(name) => !config.groups.iter().any(|group| &group.name == name),
             _ => false,
         };
         if !gone && !tabs.contains(tab) {
@@ -297,6 +303,8 @@ impl Keel {
             active,
             repo_tabs: Default::default(),
             servers: Default::default(),
+            maximized: None,
+            renaming: None,
             watching_ports: false,
             quit_asked: false,
             quitting: false,
@@ -772,6 +780,11 @@ impl Keel {
             self.close_tab(index, window, cx);
         }
         self.config.servers.retain(|server| server.path != path);
+        for group in &mut self.config.groups {
+            group.servers.retain(|server| server != path);
+        }
+        // It may have been the one building.
+        self.build_next(cx);
         // As with repositories, a folder with nothing left in it is forgotten.
         let servers = &self.config.servers;
         self.config

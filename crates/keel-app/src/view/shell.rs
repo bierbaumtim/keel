@@ -279,6 +279,7 @@ impl Keel {
         match tab {
             Tab::Overview => t!("overview").into(),
             Tab::Settings => t!("settings").into(),
+            Tab::Group(name) => name.clone(),
             Tab::Server(path) => path
                 .file_stem()
                 .unwrap_or_default()
@@ -458,7 +459,47 @@ impl Keel {
                     })
             })
             .collect();
-        let server_items = std::iter::once(add_projects).chain(servers);
+        let new_group = SidebarMenuItem::new(t!("new_group").to_string())
+            .cursor_pointer()
+            .icon(IconName::Plus)
+            .on_click(cx.listener(|this, _, window, cx| this.new_group(window, cx)));
+        let groups: Vec<_> = self
+            .config
+            .groups
+            .iter()
+            .map(|group| {
+                let tab = Tab::Group(group.name.clone());
+                let (name, view) = (group.name.clone(), view.clone());
+                let total = group.servers.len();
+                let running = group
+                    .servers
+                    .iter()
+                    .filter(|path| self.server_state(path, cx).active())
+                    .count();
+                SidebarMenuItem::new(group.name.clone())
+                    .id(SharedString::from(format!("group {}", group.name)))
+                    .cursor_pointer()
+                    .icon(IconName::LayoutDashboard)
+                    .active(shown == Some(&tab))
+                    .suffix(move |_, _| div().text_xs().child(format!("{running}/{total}")))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_tab(tab.clone(), window, cx);
+                    }))
+                    .context_menu(move |menu, _, _| {
+                        let (name, view) = (name.clone(), view.clone());
+                        menu.item(PopupMenuItem::new(t!("delete_group").to_string()).on_click(
+                            move |_, window, cx| {
+                                let _ = view
+                                    .update(cx, |this, cx| this.delete_group(&name, window, cx));
+                            },
+                        ))
+                    })
+            })
+            .collect();
+        let server_items = std::iter::once(add_projects)
+            .chain(servers)
+            .chain([new_group])
+            .chain(groups);
 
         Sidebar::new("navigation")
             .w_full()
@@ -764,10 +805,17 @@ impl Render for Keel {
                 .into_any_element(),
             Some(Tab::Overview) => self.overview(cx),
             Some(Tab::Settings) => self.settings(cx),
+            Some(Tab::Group(name)) => {
+                let name = name.clone();
+                self.group_tab(&name, cx)
+            }
             Some(Tab::Server(path)) => {
                 let path = path.clone();
                 match self.server(&path, cx) {
-                    Some(server) => server.into_any_element(),
+                    Some(server) => {
+                        server.update(cx, |server, cx| server.set_bare(false, cx));
+                        server.into_any_element()
+                    }
                     None => div()
                         .child(t!("loading_env").to_string())
                         .into_any_element(),

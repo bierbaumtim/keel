@@ -48,6 +48,7 @@ impl Keel {
             if this.quitting && this.running_servers(cx) == 0 {
                 cx.quit();
             }
+            this.build_next(cx);
             cx.notify();
         });
         self.servers
@@ -81,6 +82,23 @@ impl Keel {
             .values()
             .filter(|(server, _)| server.read(cx).state().active())
             .count()
+    }
+
+    /// Lets the server that has waited longest build, once no other does, so
+    /// that shared libraries are not written by two builds at once.
+    // shortcut: a build being stopped no longer counts, so the next one starts
+    // while it still shuts down; track it if their writes ever collide.
+    pub(super) fn build_next(&self, cx: &mut Context<Self>) {
+        let servers = || self.servers.values().map(|(server, _)| server);
+        if self.quitting || servers().any(|server| server.read(cx).state() == State::Building) {
+            return;
+        }
+        let next = servers()
+            .filter_map(|server| Some((server.read(cx).turn()?, server.clone())))
+            .min_by_key(|(turn, _)| *turn);
+        if let Some((_, server)) = next {
+            server.update(cx, |server, cx| server.begin(cx));
+        }
     }
 
     /// One question to the system for all servers.
