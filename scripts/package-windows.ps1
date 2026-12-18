@@ -8,8 +8,10 @@ $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "target" }
 $folder = Join-Path $env:LOCALAPPDATA "Programs\Keel"
 New-Item -ItemType Directory -Force $folder | Out-Null
 Copy-Item (Join-Path $target "release\keel.exe") $folder -Force
+Copy-Item "assets\keel.ico" $folder -Force
 $menu = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Keel.lnk"
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($menu)
 $shortcut.TargetPath = Join-Path $folder "keel.exe"
+$shortcut.IconLocation = Join-Path $folder "keel.ico"
 $shortcut.Save()
 Write-Host "Installed to $folder"
