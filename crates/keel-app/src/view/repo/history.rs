@@ -36,15 +36,19 @@ pub enum Page {
     Tags,
     Stashes,
     Remotes,
+    Worktrees,
+    Submodules,
 }
 
-const PAGES: [Page; 6] = [
+const PAGES: [Page; 8] = [
     Page::Changes,
     Page::History,
     Page::Branches,
     Page::Tags,
     Page::Stashes,
     Page::Remotes,
+    Page::Worktrees,
+    Page::Submodules,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -91,6 +95,8 @@ pub enum Purpose {
     Stash,
     AddRemote,
     RenameRemote(String),
+    /// Branch and folder of a new worktree.
+    Worktree,
     /// New address of the remote.
     RemoteUrl(String),
 }
@@ -101,7 +107,7 @@ pub struct Ask {
     /// Message of a tag, address of a new remote.
     pub note: Entity<InputState>,
     /// Switch to the new branch, or stash untracked files too.
-    option: bool,
+    pub option: bool,
     _enter: Subscription,
 }
 
@@ -178,6 +184,16 @@ impl History {
     }
 
     /// The file of a commit or stash that is shown.
+    /// The commit of the file on display, and what it did to it.
+    pub fn shown_revision(&self) -> Option<(String, Option<keel_git::Kind>)> {
+        let opened = self.opened.as_ref()?;
+        let (source, change) = opened.files.get(opened.file?)?;
+        match source {
+            Source::Revision { rev, .. } => Some((rev.clone(), change.staged)),
+            Source::Work(_) => None,
+        }
+    }
+
     pub fn shown_path(&self) -> Option<PathBuf> {
         let opened = self.opened.as_ref()?;
         Some(opened.files.get(opened.file?)?.1.path.clone())
@@ -186,7 +202,7 @@ impl History {
 
 /// `2026-03-09`, in UTC.
 // shortcut: no local time zone, take a date library once times matter.
-fn date(seconds: i64) -> String {
+pub(super) fn date(seconds: i64) -> String {
     let days = seconds.div_euclid(86_400) + 719_468;
     let era = days.div_euclid(146_097);
     let day_of_era = days.rem_euclid(146_097);
@@ -270,8 +286,9 @@ impl RepoView {
 
     pub(super) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.history.page == page {
-            return;
+            return self.close_inspect(cx);
         }
+        self.inspect = None;
         self.history.page = page;
         self.history.opened = None;
         self.selected = None;
@@ -320,6 +337,13 @@ impl RepoView {
                         .into_iter()
                         .map(|change| (source.clone(), change))
                         .collect::<Vec<_>>())
+                };
+                let parent = match parent {
+                    Some(parent) => Some(parent),
+                    None => git
+                        .log(&repo, &[], &Search::Hash(oid.clone()), 1)?
+                        .first()
+                        .and_then(|commit| commit.parents.first().cloned()),
                 };
                 let mut files = list(parent, oid.clone())?;
                 // Untracked files of a stash live in a commit of their own.
@@ -378,6 +402,11 @@ impl RepoView {
             let old = old.clone();
             name.update(cx, |name, cx| name.set_value(old, window, cx));
         }
+        // Beside the repository; the branch name is added by hand.
+        if purpose == Purpose::Worktree {
+            let beside = format!("{}-", self.path.display());
+            note.update(cx, |note, cx| note.set_value(beside, window, cx));
+        }
         name.update(cx, |name, cx| name.focus(window, cx));
         let enter = cx.subscribe(&name, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -402,7 +431,7 @@ impl RepoView {
         let note = ask.note.read(cx).value().trim().to_owned();
         // Only a stash may go without a name.
         if name.is_empty() && ask.purpose != Purpose::Stash
-            || note.is_empty() && ask.purpose == Purpose::AddRemote
+            || note.is_empty() && matches!(ask.purpose, Purpose::AddRemote | Purpose::Worktree)
         {
             return;
         }
@@ -418,6 +447,7 @@ impl RepoView {
                 Purpose::Tag(rev) => git.create_tag(repo, &name, rev, &note),
                 Purpose::Stash => git.stash_save(repo, &name, option),
                 Purpose::AddRemote => git.add_remote(repo, &name, &note),
+                Purpose::Worktree => git.add_worktree(repo, &note, &name, option),
                 Purpose::RenameRemote(old) => git.rename_remote(repo, old, &name),
                 Purpose::RemoteUrl(remote) => git.set_remote_url(repo, remote, &name),
             },
@@ -465,6 +495,8 @@ impl RepoView {
             t!("page_tags"),
             t!("page_stashes", n = self.stash_list().len()),
             t!("page_remotes"),
+            t!("page_worktrees", n = self.worktrees().len()),
+            t!("page_submodules", n = self.submodules().len()),
         ];
         TabBar::new("pages")
             .segmented()
@@ -1200,6 +1232,7 @@ impl RepoView {
             Purpose::Tag(_) => (t!("ask_tag"), None),
             Purpose::Stash => (t!("ask_stash"), Some(t!("with_untracked"))),
             Purpose::AddRemote => (t!("ask_remote_name"), None),
+            Purpose::Worktree => (t!("ask_branch"), Some(t!("new_branch_option"))),
             Purpose::RenameRemote(_) => (t!("ask_remote_rename"), None),
             Purpose::RemoteUrl(_) => (t!("ask_remote_url"), None),
         };
@@ -1218,6 +1251,7 @@ impl RepoView {
                 match ask.purpose {
                     Purpose::Tag(_) => Some(t!("tag_message")),
                     Purpose::AddRemote => Some(t!("ask_remote_url")),
+                    Purpose::Worktree => Some(t!("ask_folder")),
                     _ => None,
                 }
                 .map(|label| {

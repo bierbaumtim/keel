@@ -42,6 +42,10 @@ pub struct Snapshot {
     pub last_fetch: Option<SystemTime>,
     /// Local and remote branch names, without the remote's name.
     pub branches: Vec<String>,
+    /// Submodules not checked out.
+    pub submodules_missing: u32,
+    /// Submodules on another commit than recorded, or with changes.
+    pub submodules_changed: u32,
 }
 
 impl Git {
@@ -68,7 +72,12 @@ impl Git {
         let mut branches: Vec<String> = self.refs(repo)?.into_iter().map(|r| r.branch).collect();
         branches.sort();
         branches.dedup();
+        // A broken `.gitmodules` must not hide the rest of the repository.
+        let submodules = self.submodules(repo).unwrap_or_default();
+        let count = |state| submodules.iter().filter(|one| one.state == state).count() as u32;
         Ok(Snapshot {
+            submodules_missing: count(crate::SubmoduleState::Missing),
+            submodules_changed: count(crate::SubmoduleState::Changed),
             status: self.status(repo).map_err(|error| error.to_string())??,
             operation: operation(&git_dir),
             last_fetch: fetched(&git_dir).max(fetched(&common_dir)),

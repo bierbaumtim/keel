@@ -6,6 +6,7 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowOptions};
 use keel_git::{Action, Git, Outcome, Question, Skip};
 
+use super::repo::Request;
 use super::shell::Tab;
 use super::{Keel, Setup};
 use crate::model::Job;
@@ -224,6 +225,70 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
             keel.open_tab(Tab::Overview, window, cx);
         });
         window.render_frame(cx);
+    })
+    .unwrap();
+
+    // What a repository tab asks of the window: a worktree joins the list
+    // below its repository, and leaves it again when removed.
+    let tree = root.join("tree");
+    git(
+        &b,
+        &["worktree", "add", "-q", "-b", "t", tree.to_str().unwrap()],
+    );
+    let tree = keel_git::normalize(&tree);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| {
+            keel.open_tab(Tab::Repo(b.clone()), window, cx)
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let repo_view = cx.update(|cx| view.read(cx).repo_tabs[&b].0.clone());
+    repo_view.update(cx, |_, cx| {
+        cx.emit(Request::OpenWorktree {
+            path: tree.clone(),
+            main: b.clone(),
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let keel = view.read(cx);
+        let row = keel.rows.iter().find(|row| row.entry.path == tree).unwrap();
+        assert_eq!(row.entry.main.as_ref(), Some(&b));
+        assert_eq!(keel.tabs[keel.active], Tab::Repo(tree.clone()));
+    });
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| {
+            keel.open_tab(Tab::Repo(b.clone()), window, cx)
+        });
+    })
+    .unwrap();
+    repo_view.update(cx, |_, cx| cx.emit(Request::RemovedWorktree(tree.clone())));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let keel = view.read(cx);
+        assert!(keel.rows.iter().all(|row| row.entry.path != tree));
+        assert!(!keel.tabs.contains(&Tab::Repo(tree.clone())));
+        assert_eq!(keel.tabs[keel.active], Tab::Repo(b.clone()));
+    });
+
+    let fresh = root.join("fresh");
+    std::fs::create_dir(&fresh).unwrap();
+    let fresh = keel_git::normalize(&fresh);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| keel.init_folder(fresh.clone(), window, cx));
+    })
+    .unwrap();
+    wait(cx, &view, |keel| {
+        keel.tabs.contains(&Tab::Repo(fresh.clone()))
+            && keel.rows.iter().any(|row| row.entry.path == fresh)
+    });
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| {
+            keel.close_tab(keel.active, window, cx);
+            keel.rows.retain(|row| row.entry.path != fresh);
+            keel.arrange(cx);
+        });
     })
     .unwrap();
 

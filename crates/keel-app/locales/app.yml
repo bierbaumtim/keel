@@ -584,3 +584,108 @@ view_tree:
 view_list:
   en: 'List'
   de: 'Liste'
+blame_of:
+  en: 'Blame: %{file}'
+  de: 'Blame: %{file}'
+history_of:
+  en: 'History of %{file}'
+  de: 'Historie von %{file}'
+file_history:
+  en: 'History'
+  de: 'Historie'
+close:
+  en: 'Close'
+  de: 'Schließen'
+not_committed:
+  en: 'Not committed yet'
+  de: 'Noch nicht committet'
+worktree_main:
+  en: 'main tree'
+  de: 'Hauptbaum'
+worktree_current:
+  en: 'open here'
+  de: 'hier geöffnet'
+worktree_locked:
+  en: 'locked'
+  de: 'gesperrt'
+worktree_missing:
+  en: 'folder missing'
+  de: 'Ordner fehlt'
+open:
+  en: 'Open'
+  de: 'Öffnen'
+lock:
+  en: 'Lock'
+  de: 'Sperren'
+unlock:
+  en: 'Unlock'
+  de: 'Entsperren'
+new_worktree:
+  en: 'New worktree…'
+  de: 'Neuer Worktree…'
+prune_worktrees:
+  en: 'Prune missing'
+  de: 'Fehlende aufräumen'
+page_worktrees:
+  en: 'Worktrees (%{n})'
+  de: 'Worktrees (%{n})'
+page_submodules:
+  en: 'Submodules (%{n})'
+  de: 'Submodule (%{n})'
+new_branch_option:
+  en: 'Create this as a new branch'
+  de: 'Als neuen Branch anlegen'
+ask_folder:
+  en: 'Folder of the worktree'
+  de: 'Ordner des Worktrees'
+confirm_remove_worktree:
+  en: 'Remove the worktree? Its folder %{folder} is deleted.'
+  de: 'Worktree entfernen? Sein Ordner %{folder} wird gelöscht.'
+confirm_force_worktree:
+  en: 'Git refuses: the worktree has changes or is locked. Delete %{folder} anyway? Uncommitted and untracked files are lost for good.'
+  de: 'Git verweigert: Der Worktree hat Änderungen oder ist gesperrt. %{folder} trotzdem löschen? Nicht committete und unversionierte Dateien sind endgültig verloren.'
+submodule_missing:
+  en: 'not checked out'
+  de: 'nicht ausgecheckt'
+submodule_changed:
+  en: 'changed or on another commit'
+  de: 'geändert oder auf anderem Stand'
+submodule_clean:
+  en: 'up to date'
+  de: 'aktuell'
+open_as_repo:
+  en: 'Open as repository'
+  de: 'Als Repo öffnen'
+update_submodules:
+  en: 'Update submodules'
+  de: 'Submodule aktualisieren'
+no_submodules:
+  en: 'This repository has no submodules.'
+  de: 'Dieses Repo hat keine Submodule.'
+submodules_missing:
+  en: '%{n} submodules missing'
+  de: '%{n} Submodule fehlen'
+submodules_changed:
+  en: '%{n} submodules changed'
+  de: '%{n} Submodule geändert'
+clone_action:
+  en: 'Clone…'
+  de: 'Klonen…'
+clone_url:
+  en: 'Address'
+  de: 'Adresse'
+clone_folder:
+  en: 'Into folder'
+  de: 'In Ordner'
+clone_name:
+  en: 'Folder name (from the address if empty)'
+  de: 'Ordnername (sonst aus der Adresse)'
+choose_folder:
+  en: 'Choose folder…'
+  de: 'Ordner wählen…'
+clone_needs:
+  en: 'An address and an existing folder are needed.'
+  de: 'Adresse und ein vorhandener Ordner werden gebraucht.'
+init_action:
+  en: 'Init…'
+  de: 'Init…'

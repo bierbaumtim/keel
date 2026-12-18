@@ -14,9 +14,13 @@ pub enum PullMode {
 /// Something that can be done to many repositories at once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    Fetch { prune: bool },
+    Fetch {
+        prune: bool,
+    },
     Pull(PullMode),
     Switch(String),
+    /// Also checks out submodules that are missing.
+    UpdateSubmodules,
 }
 
 /// Why a repository was left alone.
@@ -87,6 +91,7 @@ impl Git {
             Action::Fetch { prune } => self.fetch_all(repo, *prune),
             Action::Pull(mode) => self.pull(repo, *mode),
             Action::Switch(branch) => self.switch(repo, branch),
+            Action::UpdateSubmodules => self.update_submodules(repo),
         };
         result.unwrap_or_else(|Stop(outcome)| outcome)
     }
@@ -94,6 +99,15 @@ impl Git {
     fn fetch_all(&self, repo: &Path, prune: bool) -> Result<Outcome, Stop> {
         let prune = if prune { "--prune" } else { "--no-prune" };
         Ok(finish(self.remote(repo, &["fetch", "--all", prune])?))
+    }
+
+    fn update_submodules(&self, repo: &Path) -> Result<Outcome, Stop> {
+        let args = ["submodule", "update", "--init", "--recursive"];
+        // Without a way to cancel it, a stalled download must not hang for hours.
+        Ok(finish(match self.can_cancel() {
+            true => self.remote_long(repo, &args)?,
+            false => self.remote(repo, &args)?,
+        }))
     }
 
     /// The status, unless the repository must not be touched.

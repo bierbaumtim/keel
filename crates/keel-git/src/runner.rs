@@ -18,6 +18,9 @@ pub const PROMPT_MARKER: &str = "keel-askpass: ";
 
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
+/// For clones and submodules, which may rightly take hours; they can be
+/// cancelled.
+const LONG_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
 
 #[derive(Debug)]
 pub struct GitOutput {
@@ -125,6 +128,10 @@ impl Git {
         }
     }
 
+    pub(crate) fn can_cancel(&self) -> bool {
+        self.cancel.is_some()
+    }
+
     /// A runner that asks for SSH key passphrases instead of refusing them.
     pub fn with_asker(&self, asker: Asker) -> Self {
         Self {
@@ -186,6 +193,13 @@ impl Git {
     ) -> Result<GitOutput, GitError> {
         let command = self.command(Some(repo), args);
         self.exec_asking(command, input, LOCAL_TIMEOUT, None)
+    }
+
+    /// Like [`Git::remote`], for what downloads whole repositories.
+    pub(crate) fn remote_long(&self, repo: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
+        let mut command = self.command(Some(repo), args);
+        let server = self.set_askpass(&mut command, repo)?;
+        self.exec_asking(command, None, LONG_TIMEOUT, server.as_ref())
     }
 
     /// Like [`Git::remote`], with more environment variables.

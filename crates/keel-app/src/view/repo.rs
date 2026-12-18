@@ -3,6 +3,7 @@
 
 mod align;
 mod edit;
+mod extra;
 mod graph;
 mod history;
 mod merge;
@@ -20,12 +21,14 @@ use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
 use keel_git::{
     Action, Apply, Area, Change, Commit, Git, Kind, Line, Operation, Proceed, PullMode, Reference,
-    Remote, Reset, Search, Snapshot, Stash, lines_between,
+    Remote, Reset, Search, Snapshot, Stash, Submodule, Worktree, lines_between,
 };
 use rust_i18n::t;
 
 use super::render::{action_name, outcome_detail, outcome_name};
 use super::viewer::{self, Content, Source, Versions};
+
+pub use extra::Request;
 
 /// Tree or list was chosen for the file lists.
 pub struct ListMode(pub bool);
@@ -45,6 +48,8 @@ struct State {
     refs: Result<Vec<Reference>, String>,
     stashes: Result<Vec<Stash>, String>,
     remotes: Result<Vec<Remote>, String>,
+    worktrees: Result<Vec<Worktree>, String>,
+    submodules: Result<Vec<Submodule>, String>,
     /// Names of the two sides, while something conflicts or runs.
     sides: Option<(String, String)>,
     /// What git has ready as the next commit message.
@@ -85,6 +90,8 @@ enum Confirm {
     /// The incoming side if true.
     TakeSide(PathBuf, bool),
     Rebase(String, String),
+    /// Forced if true.
+    RemoveWorktree(PathBuf, bool),
 }
 
 pub struct RepoView {
@@ -124,6 +131,7 @@ pub struct RepoView {
     merge: Option<merge::MergeDialog>,
     rebase: Option<merge::Rebase>,
     conflict: Option<merge::Conflict>,
+    inspect: Option<extra::Inspect>,
     /// The pending message last put into the commit field.
     prefilled: Option<String>,
     _message_events: Subscription,
@@ -185,6 +193,7 @@ impl RepoView {
             merge: None,
             rebase: None,
             conflict: None,
+            inspect: None,
             prefilled: None,
             _message_events: events,
         };
@@ -208,6 +217,8 @@ impl RepoView {
                 refs: git.references(&path),
                 stashes: git.stashes(&path),
                 remotes: git.remotes(&path),
+                worktrees: git.worktrees(&path),
+                submodules: git.submodules(&path),
                 commits: query.map(|query| {
                     let commits = git.log(&path, &query.refs, &query.search, query.limit)?;
                     // Search results are not connected, so they get no graph.
@@ -248,7 +259,7 @@ impl RepoView {
                 match kept {
                     Some((path, area)) => this.select(path, area, cx),
                     // A commit or stash on display stays as it is.
-                    None if this.history.opened.is_some() => {}
+                    None if this.history.opened.is_some() || this.inspect.is_some() => {}
                     None => {
                         this.content = None;
                         this.text = None;
@@ -521,6 +532,7 @@ impl RepoView {
             Some(Confirm::Rebase(onto, _)) => {
                 self.may_conflict(cx, move |git, repo| git.rebase(repo, &onto))
             }
+            Some(Confirm::RemoveWorktree(path, force)) => self.remove_worktree(path, force, cx),
             Some(Confirm::Overwrite(path)) => self.save_edit(path, true, cx),
             Some(Confirm::DropEdits(path)) => {
                 self.editors.remove(&path);
@@ -618,6 +630,14 @@ impl RepoView {
                 t!("confirm_take_side", file = path.display().to_string())
             }
             Confirm::Rebase(_, name) => t!("confirm_rebase", name = name),
+            Confirm::RemoveWorktree(path, force) => {
+                let folder = path.display().to_string();
+                if *force {
+                    t!("confirm_force_worktree", folder = folder)
+                } else {
+                    t!("confirm_remove_worktree", folder = folder)
+                }
+            }
             Confirm::Overwrite(path) => {
                 t!("confirm_overwrite", file = path.display().to_string())
             }

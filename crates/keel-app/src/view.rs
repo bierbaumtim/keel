@@ -1,3 +1,4 @@
+mod clone;
 mod prompt;
 mod render;
 mod repo;
@@ -82,6 +83,7 @@ pub struct Keel {
     /// Repositories whose state is being read; `true` asks for another round.
     refreshing: std::collections::HashMap<PathBuf, bool>,
     scanning: bool,
+    clone: Option<clone::CloneDialog>,
     /// Passphrases ssh is waiting for.
     prompts: prompt::Prompts,
     notice: Option<String>,
@@ -89,7 +91,7 @@ pub struct Keel {
     tabs: Vec<shell::Tab>,
     active: usize,
     /// State of the open repository tabs.
-    repo_tabs: std::collections::HashMap<PathBuf, (Entity<repo::RepoView>, [Subscription; 2])>,
+    repo_tabs: std::collections::HashMap<PathBuf, (Entity<repo::RepoView>, [Subscription; 3])>,
     filter: Entity<InputState>,
     branch: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
@@ -166,6 +168,7 @@ impl Keel {
             running: None,
             refreshing: Default::default(),
             scanning: false,
+            clone: None,
             prompts,
             notice,
             tabs: vec![shell::Tab::Overview],

@@ -487,3 +487,92 @@ async fn merges_resolves_a_conflict_and_rebases(cx: &mut TestAppContext) {
     frame(cx);
     std::fs::remove_dir_all(&repo).unwrap();
 }
+
+#[gpui_kit::test]
+async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext) {
+    use super::extra::Shown;
+    use super::history::{Page, Purpose};
+
+    cx.executor().allow_parking();
+    let root: PathBuf = std::env::temp_dir().join(format!("keel past {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("f.txt"), "one\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    std::fs::write(repo.join("f.txt"), "one\ntwo\n").unwrap();
+
+    cx.update(gpui_kit::init);
+    let path = repo.clone();
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let filled = slot.clone();
+    let (window, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                let view =
+                    cx.new(|cx| RepoView::new(Git::new(isolation(), None), path, window, cx));
+                *filled.borrow_mut() = Some(view.clone());
+                view
+            })
+        })
+        .await
+        .unwrap();
+    let view = slot.borrow().clone().unwrap();
+    let frame = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    wait(cx, &view, |view| view.state.is_some());
+
+    let file = PathBuf::from("f.txt");
+    view.update(cx, |view, cx| view.select(file.clone(), Area::Unstaged, cx));
+    wait(cx, &view, |view| view.content.is_some());
+    frame(cx);
+    view.update(cx, |view, cx| view.show_blame(file.clone(), None, cx));
+    wait(
+        cx,
+        &view,
+        |view| matches!(&view.inspect, Some(i) if matches!(&i.shown, Shown::Blame(Some(Ok(lines))) if lines.len() == 2)),
+    );
+    frame(cx);
+    view.update(cx, |view, cx| view.show_file_history(file.clone(), cx));
+    wait(cx, &view, |view| view.content.is_some());
+    frame(cx);
+    // A refresh must not take the old version off the screen.
+    view.update(cx, |view, cx| view.refresh(cx));
+    cx.run_until_parked();
+    frame(cx);
+    view.update(cx, |view, cx| view.close_inspect(cx));
+    wait(cx, &view, |view| {
+        view.selected.is_some() && view.content.is_some()
+    });
+
+    view.update(cx, |view, cx| view.show_page(Page::Worktrees, cx));
+    wait(cx, &view, |view| view.worktrees().len() == 1);
+    let other = root.join("other");
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.ask(Purpose::Worktree, window, cx);
+            let ask = view.history.ask.as_ref().unwrap();
+            let (name, note) = (ask.name.clone(), ask.note.clone());
+            name.update(cx, |name, cx| name.set_value("side", window, cx));
+            let folder = other.display().to_string();
+            note.update(cx, |note, cx| note.set_value(folder, window, cx));
+            // Asking for a new branch is the option.
+            view.history.ask.as_mut().unwrap().option = true;
+            view.answer(cx);
+        });
+    })
+    .unwrap();
+    wait(cx, &view, |view| !view.busy && view.worktrees().len() == 2);
+    frame(cx);
+    let tree = keel_git::normalize(&other);
+    view.update(cx, |view, cx| view.remove_worktree(tree, false, cx));
+    wait(cx, &view, |view| !view.busy && view.worktrees().len() == 1);
+    view.update(cx, |view, cx| view.show_page(Page::Submodules, cx));
+    frame(cx);
+    std::fs::remove_dir_all(&root).unwrap();
+}

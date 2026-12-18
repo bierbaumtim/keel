@@ -11,8 +11,9 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use super::Keel;
-use super::repo::{Changed, ListMode, RepoView};
+use super::repo::{Changed, ListMode, RepoView, Request};
 use super::style::{Tone, canvas, panel, recolor, tone};
+use crate::config::RepoEntry;
 use crate::model::Row;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,8 +150,11 @@ impl Keel {
                 this.save();
                 cx.notify();
             });
+            let requests = cx.subscribe_in(&view, window, |this, view, request, window, cx| {
+                this.requested(view.clone(), request, window, cx);
+            });
             self.repo_tabs
-                .insert(path.clone(), (view, [subscription, list_mode]));
+                .insert(path.clone(), (view, [subscription, list_mode, requests]));
         }
         let view = self.repo_tabs[&path].0.clone();
         let (mode, as_list) = (self.config.pull_mode(), self.config.file_list);
@@ -159,6 +163,62 @@ impl Keel {
             view.as_list = as_list;
         });
         view.into_any_element()
+    }
+
+    fn requested(
+        &mut self,
+        view: Entity<RepoView>,
+        request: &Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match request {
+            Request::OpenWorktree { path, main } => {
+                if !self.rows.iter().any(|row| &row.entry.path == path) {
+                    let entry = RepoEntry {
+                        path: path.clone(),
+                        main: (path != main).then(|| main.clone()),
+                        root: None,
+                    };
+                    self.add(vec![entry], cx);
+                }
+                self.open_tab(Tab::Repo(path.clone()), window, cx);
+            }
+            Request::OpenSubmodule(path) => {
+                self.open_tab(Tab::Repo(path.clone()), window, cx);
+            }
+            Request::RemoveWorktree(path) => {
+                let unsaved = self
+                    .repo_tabs
+                    .get(path)
+                    .filter(|(view, _)| view.read(cx).unsaved().is_some())
+                    .map(|(view, _)| view.clone());
+                match unsaved {
+                    Some(other) => {
+                        self.open_tab(Tab::Repo(path.clone()), window, cx);
+                        other.update(cx, |view, cx| view.block_close(cx));
+                    }
+                    None => view.update(cx, |view, cx| view.confirm_removal(path.clone(), cx)),
+                }
+            }
+            Request::RemovedWorktree(path) => {
+                if let Some(index) = self
+                    .tabs
+                    .iter()
+                    .position(|tab| matches!(tab, Tab::Repo(open) if open == path))
+                {
+                    // Stay on the tab that did the removing.
+                    let shown = self.tabs.get(self.active).cloned();
+                    self.close_tab(index, window, cx);
+                    if let Some(shown) = shown {
+                        self.open_tab(shown, window, cx);
+                    }
+                }
+                self.rows.retain(|row| &row.entry.path != path);
+                self.save();
+                self.arrange(cx);
+            }
+        }
     }
 
     fn tab_title(&self, tab: &Tab) -> String {
@@ -355,6 +415,7 @@ impl Render for Keel {
                             .children(self.footer()),
                     ),
             )
+            .children(self.clone_dialog(cx))
             .children(dialog)
     }
 }

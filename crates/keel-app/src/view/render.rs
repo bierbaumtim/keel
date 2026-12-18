@@ -35,6 +35,7 @@ pub(super) fn action_name(action: &Action) -> String {
         Action::Fetch { .. } => t!("fetch").into(),
         Action::Pull(_) => t!("pull").into(),
         Action::Switch(branch) => t!("switch_to", branch = branch).into(),
+        Action::UpdateSubmodules => t!("update_submodules").into(),
     }
 }
 
@@ -117,6 +118,14 @@ fn changes(row: &Row) -> Vec<(String, Tone)> {
     if status.untracked > 0 {
         parts.push((t!("untracked", n = status.untracked).into(), Tone::Good));
     }
+    if info.submodules_missing > 0 {
+        let text = t!("submodules_missing", n = info.submodules_missing);
+        parts.push((text.into(), Tone::Bad));
+    }
+    if info.submodules_changed > 0 {
+        let text = t!("submodules_changed", n = info.submodules_changed);
+        parts.push((text.into(), Tone::Warn));
+    }
     parts
 }
 
@@ -131,6 +140,20 @@ impl Keel {
                     .label(t!("add_folders").to_string())
                     .disabled(self.scanning || self.pending.is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.pick_folders(cx))),
+            )
+            .child(
+                Button::new("clone")
+                    .label(t!("clone_action").to_string())
+                    .disabled(self.git().is_none())
+                    .on_click(cx.listener(|this, _, window, cx| this.open_clone(window, cx))),
+            )
+            .child(
+                Button::new("init")
+                    .label(t!("init_action").to_string())
+                    .disabled(self.git().is_none())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.pick_init_folder(window, cx);
+                    })),
             )
             .child(
                 Button::new("rescan")
@@ -228,6 +251,14 @@ impl Keel {
                     .on_click(cx.listener(|this, _, _, cx| {
                         let branch = this.branch.read(cx).value().trim().to_owned();
                         this.run(Action::Switch(branch), this.targets(), true, cx);
+                    })),
+            )
+            .child(
+                Button::new("submodules")
+                    .label(format!("{} ({count})", t!("update_submodules")))
+                    .disabled(!idle)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.run(Action::UpdateSubmodules, this.targets(), true, cx);
                     })),
             )
             .children(self.running.as_ref().map(|running| {

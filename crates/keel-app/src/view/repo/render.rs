@@ -388,6 +388,23 @@ impl RepoView {
         let text = text && editing.is_none();
         let by_line = by_line && staging.is_some();
 
+        // Only what git already knows has a past.
+        let past = match &change {
+            Some(change) => ![change.staged, change.unstaged]
+                .iter()
+                .any(|kind| matches!(kind, Some(Kind::Untracked | Kind::Added | Kind::Renamed))),
+            None => self
+                .history
+                .shown_revision()
+                .is_some_and(|(_, kind)| kind != Some(Kind::Deleted)),
+        };
+        let revision = staging
+            .is_none()
+            .then(|| self.history.shown_revision())
+            .flatten()
+            .map(|(rev, _)| rev);
+        let (of_history, of_blame) = (path.clone(), path.clone());
+
         h_flex()
             .gap_2()
             .child(
@@ -398,6 +415,24 @@ impl RepoView {
                     .whitespace_nowrap()
                     .child(path.display().to_string()),
             )
+            .children(past.then(|| {
+                Button::new("file-history")
+                    .xsmall()
+                    .ghost()
+                    .label(t!("file_history").to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.show_file_history(of_history.clone(), cx);
+                    }))
+            }))
+            .children(past.then(|| {
+                Button::new("blame")
+                    .xsmall()
+                    .ghost()
+                    .label("Blame")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.show_blame(of_blame.clone(), revision.clone(), cx);
+                    }))
+            }))
             .children((editable || editing.is_some()).then(|| {
                 Checkbox::new("edit")
                     .label(t!("edit").to_string())
@@ -837,7 +872,10 @@ impl Render for RepoView {
             Page::Tags => floating(self.tags_page(cx), cx),
             Page::Stashes => self.stashes_page(cx),
             Page::Remotes => floating(self.remotes_page(cx), cx),
+            Page::Worktrees => self.worktrees_page(cx),
+            Page::Submodules => self.submodules_page(cx),
         };
+        let page = self.inspect_page(cx).unwrap_or(page);
 
         v_flex()
             .relative()

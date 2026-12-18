@@ -1,0 +1,321 @@
+//! Worktrees, submodules, blame, the history of one file, and cloning.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use crate::history::Commit;
+use crate::work::{Change, args, parse_name_status, said};
+
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Worktree {
+    pub path: PathBuf,
+    pub head: String,
+    /// `None` with a detached HEAD.
+    pub branch: Option<String>,
+    /// The reason given when locking, possibly empty.
+    pub locked: Option<String>,
+    /// Its folder is gone.
+    pub prunable: bool,
+    /// The repository itself, which cannot be removed.
+    pub main: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmoduleState {
+    /// Recorded, but not checked out.
+    Missing,
+    /// On another commit than recorded, or with changes of its own.
+    Changed,
+    Clean,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Submodule {
+    pub path: PathBuf,
+    pub state: SubmoduleState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlameLine {
+    /// `None` for a line not committed yet.
+    pub oid: Option<String>,
+    pub author: String,
+    pub time: i64,
+    pub summary: String,
+    pub text: String,
+}
+
+fn parse_worktrees(output: &[u8]) -> Vec<Worktree> {
+    let mut list: Vec<Worktree> = Vec::new();
+    for line in output.split(|&byte| byte == 0) {
+        let line = String::from_utf8_lossy(line);
+        let (key, value) = line.split_once(' ').unwrap_or((&line, ""));
+        if key == "worktree" {
+            list.push(Worktree {
+                path: crate::normalize(Path::new(value)),
+                main: list.is_empty(),
+                ..Worktree::default()
+            });
+            continue;
+        }
+        let Some(tree) = list.last_mut() else {
+            continue;
+        };
+        match key {
+            "HEAD" => tree.head = value.to_owned(),
+            "branch" => {
+                tree.branch = Some(
+                    value
+                        .strip_prefix("refs/heads/")
+                        .unwrap_or(value)
+                        .to_owned(),
+                );
+            }
+            "locked" => tree.locked = Some(value.to_owned()),
+            "prunable" => tree.prunable = true,
+            _ => {}
+        }
+    }
+    list
+}
+
+fn parse_blame(output: &[u8]) -> Vec<BlameLine> {
+    let mut known: std::collections::HashMap<String, (String, i64, String)> = Default::default();
+    let mut lines = Vec::new();
+    let mut oid = String::new();
+    for line in output.split(|&byte| byte == b'\n') {
+        if let Some(text) = line.strip_prefix(b"\t") {
+            let (author, time, summary) = known.get(&oid).cloned().unwrap_or_default();
+            lines.push(BlameLine {
+                oid: (!oid.bytes().all(|b| b == b'0')).then(|| oid.clone()),
+                author,
+                time,
+                summary,
+                text: String::from_utf8_lossy(text)
+                    .trim_end_matches('\r')
+                    .to_owned(),
+            });
+            continue;
+        }
+        let line = String::from_utf8_lossy(line);
+        let (key, value) = line.split_once(' ').unwrap_or((&line, ""));
+        if key.len() >= 40 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            oid = key.to_owned();
+            continue;
+        }
+        // Told only the first time a commit appears.
+        let entry = known.entry(oid.clone()).or_default();
+        match key {
+            "author" => entry.0 = value.to_owned(),
+            "author-time" => entry.1 = value.parse().unwrap_or_default(),
+            "summary" => entry.2 = value.to_owned(),
+            _ => {}
+        }
+    }
+    lines
+}
+
+impl crate::Git {
+    pub fn worktrees(&self, repo: &Path) -> Result<Vec<Worktree>> {
+        let output = self.checked(repo, &args(&["worktree", "list", "--porcelain", "-z"]))?;
+        Ok(parse_worktrees(&output.stdout))
+    }
+
+    /// Checks out `branch` in a new folder; `create` starts it at HEAD.
+    pub fn add_worktree(
+        &self,
+        repo: &Path,
+        path: &str,
+        branch: &str,
+        create: bool,
+    ) -> Result<String> {
+        if branch.starts_with('-') {
+            return Err(format!("not a branch name: {branch}"));
+        }
+        let mut command = vec!["worktree", "add"];
+        if create {
+            command.extend(["-b", branch, "--", path]);
+        } else {
+            command.extend(["--", path, branch]);
+        }
+        self.change(repo, &command)
+    }
+
+    /// `force` also removes a worktree with changes, or a locked one.
+    pub fn remove_worktree(&self, repo: &Path, path: &Path, force: bool) -> Result<String> {
+        let path = path.to_string_lossy();
+        let mut command = vec!["worktree", "remove"];
+        if force {
+            command.extend(["--force", "--force"]);
+        }
+        command.extend(["--", &path]);
+        self.change(repo, &command)
+    }
+
+    pub fn lock_worktree(&self, repo: &Path, path: &Path, lock: bool) -> Result<String> {
+        let path = path.to_string_lossy();
+        let verb = if lock { "lock" } else { "unlock" };
+        self.change(repo, &["worktree", verb, "--", &path])
+    }
+
+    pub fn prune_worktrees(&self, repo: &Path) -> Result<String> {
+        self.change(repo, &["worktree", "prune"])
+    }
+
+    /// The submodules `.gitmodules` names. Costs nothing without that file.
+    pub fn submodules(&self, repo: &Path) -> Result<Vec<Submodule>> {
+        if !repo.join(".gitmodules").is_file() {
+            return Ok(Vec::new());
+        }
+        let listed = self.run(
+            repo,
+            &args(&[
+                "config",
+                "-f",
+                ".gitmodules",
+                "-z",
+                "--get-regexp",
+                r"^submodule\..*\.path$",
+            ]),
+            None,
+        )?;
+        let changed = self.changes(repo)?;
+        Ok(listed
+            .stdout
+            .split(|&byte| byte == 0)
+            // `key\nvalue`
+            .filter_map(|record| {
+                let record = String::from_utf8_lossy(record);
+                let path = PathBuf::from(record.split_once('\n')?.1);
+                let state = if !repo.join(&path).join(".git").exists() {
+                    SubmoduleState::Missing
+                } else if changed.iter().any(|change| change.path == path) {
+                    SubmoduleState::Changed
+                } else {
+                    SubmoduleState::Clean
+                };
+                Some(Submodule { path, state })
+            })
+            .collect())
+    }
+
+    /// Without a revision the file as it is in the working tree.
+    pub fn blame(
+        &self,
+        repo: &Path,
+        path: &Path,
+        revision: Option<&str>,
+    ) -> Result<Vec<BlameLine>> {
+        let mut command = args(&["--literal-pathspecs", "blame", "--porcelain"]);
+        command.extend(revision.map(OsString::from));
+        command.push("--".into());
+        command.push(path.into());
+        Ok(parse_blame(&self.checked(repo, &command)?.stdout))
+    }
+
+    /// The commits that touched the file, newest first, following renames; each
+    /// with what it did to the file under the name it had then.
+    pub fn file_history(
+        &self,
+        repo: &Path,
+        path: &Path,
+        limit: usize,
+    ) -> Result<Vec<(Commit, Change)>> {
+        let mut command = args(&[
+            "--literal-pathspecs",
+            "-c",
+            "log.showSignature=false",
+            "log",
+            "--follow",
+            "--diff-merges=first-parent",
+            "--name-status",
+            "-z",
+            "--format=%x01%H%x00%P%x00%an%x00%ae%x00%at%x00%s",
+        ]);
+        command.push(format!("--max-count={limit}").into());
+        command.push("--".into());
+        command.push(path.into());
+        let output = self.checked(repo, &command)?.stdout;
+        Ok(output
+            .split(|&byte| byte == 1)
+            .filter_map(|record| {
+                let mut fields = record.splitn(7, |&byte| byte == 0);
+                let mut text = || {
+                    fields
+                        .next()
+                        .map(|field| String::from_utf8_lossy(field).into_owned())
+                };
+                let commit = Commit {
+                    oid: text()?,
+                    parents: text()?.split_whitespace().map(str::to_owned).collect(),
+                    author: text()?,
+                    email: text()?,
+                    time: text()?.parse().unwrap_or_default(),
+                    subject: text()?,
+                };
+                let rest = fields.next()?;
+                let start = rest.iter().position(|&byte| byte != b'\n')?;
+                let change = parse_name_status(&rest[start..]).into_iter().next()?;
+                Some((commit, change))
+            })
+            .collect())
+    }
+
+    /// Makes a folder a repository; files in it stay as they are.
+    pub fn init_repository(&self, folder: &Path) -> Result<PathBuf> {
+        said(
+            self.local(folder, &["init"])
+                .map_err(|error| error.to_string())?,
+        )?;
+        Ok(crate::normalize(folder))
+    }
+
+    /// Clones into `parent/name`, which must not exist yet.
+    pub fn clone_repository(&self, url: &str, parent: &Path, name: &str) -> Result<PathBuf> {
+        if url.is_empty() || name.is_empty() {
+            return Err("an address and a folder name are needed".into());
+        }
+        let target = parent.join(name);
+        if target.exists() {
+            return Err(format!("{} already exists", target.display()));
+        }
+        let output = self
+            .remote_long(parent, &["clone", "--", url, name])
+            .map_err(|error| error.to_string());
+        let result = output.and_then(said);
+        if result.is_err() {
+            // A stopped clone does not clean up after itself.
+            let _ = std::fs::remove_dir_all(&target);
+        }
+        result.map(|_| crate::normalize(&target))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_blame_with_repeats_and_uncommitted_lines() {
+        let a = "a".repeat(40);
+        let zero = "0".repeat(40);
+        let output = format!(
+            "{a} 1 1 1\nauthor Ann\nauthor-time 5\nsummary first\nfilename f\n\tone\r\n\
+             {zero} 2 2 1\nauthor Not Committed Yet\nfilename f\n\ttwo\n\
+             {a} 2 3 1\n\t"
+        );
+        let mut bytes = output.into_bytes();
+        bytes.extend_from_slice(b"thr\xffee\n");
+        let lines = parse_blame(&bytes);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(
+            (lines[0].author.as_str(), lines[0].text.as_str()),
+            ("Ann", "one")
+        );
+        assert_eq!(lines[1].oid, None);
+        assert_eq!(lines[2].summary, "first");
+        assert_eq!(lines[2].text, "thr\u{fffd}ee");
+    }
+}
