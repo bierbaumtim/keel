@@ -2,6 +2,7 @@ mod ansi;
 mod clone;
 mod command;
 mod group;
+mod link;
 mod overview;
 mod prompt;
 mod render;
@@ -159,6 +160,10 @@ pub struct Keel {
     renaming: Option<(String, Entity<InputState>, Subscription)>,
     /// The loop that asks for ports is running.
     watching_ports: bool,
+    /// A bulk action asked about because servers run.
+    confirm: Option<link::Confirm>,
+    /// The field for the `dotnet` path, once the settings are shown.
+    dotnet_field: Option<(Entity<InputState>, Subscription)>,
     /// Asked whether to stop the servers and quit.
     quit_asked: bool,
     /// Quits once no server is left.
@@ -314,6 +319,8 @@ impl Keel {
             maximized: None,
             renaming: None,
             watching_ports: false,
+            confirm: None,
+            dotnet_field: None,
             quit_asked: false,
             quitting: false,
             filter,

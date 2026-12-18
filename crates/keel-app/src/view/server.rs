@@ -5,11 +5,13 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::mem;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -99,6 +101,8 @@ pub struct Server {
     turn: u64,
     /// Only the console: the grid draws its own header.
     bare: bool,
+    /// The search field of the tab, once it has been shown.
+    filter: Option<(Entity<InputState>, Subscription)>,
     scroll: UniformListScrollHandle,
 }
 
@@ -121,8 +125,39 @@ impl Server {
             restart: false,
             turn: 0,
             bare: false,
+            filter: None,
             scroll: UniformListScrollHandle::new(),
         }
+    }
+
+    pub fn set_dotnet(&mut self, dotnet: Dotnet) {
+        self.dotnet = dotnet;
+    }
+
+    /// The lines that contain `needle`, whatever its case; all for an empty one.
+    pub fn matching(&self, needle: &str) -> Vec<usize> {
+        let needle = needle.to_lowercase();
+        (0..self.lines.len())
+            .filter(|&index| {
+                needle.is_empty() || self.lines[index].text.to_lowercase().contains(&needle)
+            })
+            .collect()
+    }
+
+    fn filter_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        if let Some((input, _)) = &self.filter {
+            return input.clone();
+        }
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t!("filter_output").to_string()));
+        let changed = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.scroll.scroll_to_bottom();
+                cx.notify();
+            }
+        });
+        self.filter = Some((input.clone(), changed));
+        input
     }
 
     pub fn state(&self) -> State {
@@ -453,7 +488,16 @@ fn secure_ports(text: &str) -> impl Iterator<Item = u16> {
 }
 
 impl Render for Server {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A grid shows everything: it has no field to clear a filter with.
+        let field = (!self.bare).then(|| self.filter_field(window, cx));
+        let needle = field
+            .as_ref()
+            .map_or_else(String::new, |input| input.read(cx).value().to_string());
+        // Found again each time, as old lines drop off the top.
+        // shortcut: refilters every line per redraw; cache the matches in `tick` if
+        // typing in a busy console lags.
+        let shown = Rc::new(self.matching(&needle));
         let state = self.state;
         let button = |id: &'static str, glyph: Lucide, label: String| {
             Button::new(id).small().icon(icon(glyph)).label(label)
@@ -480,6 +524,7 @@ impl Render for Server {
                 )
                 .children(ports)
                 .child(div().flex_1())
+                .children(field.map(|input| div().w(px(200.)).child(Input::new(&input).small())))
                 .child(
                     button("start", Lucide::Play, t!("start").into())
                         .primary()
@@ -510,12 +555,14 @@ impl Render for Server {
                 ),
         );
         // The width of the list is taken from one row.
-        let widest = (0..self.lines.len()).max_by_key(|&index| self.lines[index].text.len());
+        let widest = (0..shown.len()).max_by_key(|&at| self.lines[shown[at]].text.len());
         let console = uniform_list(
             "console",
-            self.lines.len(),
-            cx.processor(|this, range: Range<usize>, _, cx| {
-                range.filter_map(|index| this.row(index, cx)).collect()
+            shown.len(),
+            cx.processor(move |this, range: Range<usize>, _, cx| {
+                range
+                    .filter_map(|at| this.row(*shown.get(at)?, cx))
+                    .collect()
             }),
         )
         .with_width_from_item(widest)

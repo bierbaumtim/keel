@@ -25,7 +25,8 @@ const ROW_HEIGHT: f32 = 30.;
 const STATE_WIDTH: f32 = 170.;
 const PORTS_WIDTH: f32 = 180.;
 const UPTIME_WIDTH: f32 = 90.;
-const ISSUES_WIDTH: f32 = 140.;
+const ISSUES_WIDTH: f32 = 100.;
+const REPO_WIDTH: f32 = 260.;
 
 /// `m:ss`, and hours in front once there are any.
 fn uptime(time: Duration) -> String {
@@ -319,7 +320,8 @@ impl Keel {
                         .child(column(STATE_WIDTH, t!("column_state").into()))
                         .child(column(PORTS_WIDTH, t!("column_ports").into()))
                         .child(column(UPTIME_WIDTH, t!("column_uptime").into()))
-                        .child(column(ISSUES_WIDTH, t!("column_issues").into())),
+                        .child(column(ISSUES_WIDTH, t!("column_issues").into()))
+                        .child(column(REPO_WIDTH, t!("column_repo").into())),
                 )
                 .child(
                     uniform_list(
@@ -349,6 +351,7 @@ impl Keel {
         let entry = self.config.servers.get(index)?;
         let path = entry.path.clone();
         let state = self.server_state(&path, cx);
+        let repo = self.repo_link(&path, cx);
         let server = self.servers.get(&path).map(|(server, _)| server.read(cx));
         let ports: Vec<(u16, String)> = server
             .iter()
@@ -431,7 +434,8 @@ impl Keel {
                         .w(px(ISSUES_WIDTH))
                         .child(count(errors, Tone::Bad))
                         .child(count(warnings, Tone::Warn)),
-                ),
+                )
+                .child(div().w(px(REPO_WIDTH)).overflow_hidden().children(repo)),
         )
     }
 }

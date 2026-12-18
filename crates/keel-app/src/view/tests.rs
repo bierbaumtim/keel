@@ -700,6 +700,43 @@ wait
         assert!(server.uptime().is_some());
     });
 
+    cx.update(|cx| {
+        let server = view.read(cx).servers[&project].0.read(cx);
+        assert_eq!(server.matching("WARN: Some").len(), 1);
+        assert!(server.matching("").len() > 1);
+        assert!(server.matching("nowhere").is_empty());
+    });
+
+    // Pulling the repository it runs from asks first, fetching does not.
+    view.update(cx, |keel, cx| {
+        let entry = crate::config::RepoEntry {
+            path: root.clone(),
+            main: None,
+            root: None,
+        };
+        keel.add(vec![entry], cx);
+        keel.run_checked(Action::Pull(keel_git::PullMode::FfOnly), vec![0], cx);
+        assert_eq!(keel.confirm.as_ref().map(|c| c.servers), Some(1));
+        assert!(keel.running.is_none());
+    });
+    frame(cx);
+    view.update(cx, |keel, cx| {
+        keel.confirm = None;
+        keel.run_checked(Action::Fetch { prune: true }, vec![0], cx);
+        assert!(keel.confirm.is_none() && keel.running.is_some());
+    });
+    wait(cx, &view, |keel| {
+        keel.running.is_none() && keel.refreshing.is_empty()
+    });
+    // The settings show the path in use.
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| {
+            keel.open_tab(crate::config::Tab::Settings, window, cx)
+        })
+    })
+    .unwrap();
+    frame(cx);
+
     // The overview's server side lists it, and the keys tick and open it.
     cx.update_window(window, |_, window, cx| {
         view.update(cx, |keel, cx| {

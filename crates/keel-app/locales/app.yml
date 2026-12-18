@@ -929,3 +929,15 @@ open_as_group:
 no_servers:
   en: "No projects yet. Add a folder, or drop one here."
   de: "Noch keine Projekte. Ordner hinzufügen oder hierher ziehen."
+column_repo:
+  en: "Repository"
+  de: "Repo"
+servers_in_repos:
+  en: "Servers running from these repositories: %{n}. They are not stopped. Continue?"
+  de: "Laufende Server aus diesen Repositories: %{n}. Sie werden nicht gestoppt. Fortfahren?"
+filter_output:
+  en: "Filter output"
+  de: "Ausgabe filtern"
+dotnet_path:
+  en: "Path to dotnet (empty: found on the PATH)"
+  de: "Pfad zu dotnet (leer: aus dem PATH)"

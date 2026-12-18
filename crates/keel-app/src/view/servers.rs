@@ -6,6 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 use keel_dotnet::{Dotnet, Group, listening_ports};
@@ -32,18 +33,13 @@ impl Keel {
         if let Some((server, _)) = self.servers.get(path) {
             return Some(server.clone());
         }
-        let env = self.setup.as_ref()?.env.clone();
-        let program = self
-            .config
-            .dotnet
-            .clone()
-            .unwrap_or_else(|| "dotnet".into());
+        let dotnet = self.dotnet()?;
         if !self.watching_ports {
             self.watching_ports = true;
             self.watch_ports(cx);
         }
         let project = path.to_owned();
-        let server = cx.new(|_| Server::new(project, Dotnet::new(program, env)));
+        let server = cx.new(|_| Server::new(project, dotnet));
         // The sidebar shows the state, and quitting waits for it.
         let watch = cx.observe(&server, |this: &mut Self, _, cx| {
             if this.quitting && this.running_servers(cx) == 0 {
@@ -55,6 +51,52 @@ impl Keel {
         self.servers
             .insert(path.to_owned(), (server.clone(), watch));
         Some(server)
+    }
+
+    fn dotnet(&self) -> Option<Dotnet> {
+        let env = self.setup.as_ref()?.env.clone();
+        let program = self
+            .config
+            .dotnet
+            .clone()
+            .unwrap_or_else(|| "dotnet".into());
+        Some(Dotnet::new(program, env))
+    }
+
+    /// The field in the settings, created when they are first shown.
+    pub(super) fn dotnet_field(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some((input, _)) = &self.dotnet_field {
+            return input.clone();
+        }
+        let value = self.config.dotnet.clone().unwrap_or_default();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("dotnet")
+                .default_value(value)
+        });
+        let changed = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let value = input.read(cx).value().trim().to_owned();
+                this.use_dotnet((!value.is_empty()).then_some(value), cx);
+            }
+        });
+        self.dotnet_field = Some((input.clone(), changed));
+        input
+    }
+
+    /// Takes effect with the next start of each server.
+    pub(super) fn use_dotnet(&mut self, program: Option<String>, cx: &mut Context<Self>) {
+        self.config.dotnet = program;
+        self.save();
+        if let Some(dotnet) = self.dotnet() {
+            for (server, _) in self.servers.values() {
+                server.update(cx, |server, _| server.set_dotnet(dotnet.clone()));
+            }
+        }
     }
 
     pub(super) fn server_action(

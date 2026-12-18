@@ -258,7 +258,7 @@ impl Keel {
                     .off_if(!idle)
                     .on_click(cx.listener(|this, _, _, cx| {
                         let mode = this.config.pull_mode();
-                        this.run(Action::Pull(mode), this.targets(), true, cx);
+                        this.run_checked(Action::Pull(mode), this.targets(), cx);
                     })),
             )
             .child(
@@ -286,7 +286,7 @@ impl Keel {
                     .off_if(!idle || branch.is_empty())
                     .on_click(cx.listener(|this, _, _, cx| {
                         let branch = this.branch.read(cx).value().trim().to_owned();
-                        this.run(Action::Switch(branch), this.targets(), true, cx);
+                        this.run_checked(Action::Switch(branch), this.targets(), cx);
                     })),
             )
             .child(

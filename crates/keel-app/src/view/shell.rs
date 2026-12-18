@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
@@ -752,7 +753,8 @@ impl Keel {
             .child(panel(cx).py_1().child(bar))
     }
 
-    pub(super) fn settings(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let dotnet = self.dotnet_field(window, cx);
         let choice = |id: &'static str, label: String, chosen: bool| {
             let button = Button::new(id).cursor_pointer().label(label);
             if chosen { button.primary() } else { button }
@@ -793,6 +795,12 @@ impl Keel {
                             .child(language("language-en", "en", "English")),
                     ),
             )
+            .child(
+                panel(cx)
+                    .gap_2()
+                    .child(t!("dotnet_path").to_string())
+                    .child(div().w(px(420.)).child(Input::new(&dotnet))),
+            )
             .into_any_element()
     }
 }
@@ -806,7 +814,7 @@ impl Render for Keel {
                 .child(t!("no_tab").to_string())
                 .into_any_element(),
             Some(Tab::Overview) => self.overview(cx),
-            Some(Tab::Settings) => self.settings(cx),
+            Some(Tab::Settings) => self.settings(window, cx),
             Some(Tab::Group(name)) => {
                 let name = name.clone();
                 self.group_tab(&name, cx)
@@ -816,7 +824,12 @@ impl Render for Keel {
                 match self.server(&path, cx) {
                     Some(server) => {
                         server.update(cx, |server, cx| server.set_bare(false, cx));
-                        server.into_any_element()
+                        v_flex()
+                            .size_full()
+                            .gap_1()
+                            .children(self.repo_link(&path, cx))
+                            .child(div().flex_1().min_h_0().child(server))
+                            .into_any_element()
                     }
                     None => div()
                         .child(t!("loading_env").to_string())
@@ -910,6 +923,7 @@ impl Render for Keel {
             .children(self.palette(cx))
             .children(self.clone_dialog(cx))
             .children(dialog)
+            .children(self.confirm_dialog(cx))
             .children(self.quit_dialog(cx))
     }
 }

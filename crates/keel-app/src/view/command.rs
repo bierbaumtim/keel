@@ -245,7 +245,7 @@ impl Keel {
             }
             Cmd::PullAll => {
                 let mode = self.config.pull_mode();
-                self.run(Action::Pull(mode), self.every_repo(), true, cx);
+                self.run_checked(Action::Pull(mode), self.every_repo(), cx);
             }
             Cmd::Clone => self.open_clone(window, cx),
             Cmd::AddFolders => {
@@ -310,6 +310,13 @@ impl Keel {
         if self.quit_asked {
             if event.keystroke.key == "escape" && !self.quitting {
                 self.quit_asked = false;
+                cx.notify();
+            }
+            return;
+        }
+        if self.confirm.is_some() {
+            if event.keystroke.key == "escape" {
+                self.confirm = None;
                 cx.notify();
             }
             return;
