@@ -52,7 +52,7 @@ pub(crate) fn run(
         }
         checked = Instant::now();
         if Instant::now() >= deadline || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-            keel_process::stop(&mut child)?;
+            keel_process::stop(&mut child, Duration::from_secs(2))?;
             break None;
         }
         thread::sleep(Duration::from_millis(10));

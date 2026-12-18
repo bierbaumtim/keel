@@ -4034,6 +4034,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "keel-dotnet"
+version = "0.1.0"
+dependencies = [
+ "keel-process",
+]
+
+[[package]]
 name = "keel-git"
 version = "0.1.0"
 dependencies = [
