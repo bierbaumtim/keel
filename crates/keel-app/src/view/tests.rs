@@ -6,10 +6,11 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowOptions};
 use keel_git::{Action, Git, Outcome, Question, Skip};
 
+use super::shell::Tab;
 use super::{Keel, Setup};
 use crate::model::Job;
 
-fn isolation() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+pub(super) fn isolation() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
     [
         ("GIT_CONFIG_GLOBAL", null),
@@ -24,7 +25,7 @@ fn isolation() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     .collect()
 }
 
-fn git(dir: &Path, args: &[&str]) {
+pub(super) fn git(dir: &Path, args: &[&str]) {
     let status = Command::new("git")
         .arg("-C")
         .arg(dir)
@@ -194,6 +195,37 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     view.update(cx, |keel, _| keel.cancel());
     assert_eq!(aborted.join().unwrap(), None);
     view.update(cx, |keel, _| keel.running = None);
+
+    // A sidebar entry opens its tab once and jumps to it afterwards.
+    let b = cx.update(|cx| view.read(cx).rows[1].entry.path.clone());
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| {
+            keel.open_tab(Tab::Settings, window, cx);
+            keel.open_tab(Tab::Repo(b.clone()), window, cx);
+            keel.open_tab(Tab::Settings, window, cx);
+            assert_eq!(
+                keel.tabs,
+                [Tab::Overview, Tab::Settings, Tab::Repo(b.clone())]
+            );
+            assert_eq!(keel.active, 1);
+        });
+        window.render_frame(cx);
+        view.update(cx, |keel, cx| {
+            keel.open_tab(Tab::Repo(b.clone()), window, cx)
+        });
+        window.render_frame(cx);
+        view.update(cx, |keel, cx| {
+            // Closing a tab left of the shown one keeps showing the same page.
+            keel.close_tab(0, window, cx);
+            assert_eq!(keel.tabs[keel.active], Tab::Repo(b.clone()));
+            keel.close_tab(1, window, cx);
+            assert_eq!(keel.tabs, [Tab::Settings]);
+            assert!(keel.repo_tabs.is_empty());
+            keel.open_tab(Tab::Overview, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
 
     view.update(cx, |keel, cx| {
         keel.rows[0].checked = true;

@@ -29,7 +29,7 @@ fn cell(width: f32) -> Div {
         .text_ellipsis()
 }
 
-fn action_name(action: &Action) -> String {
+pub(super) fn action_name(action: &Action) -> String {
     match action {
         Action::Fetch { .. } => t!("fetch").into(),
         Action::Pull(_) => t!("pull").into(),
@@ -37,7 +37,7 @@ fn action_name(action: &Action) -> String {
     }
 }
 
-fn outcome_name(outcome: &Outcome) -> String {
+pub(super) fn outcome_name(outcome: &Outcome) -> String {
     match outcome {
         Outcome::Done(_) => t!("done"),
         Outcome::Failed(_) => t!("failed"),
@@ -63,7 +63,7 @@ fn outcome_name(outcome: &Outcome) -> String {
 }
 
 /// What to show below the outcome: a hint if a login was needed, then git's text.
-fn outcome_detail(outcome: &Outcome) -> String {
+pub(super) fn outcome_detail(outcome: &Outcome) -> String {
     let (Outcome::Done(text) | Outcome::Failed(text) | Outcome::Conflict(text)) = outcome else {
         return String::new();
     };
@@ -163,23 +163,6 @@ impl Keel {
                     .on_click(cx.listener(|this, checked, _, cx| {
                         this.grouped = *checked;
                         this.arrange(cx);
-                    })),
-            )
-            .child(div().flex_1())
-            .child(
-                Button::new("language")
-                    .ghost()
-                    .label(t!("language").to_string())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let next = if &*rust_i18n::locale() == "de" {
-                            "en"
-                        } else {
-                            "de"
-                        };
-                        rust_i18n::set_locale(next);
-                        this.config.language = Some(next.into());
-                        this.save();
-                        cx.notify();
                     })),
             )
     }
@@ -587,7 +570,7 @@ impl Keel {
             )
     }
 
-    fn footer(&self) -> Vec<String> {
+    pub(super) fn footer(&self) -> Vec<String> {
         let mut lines = Vec::new();
         if self.scanning {
             lines.push(t!("scanning").into());
@@ -620,9 +603,8 @@ impl Keel {
     }
 }
 
-impl Render for Keel {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dialog = self.passphrase_dialog(window, cx);
+impl Keel {
+    pub(super) fn overview(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let body = if self.pending.is_some() {
             self.selection(cx).into_any_element()
         } else if self.rows.is_empty() {
@@ -654,26 +636,13 @@ impl Render for Keel {
                 .into_any_element()
         };
         v_flex()
-            .relative()
             .size_full()
-            .p_3()
             .gap_2()
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                if this.pending.is_none() {
-                    this.add_folders(paths.paths().to_vec(), cx);
-                }
-            }))
             .child(self.toolbar(cx))
             .child(self.bulk_bar(cx))
             .children(self.suggestions(cx))
             .child(body)
             .children(self.detail(cx))
-            .child(
-                v_flex()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .children(self.footer()),
-            )
-            .children(dialog)
+            .into_any_element()
     }
 }

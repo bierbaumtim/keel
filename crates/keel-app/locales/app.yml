@@ -179,9 +179,6 @@ prompt_host_key:
 prompt_password:
   en: "A user name or password was requested. Sign in once with git in a terminal."
   de: "Es wurde nach Benutzername oder Passwort gefragt. Melde dich einmal mit git im Terminal an."
-language:
-  en: "Deutsch"
-  de: "English"
 interrupted:
   en: "cancelled, changes were left behind"
   de: "abgebrochen, Änderungen sind zurückgeblieben"
@@ -197,3 +194,114 @@ skip:
 cancel_all:
   en: "Cancel all"
   de: "Alle abbrechen"
+overview:
+  en: "Overview"
+  de: "Übersicht"
+settings:
+  en: "Settings"
+  de: "Einstellungen"
+repositories:
+  en: "Repositories"
+  de: "Repositories"
+appearance:
+  en: "Appearance"
+  de: "Darstellung"
+theme_system:
+  en: "Follow system"
+  de: "Wie System"
+theme_light:
+  en: "Light"
+  de: "Hell"
+theme_dark:
+  en: "Dark"
+  de: "Dunkel"
+language_label:
+  en: "Language"
+  de: "Sprache"
+no_tab:
+  en: "Pick a page or a repository on the left."
+  de: "Wähle links eine Seite oder ein Repository."
+push:
+  en: "Push"
+  de: "Push"
+force_push:
+  en: "Force push"
+  de: "Force-Push"
+staged:
+  en: "Staged (%{n})"
+  de: "Vorgemerkt (%{n})"
+unstaged:
+  en: "Changes (%{n})"
+  de: "Änderungen (%{n})"
+stage:
+  en: "Stage"
+  de: "Vormerken"
+unstage:
+  en: "Unstage"
+  de: "Zurücknehmen"
+stage_all:
+  en: "Stage all"
+  de: "Alle vormerken"
+unstage_all:
+  en: "Unstage all"
+  de: "Alle zurücknehmen"
+discard:
+  en: "Discard"
+  de: "Verwerfen"
+commit:
+  en: "Commit"
+  de: "Commit"
+side_by_side:
+  en: "Side by side"
+  de: "Nebeneinander"
+as_text:
+  en: "As text"
+  de: "Als Text"
+stage_lines:
+  en: "Stage lines (%{n})"
+  de: "Zeilen vormerken (%{n})"
+unstage_lines:
+  en: "Unstage lines (%{n})"
+  de: "Zeilen zurücknehmen (%{n})"
+discard_lines:
+  en: "Discard lines"
+  de: "Zeilen verwerfen"
+stage_hunk:
+  en: "Stage hunk"
+  de: "Block vormerken"
+unstage_hunk:
+  en: "Unstage hunk"
+  de: "Block zurücknehmen"
+no_difference:
+  en: "No difference in the content."
+  de: "Kein Unterschied im Inhalt."
+pick_file:
+  en: "Select a file to see its changes."
+  de: "Wähle eine Datei, um ihre Änderungen zu sehen."
+diff_too_large:
+  en: "The difference is too large to show."
+  de: "Der Unterschied ist zu groß für die Anzeige."
+old:
+  en: "Old"
+  de: "Alt"
+new:
+  en: "New"
+  de: "Neu"
+fit:
+  en: "Fit"
+  de: "Einpassen"
+confirm_discard:
+  en: "Discard the changes to %{file}? This cannot be undone."
+  de: "Änderungen an %{file} verwerfen? Das lässt sich nicht rückgängig machen."
+confirm_discard_many:
+  en: "Discard the changes to %{n} files? This cannot be undone."
+  de: "Änderungen an %{n} Dateien verwerfen? Das lässt sich nicht rückgängig machen."
+confirm_discard_lines:
+  en: "Discard %{n} changed lines? This cannot be undone."
+  de: "%{n} geänderte Zeilen verwerfen? Das lässt sich nicht rückgängig machen."
+confirm_force_push:
+  en: "Force push (with lease)? Commits on the remote branch that you do not have locally will be replaced only if nobody pushed since your last fetch."
+  de: "Force-Push (with lease)? Der Remote-Branch wird mit deinem Stand überschrieben, außer jemand hat seit deinem letzten Fetch gepusht."
+yes_do_it:
+  en: "Yes, do it"
+  de: "Ja, ausführen"

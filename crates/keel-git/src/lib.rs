@@ -3,17 +3,21 @@
 mod actions;
 mod askpass;
 mod env;
+mod patch;
 mod pool;
 mod process;
 mod runner;
 mod scan;
 mod status;
+mod work;
 
 pub use actions::{Action, Outcome, PullMode, Skip};
 pub use askpass::{Asker, Question, askpass_program};
+pub use patch::{Hunk, Line, hunks, lines_between};
 pub use pool::run_pool;
 pub use scan::{Found, MAX_DEPTH, normalize, scan};
 pub use status::{Head, Operation, Snapshot, Status};
+pub use work::{Apply, Area, Change, Kind, MAX_CONTENT};
 
 pub use env::login_env;
 pub use runner::{Git, GitError, GitOutput, MIN_VERSION, PROMPT_MARKER, Prompt, redact};

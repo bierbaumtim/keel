@@ -1,10 +1,11 @@
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use crate::askpass::{Asker, Server};
@@ -82,6 +83,27 @@ pub struct Git {
     cancel: Option<Arc<AtomicBool>>,
     batch: bool,
     asker: Option<Asker>,
+    /// Shared by all clones: one writing action per repository at a time.
+    locks: Arc<Locks>,
+}
+
+#[derive(Default)]
+struct Locks {
+    held: Mutex<HashMap<PathBuf, ()>>,
+    released: Condvar,
+}
+
+/// Holds a repository (with all its worktrees) until dropped.
+pub(crate) struct Lock {
+    locks: Arc<Locks>,
+    family: PathBuf,
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        self.locks.held.lock().unwrap().remove(&self.family);
+        self.locks.released.notify_all();
+    }
 }
 
 impl Git {
@@ -133,6 +155,51 @@ impl Git {
         Ok(parse_version(&String::from_utf8_lossy(&output.stdout)))
     }
 
+    /// Waits until no other writing action runs on the repository.
+    pub(crate) fn lock(&self, repo: &Path) -> Lock {
+        // Worktrees share the common directory and therefore its lock files.
+        let family = self
+            .local(
+                repo,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            )
+            .ok()
+            .filter(|output| output.success)
+            .map(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
+            .unwrap_or_else(|| repo.to_owned());
+        let mut held = self.locks.held.lock().unwrap();
+        while held.contains_key(&family) {
+            held = self.locks.released.wait(held).unwrap();
+        }
+        held.insert(family.clone(), ());
+        Lock {
+            locks: self.locks.clone(),
+            family,
+        }
+    }
+
+    pub(crate) fn local_with(
+        &self,
+        repo: &Path,
+        args: &[impl AsRef<OsStr>],
+        input: Option<Vec<u8>>,
+    ) -> Result<GitOutput, GitError> {
+        let command = self.command(Some(repo), args);
+        self.exec_asking(command, input, LOCAL_TIMEOUT, None)
+    }
+
+    /// Like [`Git::remote`], with `input` on stdin.
+    pub(crate) fn remote_with(
+        &self,
+        repo: &Path,
+        args: &[&str],
+        input: Option<Vec<u8>>,
+    ) -> Result<GitOutput, GitError> {
+        let mut command = self.command(Some(repo), args);
+        let server = self.set_askpass(&mut command, repo)?;
+        self.exec_asking(command, input, NETWORK_TIMEOUT, server.as_ref())
+    }
+
     /// A command that only touches the repository on disk.
     pub(crate) fn local(&self, repo: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
         self.exec(self.command(Some(repo), args), LOCAL_TIMEOUT)
@@ -141,13 +208,10 @@ impl Git {
     /// A command that may talk to a remote (also through a checkout filter) and
     /// therefore may be asked to log in, or that must not be cut off early.
     pub(crate) fn remote(&self, repo: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
-        let mut command = self.command(Some(repo), args);
-        // Lives until the command is done.
-        let server = self.set_askpass(&mut command, repo)?;
-        self.exec_asking(command, NETWORK_TIMEOUT, server.as_ref())
+        self.remote_with(repo, args, None)
     }
 
-    fn command(&self, repo: Option<&Path>, args: &[&str]) -> Command {
+    fn command(&self, repo: Option<&Path>, args: &[impl AsRef<OsStr>]) -> Command {
         let mut command = Command::new("git");
         command.envs(self.env.iter().map(|(name, value)| (name, value)));
         command
@@ -201,12 +265,13 @@ impl Git {
     }
 
     fn exec(&self, command: Command, timeout: Duration) -> Result<GitOutput, GitError> {
-        self.exec_asking(command, timeout, None)
+        self.exec_asking(command, None, timeout, None)
     }
 
     fn exec_asking(
         &self,
         command: Command,
+        input: Option<Vec<u8>>,
         timeout: Duration,
         server: Option<&Server>,
     ) -> Result<GitOutput, GitError> {
@@ -219,7 +284,7 @@ impl Git {
             return Err(GitError::Cancelled);
         }
         let waiting = server.map(|server| &*server.waiting);
-        let finished = process::run(command, timeout, self.cancel.as_deref(), waiting)
+        let finished = process::run(command, input, timeout, self.cancel.as_deref(), waiting)
             .map_err(GitError::Start)?;
         let status = finished.status.ok_or_else(|| {
             if cancelled() {
@@ -317,8 +382,14 @@ mod tests {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "sleep 0.5"]);
         let waiting = std::sync::atomic::AtomicUsize::new(1);
-        let finished =
-            process::run(command, Duration::from_millis(100), None, Some(&waiting)).unwrap();
+        let finished = process::run(
+            command,
+            None,
+            Duration::from_millis(100),
+            None,
+            Some(&waiting),
+        )
+        .unwrap();
         assert!(finished.status.is_some());
     }
 

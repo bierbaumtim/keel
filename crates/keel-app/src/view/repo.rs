@@ -1,0 +1,446 @@
+//! The tab of one repository: its changed files, the diff of the selected one,
+//! and committing and pushing.
+
+mod render;
+#[cfg(test)]
+mod tests;
+
+use std::path::PathBuf;
+use std::thread;
+
+use gpui_kit::component::diff::{DiffEvent, DiffFile, DiffMode, DiffSide, DiffState};
+use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::*;
+use keel_git::{Action, Apply, Area, Change, Git, Kind, Line, PullMode, Snapshot, lines_between};
+use rust_i18n::t;
+
+use super::render::{action_name, outcome_detail, outcome_name};
+use super::viewer::{self, Content};
+
+/// Something in the repository changed; others may want to read it again.
+pub struct Changed;
+
+#[derive(Debug)]
+struct State {
+    snapshot: Result<Snapshot, String>,
+    changes: Result<Vec<Change>, String>,
+}
+
+struct TextDiff {
+    state: Entity<DiffState>,
+    patch: Vec<u8>,
+    /// The path the diff component knows the file by.
+    file: SharedString,
+    _events: Subscription,
+}
+
+#[derive(Debug, Clone)]
+enum Confirm {
+    Discard(Vec<Change>),
+    DiscardLines(Vec<u8>, Vec<Line>),
+    ForcePush,
+}
+
+pub struct RepoView {
+    /// As chosen in the overview.
+    pub pull_mode: PullMode,
+    git: Git,
+    path: PathBuf,
+    state: Option<State>,
+    selected: Option<(PathBuf, Area)>,
+    content: Option<Content>,
+    text: Option<TextDiff>,
+    /// Outdated answers of slow reads are dropped.
+    generation: u64,
+    content_generation: u64,
+    split: bool,
+    svg_as_text: bool,
+    /// Which version the hex dump shows.
+    hex_old: bool,
+    /// `None` fits pictures into the space there is.
+    zoom: Option<f32>,
+    message: Entity<TextareaState>,
+    amend: bool,
+    signoff: bool,
+    busy: bool,
+    /// Result of the last action.
+    output: String,
+    confirm: Option<Confirm>,
+    _message_events: Subscription,
+}
+
+impl EventEmitter<Changed> for RepoView {}
+
+/// Runs blocking git work on its own thread and hands the result back.
+fn background<T: Send + 'static>(
+    cx: &mut Context<RepoView>,
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(&mut RepoView, T, &mut Context<RepoView>) + 'static,
+) {
+    let (sender, receiver) = async_channel::bounded(1);
+    thread::spawn(move || drop(sender.send_blocking(work())));
+    cx.spawn(async move |this, cx| {
+        if let Ok(result) = receiver.recv().await {
+            this.update(cx, |this, cx| done(this, result, cx))?;
+        }
+        gpui_kit::private::anyhow::Ok(())
+    })
+    .detach();
+}
+
+impl RepoView {
+    pub fn new(git: Git, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let message = cx.new(|cx| TextareaState::new(window, cx));
+        let events = cx.subscribe(&message, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        });
+        let mut this = Self {
+            pull_mode: PullMode::FfOnly,
+            git,
+            path,
+            state: None,
+            selected: None,
+            content: None,
+            text: None,
+            generation: 0,
+            content_generation: 0,
+            split: false,
+            svg_as_text: false,
+            hex_old: false,
+            zoom: None,
+            message,
+            amend: false,
+            signoff: false,
+            busy: false,
+            output: String::new(),
+            confirm: None,
+            _message_events: events,
+        };
+        this.refresh(cx);
+        this
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        let generation = self.generation;
+        let (git, path) = (self.git.clone(), self.path.clone());
+        background(
+            cx,
+            move || State {
+                snapshot: git.snapshot(&path),
+                changes: git.changes(&path),
+            },
+            move |this, state, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                this.state = Some(state);
+                // The selected file may have moved to the other list or be gone.
+                let kept = this.selected.take().and_then(|(path, area)| {
+                    let other = match area {
+                        Area::Staged => Area::Unstaged,
+                        Area::Unstaged => Area::Staged,
+                    };
+                    [area, other]
+                        .into_iter()
+                        .find(|&area| this.change(&path, area).is_some())
+                        .map(|area| (path, area))
+                });
+                match kept {
+                    Some((path, area)) => this.select(path, area, cx),
+                    None => {
+                        this.content = None;
+                        this.text = None;
+                    }
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    fn changes(&self) -> &[Change] {
+        self.state
+            .as_ref()
+            .and_then(|state| state.changes.as_deref().ok())
+            .unwrap_or_default()
+    }
+
+    /// The changes listed under `area`.
+    fn listed(&self, area: Area) -> Vec<Change> {
+        self.changes()
+            .iter()
+            .filter(|change| match area {
+                Area::Staged => change.staged.is_some(),
+                Area::Unstaged => change.unstaged.is_some(),
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn change(&self, path: &PathBuf, area: Area) -> Option<Change> {
+        self.listed(area)
+            .into_iter()
+            .find(|change| &change.path == path)
+    }
+
+    fn select(&mut self, path: PathBuf, area: Area, cx: &mut Context<Self>) {
+        let Some(change) = self.change(&path, area) else {
+            return;
+        };
+        let selected = Some((path, area));
+        if self.selected != selected {
+            self.svg_as_text = false;
+            self.hex_old = false;
+            self.zoom = None;
+            self.content = None;
+            self.text = None;
+        }
+        self.selected = selected;
+        self.content_generation += 1;
+        let generation = self.content_generation;
+        let (git, repo) = (self.git.clone(), self.path.clone());
+        background(
+            cx,
+            move || viewer::load(&git, &repo, &change, area),
+            move |this, content, cx| {
+                if this.content_generation == generation {
+                    this.show(content, cx);
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    fn show(&mut self, content: Content, cx: &mut Context<Self>) {
+        let patch = match &content {
+            Content::Text(patch) => Some(patch.clone()),
+            Content::Pictures { patch, .. } => patch.clone(),
+            _ => None,
+        };
+        // Keep the view, and with it the scroll position, if nothing changed.
+        let same = matches!((&self.text, &patch), (Some(old), Some(new)) if &old.patch == new);
+        self.content = Some(content);
+        if !same {
+            self.text = None;
+            if let Some(patch) = patch.filter(|patch| !patch.is_empty()) {
+                match DiffFile::parse(&String::from_utf8_lossy(&patch)) {
+                    Ok(files) => {
+                        let Some(file) = files.first().map(|file| file.path().clone()) else {
+                            return cx.notify();
+                        };
+                        let mode = self.mode();
+                        let state = cx.new(|cx| DiffState::new(files, cx).with_mode(mode));
+                        // The line actions follow the selection.
+                        let events = cx.subscribe(&state, |_, _, _: &DiffEvent, cx| cx.notify());
+                        self.text = Some(TextDiff {
+                            state,
+                            patch,
+                            file,
+                            _events: events,
+                        });
+                    }
+                    Err(error) => self.content = Some(Content::Message(error.to_string())),
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn mode(&self) -> DiffMode {
+        if self.split {
+            DiffMode::Split
+        } else {
+            DiffMode::Unified
+        }
+    }
+
+    fn set_split(&mut self, split: bool, cx: &mut Context<Self>) {
+        self.split = split;
+        let mode = self.mode();
+        if let Some(text) = &self.text {
+            text.state.update(cx, |state, cx| state.set_mode(mode, cx));
+        }
+        cx.notify();
+    }
+
+    /// The changed lines the user has selected in the diff.
+    fn selected_lines(&self, cx: &App) -> Vec<Line> {
+        let Some(text) = &self.text else {
+            return Vec::new();
+        };
+        let Some(range) = text.state.read(cx).selected_lines() else {
+            return Vec::new();
+        };
+        let line = |side, number: usize| match side {
+            DiffSide::Original => Line::Removed(number as u32),
+            _ => Line::Added(number as u32),
+        };
+        lines_between(
+            &text.patch,
+            line(range.side(), range.start()),
+            line(range.end_side(), range.end()),
+        )
+    }
+
+    /// Runs a git action, then reads the repository again.
+    fn act(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&Git, &PathBuf) -> Result<String, String> + Send + 'static,
+        done: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
+    ) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.output.clear();
+        cx.notify();
+        let (git, path) = (self.git.clone(), self.path.clone());
+        background(
+            cx,
+            move || work(&git, &path),
+            move |this, result, cx| {
+                this.busy = false;
+                let succeeded = result.is_ok();
+                this.output = result.unwrap_or_else(|error| error);
+                done(this, succeeded, cx);
+                this.refresh(cx);
+                cx.emit(Changed);
+                cx.notify();
+            },
+        );
+    }
+
+    fn stage(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
+        self.act(
+            cx,
+            move |git, repo| git.stage(repo, &changes).map(|()| String::new()),
+            |_, _, _| {},
+        );
+    }
+
+    /// Everything but conflicts: adding one would declare it resolved.
+    fn stage_all(&mut self, cx: &mut Context<Self>) {
+        let mut changes = self.listed(Area::Unstaged);
+        changes.retain(|change| change.unstaged != Some(Kind::Conflicted));
+        self.stage(changes, cx);
+    }
+
+    fn unstage(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
+        self.act(
+            cx,
+            move |git, repo| git.unstage(repo, &changes).map(|()| String::new()),
+            |_, _, _| {},
+        );
+    }
+
+    fn apply_lines(&mut self, lines: Vec<Line>, action: Apply, cx: &mut Context<Self>) {
+        let Some(text) = &self.text else { return };
+        let patch = text.patch.clone();
+        self.apply_patch(patch, lines, action, cx);
+    }
+
+    fn apply_patch(
+        &mut self,
+        patch: Vec<u8>,
+        lines: Vec<Line>,
+        action: Apply,
+        cx: &mut Context<Self>,
+    ) {
+        self.act(
+            cx,
+            move |git, repo| {
+                git.apply_lines(repo, &patch, action, |line| lines.contains(&line))
+                    .map(|()| String::new())
+            },
+            |_, _, _| {},
+        );
+    }
+
+    fn confirmed(&mut self, cx: &mut Context<Self>) {
+        match self.confirm.take() {
+            Some(Confirm::Discard(changes)) => self.act(
+                cx,
+                move |git, repo| git.discard(repo, &changes).map(|()| String::new()),
+                |_, _, _| {},
+            ),
+            Some(Confirm::DiscardLines(patch, lines)) => {
+                self.apply_patch(patch, lines, Apply::Discard, cx)
+            }
+            Some(Confirm::ForcePush) => self.push(true, cx),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let message = self.message.read(cx).value().to_string();
+        let (amend, signoff) = (self.amend, self.signoff);
+        let handle = window.window_handle();
+        self.act(
+            cx,
+            move |git, repo| git.commit(repo, &message, amend, signoff),
+            move |this, succeeded, cx| {
+                if !succeeded {
+                    return;
+                }
+                this.amend = false;
+                let field = this.message.clone();
+                // Clearing a text field needs the window.
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        field.update(cx, |field, cx| field.set_value("", window, cx));
+                    });
+                });
+            },
+        );
+    }
+
+    fn set_amend(&mut self, amend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.amend = amend;
+        if amend && self.message.read(cx).value().is_empty() {
+            // One quick local read, so that the message is there right away.
+            if let Ok(message) = self.git.last_message(&self.path) {
+                self.message
+                    .update(cx, |field, cx| field.set_value(message, window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn push(&mut self, force: bool, cx: &mut Context<Self>) {
+        self.act(cx, move |git, repo| git.push(repo, force), |_, _, _| {});
+    }
+
+    /// Fetch or pull, as in the overview but for this repository alone.
+    fn run(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.act(
+            cx,
+            move |git, repo| {
+                let outcome = git.perform(repo, &action);
+                let text = format!(
+                    "{}: {}\n{}",
+                    action_name(&action),
+                    outcome_name(&outcome),
+                    outcome_detail(&outcome)
+                );
+                Ok(text.trim().to_owned())
+            },
+            |_, _, _| {},
+        );
+    }
+
+    fn confirm_text(confirm: &Confirm) -> String {
+        match confirm {
+            Confirm::Discard(changes) => match changes.as_slice() {
+                [one] => t!("confirm_discard", file = one.path.display().to_string()),
+                many => t!("confirm_discard_many", n = many.len()),
+            },
+            Confirm::DiscardLines(_, lines) => t!("confirm_discard_lines", n = lines.len()),
+            Confirm::ForcePush => t!("confirm_force_push"),
+        }
+        .into()
+    }
+}

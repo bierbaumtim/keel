@@ -35,6 +35,8 @@ impl RepoEntry {
 #[serde(default)]
 pub struct Config {
     pub language: Option<String>,
+    /// `system`, `light` or `dark`.
+    pub theme: String,
     pub prune: bool,
     /// `ff-only`, `merge` or `rebase`.
     pub pull: String,
@@ -46,6 +48,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             language: None,
+            theme: "system".into(),
             prune: true,
             pull: "ff-only".into(),
             scan_roots: Vec::new(),

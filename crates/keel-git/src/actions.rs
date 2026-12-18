@@ -82,6 +82,7 @@ fn finish(output: GitOutput) -> Outcome {
 
 impl Git {
     pub fn perform(&self, repo: &Path, action: &Action) -> Outcome {
+        let _lock = self.lock(repo);
         let result = match action {
             Action::Fetch { prune } => self.fetch_all(repo, *prune),
             Action::Pull(mode) => self.pull(repo, *mode),

@@ -1,0 +1,146 @@
+use keel_git::{Apply, Area, Change, Kind, Line};
+
+mod common;
+use common::Fixture;
+
+fn find<'a>(changes: &'a [Change], path: &str) -> &'a Change {
+    changes
+        .iter()
+        .find(|change| change.path.to_str() == Some(path))
+        .unwrap_or_else(|| panic!("no {path} in {changes:?}"))
+}
+
+#[test]
+fn stages_unstages_and_discards_single_lines() {
+    let f = Fixture::new("lines");
+    let (_, repo) = f.origin_and_clone();
+    let original: String = (1..=20).map(|n| format!("line {n}\r\n")).collect();
+    f.commit(&repo, "file", &original);
+    let edited = original
+        .replace("line 2\r\n", "two\r\n")
+        .replace("line 3\r\n", "three\r\n")
+        .replace("line 18\r\n", "line 18\r\nextra\r\n");
+    f.write(&repo, "file", &edited);
+    let git = f.runner();
+    let change = find(&git.changes(&repo).unwrap(), "file").clone();
+
+    let diff = git.diff(&repo, &change, Area::Unstaged).unwrap();
+    let hunks = keel_git::hunks(&diff);
+    assert_eq!(hunks.len(), 2);
+    // Only the change of line 2, not of line 3.
+    git.apply_lines(&repo, &diff, Apply::Stage, |line| {
+        matches!(line, Line::Removed(2) | Line::Added(2))
+    })
+    .unwrap();
+    let index = f.git(&repo, &["show", ":file"]);
+    assert!(index.contains("two\r\nline 3\r") || index.contains("line 3\r"));
+    assert!(index.contains("two") && !index.contains("three") && !index.contains("extra"));
+
+    // The second hunk as a whole.
+    let diff = git.diff(&repo, &change, Area::Unstaged).unwrap();
+    let last = keel_git::hunks(&diff).pop().unwrap().lines;
+    git.apply_lines(&repo, &diff, Apply::Stage, |line| last.contains(&line))
+        .unwrap();
+    assert!(f.git(&repo, &["show", ":file"]).contains("extra"));
+
+    // Unstage the added line again.
+    let staged = git.diff(&repo, &change, Area::Staged).unwrap();
+    let added = keel_git::hunks(&staged).pop().unwrap().lines;
+    git.apply_lines(&repo, &staged, Apply::Unstage, |line| added.contains(&line))
+        .unwrap();
+    let index = f.git(&repo, &["show", ":file"]);
+    assert!(index.contains("two") && !index.contains("extra"));
+
+    // Discard only the added line in the working tree; `three` stays.
+    let diff = git.diff(&repo, &change, Area::Unstaged).unwrap();
+    let added = keel_git::hunks(&diff).pop().unwrap().lines;
+    git.apply_lines(&repo, &diff, Apply::Discard, |line| added.contains(&line))
+        .unwrap();
+    let now = std::fs::read_to_string(repo.join("file")).unwrap();
+    assert_eq!(now, edited.replace("extra\r\n", ""));
+}
+
+#[test]
+fn stages_lines_of_new_files_and_files_without_final_newline() {
+    let f = Fixture::new("newline");
+    let (_, repo) = f.origin_and_clone();
+    f.write(&repo, "file", "one\ntwo");
+    f.write(&repo, "new [1].txt", "a\nb\n");
+    let git = f.runner();
+    let changes = git.changes(&repo).unwrap();
+
+    let change = find(&changes, "file");
+    let diff = git.diff(&repo, change, Area::Unstaged).unwrap();
+    git.apply_lines(&repo, &diff, Apply::Stage, |_| true)
+        .unwrap();
+    assert_eq!(f.git(&repo, &["show", ":file"]), "one\ntwo");
+
+    let new = find(&changes, "new [1].txt");
+    assert_eq!(new.unstaged, Some(Kind::Untracked));
+    let diff = git.diff(&repo, new, Area::Unstaged).unwrap();
+    assert!(String::from_utf8_lossy(&diff).contains("+a"));
+    git.stage(&repo, std::slice::from_ref(new)).unwrap();
+    assert_eq!(git.blob(&repo, "", &new.path).unwrap().unwrap(), b"a\nb\n");
+    assert_eq!(git.blob(&repo, "HEAD", &new.path).unwrap(), None);
+}
+
+#[test]
+fn stages_commits_amends_renames_and_discards_files() {
+    let f = Fixture::new("commit");
+    let (_, repo) = f.origin_and_clone();
+    let git = f.runner();
+    f.git(&repo, &["mv", "file", "moved"]);
+    f.write(&repo, "scratch", "x");
+    let changes = git.changes(&repo).unwrap();
+    let moved = find(&changes, "moved");
+    assert_eq!(moved.staged, Some(Kind::Renamed));
+    git.unstage(&repo, std::slice::from_ref(moved)).unwrap();
+    let changes = git.changes(&repo).unwrap();
+    assert_eq!(find(&changes, "file").unstaged, Some(Kind::Deleted));
+    git.stage(&repo, &changes).unwrap();
+
+    git.commit(&repo, "subject\n\nbody", false, true).unwrap();
+    let message = git.last_message(&repo).unwrap();
+    assert!(
+        message.starts_with("subject\n\nbody\n\nSigned-off-by: t "),
+        "{message}"
+    );
+    git.commit(&repo, "better", true, false).unwrap();
+    assert_eq!(git.last_message(&repo).unwrap(), "better");
+    assert!(git.commit(&repo, "nothing staged", false, false).is_err());
+
+    f.write(&repo, "moved", "changed");
+    f.write(&repo, "junk", "x");
+    git.discard(&repo, &git.changes(&repo).unwrap()).unwrap();
+    assert_eq!(git.changes(&repo).unwrap(), []);
+    assert!(!repo.join("junk").exists());
+}
+
+#[test]
+fn pushes_with_upstream_and_only_forces_with_lease() {
+    let f = Fixture::new("push");
+    let (origin, repo) = f.origin_and_clone();
+    let git = f.runner();
+    f.git(&repo, &["switch", "-q", "-c", "topic"]);
+    f.commit(&repo, "file", "two");
+    git.push(&repo, false).unwrap();
+    assert_eq!(
+        f.git(&origin, &["log", "-1", "--format=%s", "topic"]),
+        "two"
+    );
+
+    git.commit(&repo, "rewritten", true, false).unwrap();
+    assert!(git.push(&repo, false).is_err());
+    git.push(&repo, true).unwrap();
+    assert_eq!(
+        f.git(&origin, &["log", "-1", "--format=%s", "topic"]),
+        "rewritten"
+    );
+
+    // Someone else pushed in between: the lease protects their commit.
+    f.git(&origin, &["switch", "-q", "topic"]);
+    f.commit(&origin, "other", "theirs");
+    f.git(&origin, &["switch", "-q", "main"]);
+    git.commit(&repo, "again", true, false).unwrap();
+    assert!(git.push(&repo, true).is_err());
+}

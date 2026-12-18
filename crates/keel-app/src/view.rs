@@ -1,7 +1,10 @@
 mod prompt;
 mod render;
+mod repo;
+mod shell;
 #[cfg(test)]
 mod tests;
+mod viewer;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
@@ -81,6 +84,11 @@ pub struct Keel {
     /// Passphrases ssh is waiting for.
     prompts: prompt::Prompts,
     notice: Option<String>,
+    /// Open tabs and the one shown.
+    tabs: Vec<shell::Tab>,
+    active: usize,
+    /// State of the open repository tabs.
+    repo_tabs: std::collections::HashMap<PathBuf, (Entity<repo::RepoView>, Subscription)>,
     filter: Entity<InputState>,
     branch: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
@@ -120,10 +128,14 @@ impl Keel {
         let subscriptions = vec![
             cx.subscribe(&filter, changed),
             cx.subscribe(&branch, changed),
+            cx.observe_window_appearance(window, |this, window, cx| {
+                this.apply_theme(window, cx);
+            }),
             // Repositories change behind the app's back, in a terminal or editor.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.refresh_all(cx);
+                    this.refresh_repo_tab(cx);
                 }
             }),
         ];
@@ -155,11 +167,15 @@ impl Keel {
             scanning: false,
             prompts,
             notice,
+            tabs: vec![shell::Tab::Overview],
+            active: 0,
+            repo_tabs: Default::default(),
             filter,
             branch,
             _subscriptions: subscriptions,
         };
         this.arrange(cx);
+        this.apply_theme(window, cx);
         this
     }
 
@@ -338,6 +354,7 @@ impl Keel {
             this.update(cx, |this, cx| {
                 this.running = None;
                 this.prompts.clear();
+                this.refresh_repo_tab(cx);
                 cx.notify();
             })
         })
@@ -348,7 +365,7 @@ impl Keel {
     fn cancelled(&self) -> bool {
         self.running
             .as_ref()
-            .is_none_or(|running| running.cancel.load(Ordering::Relaxed))
+            .is_some_and(|running| running.cancel.load(Ordering::Relaxed))
     }
 
     fn cancel(&mut self) {

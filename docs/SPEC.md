@@ -25,6 +25,11 @@ Keel ist eine zentrale Desktop-App für Entwickler. Das erste Modul ist ein voll
 
 ## 2. Funktionale Anforderungen
 
+### 2.0 Fensteraufbau
+
+- Links eine Seitenleiste: Seiten wie Übersicht und Einstellungen, darunter ein Abschnitt mit den einzelnen Repos, je mit Kurzstatus dahinter (Konflikt/laufende Operation, ahead/behind, Zahl der Änderungen).
+- Der Hauptbereich arbeitet wie ein Browser mit Tabs. Ein Klick in der Seitenleiste öffnet den Tab oder springt zum bereits offenen.
+
 ### 2.1 Repositories hinzufügen
 
 - Einzelnes Repo wählen, mehrere Ordner auf einmal wählen oder per Drag & Drop.
@@ -211,7 +216,8 @@ Zielwerte, noch nicht gemessen:
 - 50 Repos in der Übersicht: Liste sofort sichtbar, Status füllt sich nach und ist nach wenigen Sekunden vollständig.
 - History mit 100.000 Commits: erste Seite unter 1 s, flüssiges Scrollen.
 - Destruktive Aktionen (Verwerfen, hard Reset, Branch/Worktree löschen, Force-Push) nur mit Bestätigung, die die Folge benennt.
-- Vollständige Tastaturbedienung der Kernabläufe; helles und dunkles Theme.
+- Vollständige Tastaturbedienung der Kernabläufe.
+- Helles und dunkles Theme. Voreinstellung nach der Systemeinstellung, auch wenn sie sich bei laufender App ändert. In den Einstellungen lässt sich Hell oder Dunkel auch fest wählen.
 - UI in Deutsch und Englisch, umschaltbar; Voreinstellung nach Systemsprache. Texte liegen von M0 an in Übersetzungsdateien. Git-Ausgaben werden unverändert angezeigt.
 - Verteilung: zunächst nur für den eigenen Gebrauch, später als internes Tool. Code-Signing, Notarisierung und Updates werden erst dann geplant.
 

@@ -29,7 +29,7 @@ mod unix {
         command.args(["-i", "-l", "-c"]).arg(format!(
             "printf %s {MARKER}; /usr/bin/env -0; printf %s {MARKER}"
         ));
-        let finished = crate::process::run(command, timeout, None, None).ok()?;
+        let finished = crate::process::run(command, None, timeout, None, None).ok()?;
         finished.status?;
         parse(&finished.stdout)
     }

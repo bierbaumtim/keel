@@ -1,0 +1,650 @@
+use std::ops::Range;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffLinePosition, DiffSide};
+use gpui_kit::component::input::Textarea;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use keel_git::{Action, Apply, Area, Change, Head, Kind, Line, hunks};
+use rust_i18n::t;
+
+use super::{Confirm, RepoView};
+use crate::view::viewer::{Content, Picture, hex_row};
+
+const ROW_HEIGHT: f32 = 28.;
+const LIST_WIDTH: f32 = 340.;
+
+/// A row of the file list.
+#[derive(Clone)]
+enum Entry {
+    Title(Area, usize),
+    File(Area, Change),
+}
+
+fn letter(kind: Option<Kind>) -> &'static str {
+    match kind {
+        Some(Kind::Added) => "A",
+        Some(Kind::Modified) => "M",
+        Some(Kind::Deleted) => "D",
+        Some(Kind::Renamed) => "R",
+        Some(Kind::Copied) => "C",
+        Some(Kind::TypeChanged) => "T",
+        Some(Kind::Untracked) => "?",
+        Some(Kind::Conflicted) => "!",
+        None => " ",
+    }
+}
+
+fn file_size(bytes: usize) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} B"),
+        1024..1_048_576 => format!("{:.1} KB", bytes as f64 / 1024.),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.),
+    }
+}
+
+impl RepoView {
+    fn entries(&self) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        for area in [Area::Staged, Area::Unstaged] {
+            let changes = self.listed(area);
+            entries.push(Entry::Title(area, changes.len()));
+            entries.extend(changes.into_iter().map(|change| Entry::File(area, change)));
+        }
+        entries
+    }
+
+    fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let status = self
+            .state
+            .as_ref()
+            .and_then(|state| state.snapshot.as_ref().ok())
+            .map(|snapshot| &snapshot.status);
+        let branch = match status.map(|status| &status.head) {
+            Some(Head::Branch(name)) => name.clone(),
+            Some(Head::Detached(oid)) => format!("({oid})"),
+            None => "…".into(),
+        };
+        let sync = status
+            .and_then(|status| status.ahead_behind)
+            .map(|(ahead, behind)| format!("↑{ahead} ↓{behind}"))
+            .unwrap_or_default();
+        let button = |id: &'static str, label: String| {
+            Button::new(id).small().label(label).disabled(self.busy)
+        };
+        h_flex()
+            .gap_2()
+            .child(div().font_weight(FontWeight::BOLD).child(branch))
+            .child(div().text_color(cx.theme().muted_foreground).child(sync))
+            .child(div().flex_1())
+            .children(self.busy.then(|| t!("running").to_string()))
+            .child(button("repo-fetch", t!("fetch").into()).on_click(
+                cx.listener(|this, _, _, cx| this.run(Action::Fetch { prune: true }, cx)),
+            ))
+            .child(
+                button("repo-pull", t!("pull").into()).on_click(
+                    cx.listener(|this, _, _, cx| this.run(Action::Pull(this.pull_mode), cx)),
+                ),
+            )
+            .child(
+                button("repo-push", t!("push").into())
+                    .primary()
+                    .on_click(cx.listener(|this, _, _, cx| this.push(false, cx))),
+            )
+            .child(
+                button("repo-force-push", t!("force_push").into())
+                    .ghost()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.confirm = Some(Confirm::ForcePush);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("repo-refresh")
+                    .small()
+                    .label(t!("refresh").to_string())
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+            )
+    }
+
+    fn entry(&self, index: usize, entry: Entry, cx: &mut Context<Self>) -> AnyElement {
+        let row = h_flex().h(px(ROW_HEIGHT)).gap_2().px_1();
+        match entry {
+            Entry::Title(area, count) => {
+                let (title, all) = match area {
+                    Area::Staged => (t!("staged", n = count), t!("unstage_all")),
+                    Area::Unstaged => (t!("unstaged", n = count), t!("stage_all")),
+                };
+                row.text_color(cx.theme().muted_foreground)
+                    .child(div().flex_1().text_sm().child(title.to_string()))
+                    .child(
+                        Button::new(("all", index))
+                            .xsmall()
+                            .ghost()
+                            .label(all.to_string())
+                            .disabled(self.busy || count == 0)
+                            .on_click(cx.listener(move |this, _, _, cx| match area {
+                                Area::Staged => this.unstage(this.listed(area), cx),
+                                Area::Unstaged => this.stage_all(cx),
+                            })),
+                    )
+                    .into_any_element()
+            }
+            Entry::File(area, change) => {
+                let kind = match area {
+                    Area::Staged => change.staged,
+                    Area::Unstaged => change.unstaged,
+                };
+                let selected = self
+                    .selected
+                    .as_ref()
+                    .is_some_and(|(path, of)| *path == change.path && *of == area);
+                let (path, moved, discarded) =
+                    (change.path.clone(), change.clone(), change.clone());
+                row.id(("file", index))
+                    .when(selected, |row| row.bg(cx.theme().accent))
+                    .child(div().w(px(14.)).child(letter(kind)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(change.path.display().to_string()),
+                    )
+                    .children(
+                        (area == Area::Unstaged && kind != Some(Kind::Conflicted)).then(|| {
+                            Button::new(("discard", index))
+                                .xsmall()
+                                .ghost()
+                                .label("↺")
+                                .tooltip(t!("discard").to_string())
+                                .disabled(self.busy)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.confirm = Some(Confirm::Discard(vec![discarded.clone()]));
+                                    cx.notify();
+                                }))
+                        }),
+                    )
+                    .child(
+                        Button::new(("move", index))
+                            .xsmall()
+                            .label(if area == Area::Staged { "−" } else { "+" })
+                            .tooltip(if area == Area::Staged {
+                                t!("unstage").to_string()
+                            } else {
+                                t!("stage").to_string()
+                            })
+                            .disabled(self.busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                let changes = vec![moved.clone()];
+                                match area {
+                                    Area::Staged => this.unstage(changes, cx),
+                                    Area::Unstaged => this.stage(changes, cx),
+                                }
+                            })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select(path.clone(), area, cx);
+                    }))
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn commit_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let staged = !self.listed(Area::Staged).is_empty();
+        let empty = self.message.read(cx).value().trim().is_empty();
+        v_flex()
+            .gap_2()
+            .pt_2()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .h(px(90.))
+                    .child(Textarea::new(&self.message).h_full()),
+            )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(
+                        Checkbox::new("amend")
+                            .label("Amend")
+                            .checked(self.amend)
+                            .on_click(cx.listener(|this, checked, window, cx| {
+                                this.set_amend(*checked, window, cx);
+                            })),
+                    )
+                    .child(
+                        Checkbox::new("signoff")
+                            .label("Sign-off")
+                            .checked(self.signoff)
+                            .on_click(cx.listener(|this, checked, _, cx| {
+                                this.signoff = *checked;
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("commit")
+                            .primary()
+                            .label(t!("commit").to_string())
+                            .disabled(self.busy || empty || !(staged || self.amend))
+                            .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
+                    ),
+            )
+    }
+
+    /// Actions for the diff, above it.
+    fn viewer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let Some((path, area)) = self.selected.clone() else {
+            return div();
+        };
+        let change = self.change(&path, area);
+        // A renamed or conflicted file cannot be split up line by line.
+        let by_line = change.as_ref().is_some_and(|change| {
+            change.original.is_none() && change.unstaged != Some(Kind::Conflicted)
+        });
+        let untracked = change
+            .as_ref()
+            .is_some_and(|change| change.unstaged == Some(Kind::Untracked));
+        let lines = self.selected_lines(cx);
+        let svg = matches!(
+            &self.content,
+            Some(Content::Pictures { patch: Some(_), .. })
+        );
+        let text = self.text.is_some()
+            && (matches!(self.content, Some(Content::Text(_))) || self.svg_as_text);
+        let action = match area {
+            Area::Staged => Apply::Unstage,
+            Area::Unstaged => Apply::Stage,
+        };
+
+        h_flex()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(path.display().to_string()),
+            )
+            .children(svg.then(|| {
+                Checkbox::new("svg-text")
+                    .label(t!("as_text").to_string())
+                    .checked(self.svg_as_text)
+                    .on_click(cx.listener(|this, checked, _, cx| {
+                        this.svg_as_text = *checked;
+                        cx.notify();
+                    }))
+            }))
+            .children(text.then(|| {
+                Checkbox::new("split")
+                    .label(t!("side_by_side").to_string())
+                    .checked(self.split)
+                    .on_click(cx.listener(|this, checked, _, cx| this.set_split(*checked, cx)))
+            }))
+            .children((text && by_line).then(|| {
+                let lines = lines.clone();
+                Button::new("lines")
+                    .small()
+                    .label(match area {
+                        Area::Staged => t!("unstage_lines", n = lines.len()).to_string(),
+                        Area::Unstaged => t!("stage_lines", n = lines.len()).to_string(),
+                    })
+                    .disabled(self.busy || lines.is_empty())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.apply_lines(lines.clone(), action, cx);
+                    }))
+            }))
+            .children(
+                (text && by_line && area == Area::Unstaged && !untracked).then(|| {
+                    Button::new("discard-lines")
+                        .small()
+                        .ghost()
+                        .label(t!("discard_lines").to_string())
+                        .disabled(self.busy || lines.is_empty())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(diff) = &this.text {
+                                this.confirm =
+                                    Some(Confirm::DiscardLines(diff.patch.clone(), lines.clone()));
+                                cx.notify();
+                            }
+                        }))
+                }),
+            )
+    }
+
+    fn diff(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(text) = &self.text else {
+            return self.note(t!("no_difference").into(), cx);
+        };
+        let Some((path, area)) = self.selected.clone() else {
+            return div().into_any_element();
+        };
+        let by_hunk = self.change(&path, area).is_some_and(|change| {
+            change.original.is_none() && change.unstaged != Some(Kind::Conflicted)
+        });
+        let hunks = if by_hunk {
+            hunks(&text.patch)
+        } else {
+            Vec::new()
+        };
+        // A button below the last change of every hunk.
+        let annotations: Vec<DiffAnnotation> = hunks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, hunk)| {
+                let (side, number) = match *hunk.lines.last()? {
+                    Line::Removed(number) => (DiffSide::Original, number),
+                    Line::Added(number) => (DiffSide::Modified, number),
+                };
+                Some(DiffAnnotation::line(
+                    ("hunk", index),
+                    DiffLinePosition::new(text.file.clone(), side, number as usize),
+                ))
+            })
+            .collect();
+        let view = cx.entity().downgrade();
+        let busy = self.busy;
+        Diff::new(&text.state)
+            .annotations(annotations)
+            .render_annotation(move |annotation, _, _| {
+                let found = (0..hunks.len())
+                    .find(|&index| annotation.id() == &ElementId::from(("hunk", index)));
+                let lines = found.map(|index| hunks[index].lines.clone());
+                let view = view.clone();
+                h_flex().justify_end().px_2().children(lines.map(|lines| {
+                    Button::new(annotation.id().clone())
+                        .xsmall()
+                        .label(match area {
+                            Area::Staged => t!("unstage_hunk").to_string(),
+                            Area::Unstaged => t!("stage_hunk").to_string(),
+                        })
+                        .disabled(busy)
+                        .on_click(move |_, _, cx| {
+                            let lines = lines.clone();
+                            let _ = view.update(cx, |this, cx| {
+                                let action = match area {
+                                    Area::Staged => Apply::Unstage,
+                                    Area::Unstaged => Apply::Stage,
+                                };
+                                this.apply_lines(lines, action, cx);
+                            });
+                        })
+                }))
+            })
+            .size_full()
+            .into_any_element()
+    }
+
+    fn note(&self, text: String, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .p_3()
+            .text_color(cx.theme().muted_foreground)
+            .child(text)
+            .into_any_element()
+    }
+
+    fn picture(&self, title: String, picture: &Picture, cx: &mut Context<Self>) -> Div {
+        let dimensions = picture
+            .dimensions
+            .map(|(width, height)| format!("{width} × {height} · "))
+            .unwrap_or_default();
+        let image = img(picture.image.clone());
+        let image = match (self.zoom, picture.dimensions) {
+            (Some(zoom), Some((width, height))) => image
+                .w(px(width as f32 * zoom))
+                .h(px(height as f32 * zoom))
+                .flex_shrink_0(),
+            _ => image.size_full().object_fit(ObjectFit::Contain),
+        };
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap_1()
+            .child(format!("{title} · {dimensions}{}", file_size(picture.size)))
+            .child(
+                div()
+                    .id(SharedString::from(title))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_scroll()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(image),
+            )
+    }
+
+    fn pictures(
+        &self,
+        old: Option<&Picture>,
+        new: Option<&Picture>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let zoom = |id: &'static str, label: &str, value: Option<f32>| {
+            let button = Button::new(id).xsmall().label(label.to_owned());
+            let button = if self.zoom == value {
+                button.primary()
+            } else {
+                button
+            };
+            button.on_click(cx.listener(move |this, _, _, cx| {
+                this.zoom = value;
+                cx.notify();
+            }))
+        };
+        let bar = h_flex()
+            .gap_1()
+            .child(zoom("zoom-fit", &t!("fit"), None))
+            .child(zoom("zoom-50", "50 %", Some(0.5)))
+            .child(zoom("zoom-100", "100 %", Some(1.)))
+            .child(zoom("zoom-200", "200 %", Some(2.)))
+            .child(zoom("zoom-400", "400 %", Some(4.)));
+        let sides = h_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .children(old.map(|p| self.picture(t!("old").into(), p, cx)))
+            .children(new.map(|p| self.picture(t!("new").into(), p, cx)));
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(bar)
+            .child(sides)
+            .into_any_element()
+    }
+
+    fn hex(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(Content::Binary { old, new }) = &self.content else {
+            return div().into_any_element();
+        };
+        let shown = match (old, new) {
+            (Some(old), _) if self.hex_old => old.clone(),
+            (_, Some(new)) => new.clone(),
+            (Some(old), None) => old.clone(),
+            (None, None) => return div().into_any_element(),
+        };
+        let both = old.is_some() && new.is_some();
+        let version = |id: &'static str, label: String, old: bool| {
+            let button = Button::new(id).xsmall().label(label);
+            let button = if self.hex_old == old {
+                button.primary()
+            } else {
+                button
+            };
+            button.on_click(cx.listener(move |this, _, _, cx| {
+                this.hex_old = old;
+                cx.notify();
+            }))
+        };
+        let size = |bytes: &Option<std::sync::Arc<Vec<u8>>>| {
+            bytes
+                .as_ref()
+                .map(|bytes| file_size(bytes.len()))
+                .unwrap_or_default()
+        };
+        let rows = shown.len().div_ceil(16);
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .children(both.then(|| {
+                        version("hex-old", format!("{} ({})", t!("old"), size(old)), true)
+                    }))
+                    .children(both.then(|| {
+                        version("hex-new", format!("{} ({})", t!("new"), size(new)), false)
+                    }))
+                    .children((!both).then(|| file_size(shown.len()))),
+            )
+            .child(
+                uniform_list("hex", rows, move |range: Range<usize>, _, _| {
+                    range
+                        .map(|row| div().whitespace_nowrap().child(hex_row(&shown, row)))
+                        .collect()
+                })
+                .flex_1()
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_sm(),
+            )
+            .into_any_element()
+    }
+
+    fn viewer(&self, cx: &mut Context<Self>) -> AnyElement {
+        match &self.content {
+            None if self.selected.is_some() => self.note("…".into(), cx),
+            None => self.note(t!("pick_file").into(), cx),
+            Some(Content::Message(message)) => self.note(message.clone(), cx),
+            Some(Content::Pictures { .. }) if self.svg_as_text => self.diff(cx),
+            Some(Content::Pictures { old, new, .. }) => {
+                self.pictures(old.as_ref(), new.as_ref(), cx)
+            }
+            Some(Content::Binary { .. }) => self.hex(cx),
+            Some(Content::Text(_)) => self.diff(cx),
+        }
+    }
+
+    fn confirm_dialog(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let text = Self::confirm_text(self.confirm.as_ref()?);
+        let panel = v_flex()
+            .w(px(460.))
+            .p_4()
+            .gap_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .shadow_lg()
+            .child(text)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("confirm-no")
+                            .label(t!("cancel").to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("confirm-yes")
+                            .danger()
+                            .label(t!("yes_do_it").to_string())
+                            .on_click(cx.listener(|this, _, _, cx| this.confirmed(cx))),
+                    ),
+            );
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(cx.theme().background.opacity(0.8))
+                .child(panel),
+        )
+    }
+}
+
+impl Render for RepoView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let error = self.state.as_ref().and_then(|state| {
+            state
+                .snapshot
+                .as_ref()
+                .err()
+                .or(state.changes.as_ref().err())
+                .cloned()
+        });
+        let entries = self.entries();
+        let list = uniform_list(
+            "files",
+            entries.len(),
+            cx.processor(|this, range: Range<usize>, _, cx| {
+                let entries = this.entries();
+                range
+                    .filter_map(|index| Some((index, entries.get(index)?.clone())))
+                    .map(|(index, entry)| this.entry(index, entry, cx))
+                    .collect()
+            }),
+        )
+        .flex_1();
+
+        v_flex()
+            .relative()
+            .size_full()
+            .gap_2()
+            .child(self.top_bar(cx))
+            .children(error.map(|error| div().text_color(cx.theme().danger).child(error)))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        v_flex()
+                            .w(px(LIST_WIDTH))
+                            .h_full()
+                            .flex_shrink_0()
+                            .gap_2()
+                            .child(list)
+                            .child(self.commit_panel(cx)),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .gap_2()
+                            .child(self.viewer_bar(cx))
+                            .child(div().flex_1().min_h_0().child(self.viewer(cx))),
+                    ),
+            )
+            .children((!self.output.is_empty()).then(|| {
+                div()
+                    .id("repo-output")
+                    .max_h(px(90.))
+                    .overflow_y_scroll()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.output.clone())
+            }))
+            .children(self.confirm_dialog(cx))
+    }
+}

@@ -1,0 +1,410 @@
+//! What one does inside a single repository: look at changes, stage, commit,
+//! push, and read file contents.
+
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::patch;
+use crate::runner::{Git, GitOutput};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Copied,
+    TypeChanged,
+    Untracked,
+    Conflicted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    pub path: PathBuf,
+    /// Set for renames and copies.
+    pub original: Option<PathBuf>,
+    pub staged: Option<Kind>,
+    /// Untracked and conflicted files count as unstaged.
+    pub unstaged: Option<Kind>,
+    pub submodule: bool,
+}
+
+/// Which of the two differences of a changed file is meant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Area {
+    /// Index against HEAD.
+    Staged,
+    /// Working tree against index.
+    Unstaged,
+}
+
+/// What to do with selected lines of a diff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Apply {
+    Stage,
+    Unstage,
+    Discard,
+}
+
+/// Contents beyond this are not loaded.
+// shortcut: whole file in memory; read in windows if larger files matter.
+pub const MAX_CONTENT: usize = 64 * 1024 * 1024;
+
+type Result<T> = std::result::Result<T, String>;
+
+fn os_path(bytes: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(OsStr::from_bytes(bytes))
+    }
+    #[cfg(not(unix))]
+    PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+}
+
+fn kind(letter: u8) -> Option<Kind> {
+    Some(match letter {
+        b'A' => Kind::Added,
+        b'M' => Kind::Modified,
+        b'D' => Kind::Deleted,
+        b'R' => Kind::Renamed,
+        b'C' => Kind::Copied,
+        b'T' => Kind::TypeChanged,
+        _ => return None,
+    })
+}
+
+/// `status --porcelain=v2 -z`.
+fn parse_changes(output: &[u8]) -> Vec<Change> {
+    let mut fields = output.split(|&byte| byte == 0);
+    let mut changes = Vec::new();
+    while let Some(field) = fields.next() {
+        // Number of space separated columns before the path.
+        let columns = match field.first() {
+            Some(b'1') => 8,
+            Some(b'2') => 9,
+            Some(b'u') => 10,
+            Some(b'?') => 1,
+            _ => continue,
+        };
+        let mut parts = field.splitn(columns + 1, |&byte| byte == b' ');
+        let head: Vec<&[u8]> = parts.by_ref().take(columns).collect();
+        let Some(path) = parts.next() else { continue };
+        let mut change = Change {
+            path: os_path(path),
+            original: None,
+            staged: None,
+            unstaged: None,
+            submodule: head.get(2).is_some_and(|sub| sub.first() == Some(&b'S')),
+        };
+        match field[0] {
+            b'?' => change.unstaged = Some(Kind::Untracked),
+            b'u' => change.unstaged = Some(Kind::Conflicted),
+            _ => {
+                change.staged = head[1].first().copied().and_then(kind);
+                change.unstaged = head[1].get(1).copied().and_then(kind);
+                if field[0] == b'2' {
+                    change.original = fields.next().map(os_path);
+                }
+            }
+        }
+        changes.push(change);
+    }
+    changes
+}
+
+/// Arguments that make `diff` output independent of the user's settings.
+const DIFF: [&str; 8] = [
+    "-c",
+    "core.quotepath=false",
+    "-c",
+    "core.fsmonitor=false",
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+];
+
+impl Git {
+    pub fn changes(&self, repo: &Path) -> Result<Vec<Change>> {
+        let output = self.checked(
+            repo,
+            &args(&[
+                "-c",
+                "core.fsmonitor=false",
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v2",
+                "--untracked-files=all",
+                "-z",
+            ]),
+        )?;
+        Ok(parse_changes(&output.stdout))
+    }
+
+    /// The patch of one file, as git wrote it.
+    pub fn diff(&self, repo: &Path, change: &Change, area: Area) -> Result<Vec<u8>> {
+        let mut command = args(&["--no-optional-locks"]);
+        command.extend(args(&DIFF));
+        let untracked = change.unstaged == Some(Kind::Untracked);
+        match area {
+            _ if untracked => command.extend(args(&["--no-index", "--", "/dev/null"])),
+            Area::Staged => {
+                command.extend(args(&["--cached", "-M", "--"]));
+                command.extend(change.original.iter().map(|path| path.clone().into()));
+            }
+            Area::Unstaged => command.push("--".into()),
+        }
+        command.push(change.path.clone().into());
+        let output = self.run(repo, &command, None)?;
+        // `--no-index` reports "there are differences" with exit code 1.
+        if output.success || (untracked && !output.stdout.is_empty()) {
+            Ok(output.stdout)
+        } else {
+            Err(output.stderr)
+        }
+    }
+
+    pub fn stage(&self, repo: &Path, changes: &[Change]) -> Result<()> {
+        let _lock = self.lock(repo);
+        self.with_paths(repo, &["add", "-A"], changes, false)
+    }
+
+    pub fn unstage(&self, repo: &Path, changes: &[Change]) -> Result<()> {
+        let _lock = self.lock(repo);
+        // Without a first commit there is nothing to restore from.
+        let born = self
+            .run(repo, &args(&["rev-parse", "--verify", "-q", "HEAD"]), None)?
+            .success;
+        let command: &[&str] = if born {
+            &["restore", "--staged"]
+        } else {
+            &["rm", "--cached", "-r", "-f", "-q"]
+        };
+        self.with_paths(repo, command, changes, true)
+    }
+
+    /// Throws away the unstaged changes of the files. Cannot be undone.
+    pub fn discard(&self, repo: &Path, changes: &[Change]) -> Result<()> {
+        let _lock = self.lock(repo);
+        let (untracked, tracked): (Vec<_>, Vec<_>) = changes
+            .iter()
+            .cloned()
+            .partition(|change| change.unstaged == Some(Kind::Untracked));
+        if !tracked.is_empty() {
+            self.with_paths(repo, &["restore", "--worktree"], &tracked, false)?;
+        }
+        if !untracked.is_empty() {
+            self.with_paths(repo, &["clean", "-f", "-q"], &untracked, false)?;
+        }
+        Ok(())
+    }
+
+    fn with_paths(
+        &self,
+        repo: &Path,
+        command: &[&str],
+        changes: &[Change],
+        originals: bool,
+    ) -> Result<()> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        // Paths are taken literally, not as patterns.
+        let mut full = args(&["--literal-pathspecs"]);
+        full.extend(args(command));
+        full.push("--".into());
+        for change in changes {
+            full.push(change.path.clone().into());
+            if originals {
+                full.extend(change.original.iter().map(|path| path.clone().into()));
+            }
+        }
+        self.checked(repo, &full).map(drop)
+    }
+
+    /// Stages, unstages or discards only the lines `selected` accepts.
+    /// `diff` is what [`Git::diff`] returned for the matching area.
+    pub fn apply_lines(
+        &self,
+        repo: &Path,
+        diff: &[u8],
+        action: Apply,
+        selected: impl Fn(patch::Line) -> bool,
+    ) -> Result<()> {
+        let reverse = action != Apply::Stage;
+        let Some(patch) = patch::select(diff, reverse, selected) else {
+            return Ok(());
+        };
+        let _lock = self.lock(repo);
+        let mut command = args(&["apply", "--recount", "--whitespace=nowarn"]);
+        if action != Apply::Discard {
+            command.push("--cached".into());
+        }
+        if reverse {
+            command.push("--reverse".into());
+        }
+        command.push("-".into());
+        let output = self.run(repo, &command, Some(patch))?;
+        output.success.then_some(()).ok_or(output.stderr)
+    }
+
+    /// Hooks and signing run as in a terminal.
+    pub fn commit(&self, repo: &Path, message: &str, amend: bool, signoff: bool) -> Result<String> {
+        let _lock = self.lock(repo);
+        let mut command = vec!["commit", "-F", "-", "--cleanup=strip"];
+        if amend {
+            command.push("--amend");
+        }
+        if signoff {
+            command.push("--signoff");
+        }
+        let output = self
+            .remote_with(repo, &command, Some(message.as_bytes().to_vec()))
+            .map_err(|error| error.to_string())?;
+        said(output)
+    }
+
+    /// Message of the last commit, to start an amend with.
+    pub fn last_message(&self, repo: &Path) -> Result<String> {
+        let output = self.checked(repo, &args(&["log", "-1", "--format=%B"]))?;
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .trim_end()
+            .to_owned())
+    }
+
+    /// Pushes the current branch, setting the upstream if it has none.
+    pub fn push(&self, repo: &Path, force: bool) -> Result<String> {
+        let _lock = self.lock(repo);
+        let status = self.status(repo).map_err(|error| error.to_string())??;
+        let mut command = vec!["push"];
+        if force {
+            // Never a plain `--force`.
+            command.push("--force-with-lease");
+        }
+        let remote;
+        if status.upstream.is_none() {
+            let crate::Head::Branch(_) = status.head else {
+                return Err("detached HEAD".into());
+            };
+            let output = self.checked(repo, &args(&["remote"]))?;
+            let remotes = String::from_utf8_lossy(&output.stdout).into_owned();
+            let remotes: Vec<&str> = remotes.lines().collect();
+            remote = match remotes.as_slice() {
+                [only] => (*only).to_owned(),
+                many if many.contains(&"origin") => "origin".to_owned(),
+                _ => return Err("no remote to push to, or several without `origin`".into()),
+            };
+            command.extend(["-u", &remote, "HEAD"]);
+        }
+        let output = self
+            .remote_with(repo, &command, None)
+            .map_err(|error| error.to_string())?;
+        said(output)
+    }
+
+    /// Contents of `path` at `revision` (`HEAD`, or empty for the index), with
+    /// line endings and filters as in the working tree. `None` if it is not there.
+    pub fn blob(&self, repo: &Path, revision: &str, path: &Path) -> Result<Option<Vec<u8>>> {
+        let mut object = OsString::from(format!("{revision}:"));
+        // Object names use forward slashes on every system.
+        #[cfg(windows)]
+        object.push(path.to_string_lossy().replace('\\', "/"));
+        #[cfg(not(windows))]
+        object.push(path);
+        let size = self.run(
+            repo,
+            &[args(&["cat-file", "-s"]), vec![object.clone()]].concat(),
+            None,
+        )?;
+        if !size.success {
+            return Ok(None);
+        }
+        let size: usize = String::from_utf8_lossy(&size.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(usize::MAX);
+        if size > MAX_CONTENT {
+            return Err(format!("file is too large to show ({size} bytes)"));
+        }
+        let output = self.checked(
+            repo,
+            &[args(&["cat-file", "--filters"]), vec![object]].concat(),
+        )?;
+        Ok(Some(output.stdout))
+    }
+
+    /// Contents of a file in the working tree. `None` if it does not exist.
+    pub fn working_file(&self, repo: &Path, path: &Path) -> Result<Option<Vec<u8>>> {
+        let full = repo.join(path);
+        let Ok(meta) = fs::symlink_metadata(&full) else {
+            return Ok(None);
+        };
+        // A link is shown as its target, never followed out of the repository.
+        if meta.is_symlink() {
+            let target = fs::read_link(&full).map_err(|error| error.to_string())?;
+            return Ok(Some(target.to_string_lossy().into_owned().into_bytes()));
+        }
+        if !meta.is_file() {
+            return Ok(None);
+        }
+        if meta.len() > MAX_CONTENT as u64 {
+            return Err(format!("file is too large to show ({} bytes)", meta.len()));
+        }
+        fs::read(full).map(Some).map_err(|error| error.to_string())
+    }
+
+    fn run(&self, repo: &Path, args: &[OsString], input: Option<Vec<u8>>) -> Result<GitOutput> {
+        self.local_with(repo, args, input)
+            .map_err(|error| error.to_string())
+    }
+
+    fn checked(&self, repo: &Path, args: &[OsString]) -> Result<GitOutput> {
+        let output = self.run(repo, args, None)?;
+        if output.success {
+            Ok(output)
+        } else {
+            Err(output.stderr)
+        }
+    }
+}
+
+fn args(list: &[&str]) -> Vec<OsString> {
+    list.iter().map(OsString::from).collect()
+}
+
+/// Git's output as one text, for showing it.
+fn said(output: GitOutput) -> Result<String> {
+    let text = format!(
+        "{}{}",
+        output.stderr,
+        crate::runner::redact(&String::from_utf8_lossy(&output.stdout))
+    )
+    .trim()
+    .to_owned();
+    if output.success { Ok(text) } else { Err(text) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_changes() {
+        let output = b"2 RM N... 100644 100644 100644 a b R100 new name\0old name\0\
+1 .M S.C. 160000 160000 160000 a a sub\0u UU N... 1 2 3 4 a b c both\0? a b\0";
+        let changes = parse_changes(output);
+        assert_eq!(changes[0].path, Path::new("new name"));
+        assert_eq!(changes[0].original.as_deref(), Some(Path::new("old name")));
+        assert_eq!(
+            (changes[0].staged, changes[0].unstaged),
+            (Some(Kind::Renamed), Some(Kind::Modified))
+        );
+        assert!(changes[1].submodule);
+        assert_eq!(changes[2].unstaged, Some(Kind::Conflicted));
+        assert_eq!(changes[3].path, Path::new("a b"));
+        assert_eq!(changes[3].unstaged, Some(Kind::Untracked));
+    }
+}

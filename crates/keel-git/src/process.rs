@@ -1,4 +1,4 @@
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -12,17 +12,22 @@ pub(crate) struct Finished {
     pub stderr: Vec<u8>,
 }
 
-/// Runs a command with closed stdin, draining both pipes, and kills its whole
+/// Runs a command with `input` on stdin (closed otherwise), draining both pipes, and kills its whole
 /// process tree after `timeout` or once `cancel` is set. While `waiting` is not
 /// zero the user is being asked something and the time does not count.
 pub(crate) fn run(
     mut command: Command,
+    input: Option<Vec<u8>>,
     timeout: Duration,
     cancel: Option<&AtomicBool>,
     waiting: Option<&AtomicUsize>,
 ) -> io::Result<Finished> {
     command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // A new session, not just a new process group: without a controlling terminal
@@ -45,6 +50,10 @@ pub(crate) fn run(
     }
 
     let mut child = command.spawn()?;
+    if let (Some(mut stdin), Some(input)) = (child.stdin.take(), input) {
+        // On its own thread: git may write before it has read everything.
+        thread::spawn(move || stdin.write_all(&input));
+    }
     let (done, finished) = mpsc::channel();
     let stdout = drain(child.stdout.take().expect("piped"), done.clone());
     let stderr = drain(child.stderr.take().expect("piped"), done);
