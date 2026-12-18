@@ -2,6 +2,7 @@ mod prompt;
 mod render;
 mod repo;
 mod shell;
+mod style;
 #[cfg(test)]
 mod tests;
 mod viewer;
@@ -88,7 +89,7 @@ pub struct Keel {
     tabs: Vec<shell::Tab>,
     active: usize,
     /// State of the open repository tabs.
-    repo_tabs: std::collections::HashMap<PathBuf, (Entity<repo::RepoView>, Subscription)>,
+    repo_tabs: std::collections::HashMap<PathBuf, (Entity<repo::RepoView>, [Subscription; 2])>,
     filter: Entity<InputState>,
     branch: Entity<InputState>,
     _subscriptions: Vec<Subscription>,

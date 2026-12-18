@@ -10,6 +10,7 @@ use gpui_kit::*;
 use keel_git::{Action, MIN_VERSION, Operation, Outcome, Prompt, PullMode, Skip};
 use rust_i18n::t;
 
+use super::style::{Tone, panel, tone};
 use super::{Keel, Setup};
 use crate::model::{Column, Job, Line, Row};
 
@@ -92,33 +93,31 @@ fn age(time: SystemTime) -> String {
     .into()
 }
 
-fn changes(row: &Row) -> String {
+fn changes(row: &Row) -> Vec<(String, Tone)> {
     let Some(info) = row.info() else {
-        return String::new();
+        return Vec::new();
     };
     let status = &info.status;
     let mut parts = Vec::new();
     if let Some(operation) = info.operation {
-        parts.push(
-            match operation {
-                Operation::Merge => "MERGE",
-                Operation::Rebase => "REBASE",
-                Operation::CherryPick => "CHERRY-PICK",
-                Operation::Revert => "REVERT",
-            }
-            .to_owned(),
-        );
+        let name = match operation {
+            Operation::Merge => "MERGE",
+            Operation::Rebase => "REBASE",
+            Operation::CherryPick => "CHERRY-PICK",
+            Operation::Revert => "REVERT",
+        };
+        parts.push((name.to_owned(), Tone::Bad));
     }
     if status.conflicted > 0 {
-        parts.push(t!("conflicted", n = status.conflicted).into());
+        parts.push((t!("conflicted", n = status.conflicted).into(), Tone::Bad));
     }
     if status.changed > 0 {
-        parts.push(t!("changed", n = status.changed).into());
+        parts.push((t!("changed", n = status.changed).into(), Tone::Warn));
     }
     if status.untracked > 0 {
-        parts.push(t!("untracked", n = status.untracked).into());
+        parts.push((t!("untracked", n = status.untracked).into(), Tone::Good));
     }
-    parts.join(" · ")
+    parts
 }
 
 impl Keel {
@@ -391,8 +390,21 @@ impl Keel {
             Some(Ok(_)) => row.branch(),
         };
         let sync = match row.info().and_then(|info| info.status.ahead_behind) {
-            Some((ahead, behind)) => format!("{ahead} {behind}"),
-            None => "–".to_owned(),
+            Some((ahead, behind)) => {
+                let count = |n: u32, arrow: &str, shade: Tone| {
+                    let color = if n > 0 {
+                        tone(shade, cx)
+                    } else {
+                        theme.muted_foreground
+                    };
+                    div().text_color(color).child(format!("{arrow}{n}"))
+                };
+                h_flex()
+                    .gap_1()
+                    .child(count(ahead, "↑", Tone::Good))
+                    .child(count(behind, "↓", Tone::Bad))
+            }
+            None => h_flex().child("–"),
         };
         let fetched = row
             .info()
@@ -435,7 +447,15 @@ impl Keel {
             .child(cell(NAME_WIDTH).child(name))
             .child(cell(BRANCH_WIDTH).child(branch))
             .child(cell(SYNC_WIDTH).child(sync))
-            .child(cell(CHANGES_WIDTH).child(changes(row)))
+            .child(
+                cell(CHANGES_WIDTH).child(
+                    h_flex().gap_2().children(
+                        changes(row)
+                            .into_iter()
+                            .map(|(text, shade)| div().text_color(tone(shade, cx)).child(text)),
+                    ),
+                ),
+            )
             .child(cell(FETCHED_WIDTH).child(fetched))
             .child(
                 div()
@@ -477,12 +497,9 @@ impl Keel {
             }
         }
         Some(
-            v_flex()
+            panel(cx)
                 .h(px(180.))
                 .gap_1()
-                .border_t_1()
-                .border_color(cx.theme().border)
-                .pt_2()
                 .child(
                     h_flex()
                         .gap_2()
@@ -638,10 +655,14 @@ impl Keel {
         v_flex()
             .size_full()
             .gap_2()
-            .child(self.toolbar(cx))
-            .child(self.bulk_bar(cx))
-            .children(self.suggestions(cx))
-            .child(body)
+            .child(
+                panel(cx)
+                    .gap_2()
+                    .child(self.toolbar(cx))
+                    .child(self.bulk_bar(cx))
+                    .children(self.suggestions(cx)),
+            )
+            .child(panel(cx).flex_1().min_h_0().child(body))
             .children(self.detail(cx))
             .into_any_element()
     }

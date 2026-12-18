@@ -5,9 +5,11 @@ mod align;
 mod edit;
 mod graph;
 mod history;
+mod merge;
 mod render;
 #[cfg(test)]
 mod tests;
+mod tree;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -17,13 +19,18 @@ use gpui_kit::component::diff::{DiffEvent, DiffFile, DiffMode, DiffSide, DiffSta
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
 use keel_git::{
-    Action, Apply, Area, Change, Commit, Git, Kind, Line, PullMode, Reference, Remote, Reset,
-    Search, Snapshot, Stash, lines_between,
+    Action, Apply, Area, Change, Commit, Git, Kind, Line, Operation, Proceed, PullMode, Reference,
+    Remote, Reset, Search, Snapshot, Stash, lines_between,
 };
 use rust_i18n::t;
 
 use super::render::{action_name, outcome_detail, outcome_name};
 use super::viewer::{self, Content, Source, Versions};
+
+/// Tree or list was chosen for the file lists.
+pub struct ListMode(pub bool);
+
+impl EventEmitter<ListMode> for RepoView {}
 
 /// Something in the repository changed; others may want to read it again.
 pub struct Changed;
@@ -38,6 +45,12 @@ struct State {
     refs: Result<Vec<Reference>, String>,
     stashes: Result<Vec<Stash>, String>,
     remotes: Result<Vec<Remote>, String>,
+    /// Names of the two sides, while something conflicts or runs.
+    sides: Option<(String, String)>,
+    /// What git has ready as the next commit message.
+    pending: Option<String>,
+    /// A squash merge waits to be committed.
+    squash: bool,
     /// Only read while the history is shown.
     commits: Option<Result<Graphed, String>>,
 }
@@ -67,6 +80,11 @@ enum Confirm {
     /// The file changed on disk while it was edited.
     Overwrite(PathBuf),
     DropEdits(PathBuf),
+    Abort(Operation),
+    AbortSquash,
+    /// The incoming side if true.
+    TakeSide(PathBuf, bool),
+    Rebase(String, String),
 }
 
 pub struct RepoView {
@@ -100,6 +118,14 @@ pub struct RepoView {
     /// Files switched to editing.
     edit_files: HashSet<PathBuf>,
     editors: HashMap<PathBuf, edit::Editing>,
+    /// File lists show whole paths instead of a tree.
+    pub as_list: bool,
+    closed: tree::Closed,
+    merge: Option<merge::MergeDialog>,
+    rebase: Option<merge::Rebase>,
+    conflict: Option<merge::Conflict>,
+    /// The pending message last put into the commit field.
+    prefilled: Option<String>,
     _message_events: Subscription,
 }
 
@@ -154,6 +180,12 @@ impl RepoView {
             history: history::History::new(window, cx),
             edit_files: HashSet::new(),
             editors: HashMap::new(),
+            as_list: false,
+            closed: Default::default(),
+            merge: None,
+            rebase: None,
+            conflict: None,
+            prefilled: None,
             _message_events: events,
         };
         this.refresh(cx);
@@ -170,6 +202,9 @@ impl RepoView {
             move || State {
                 snapshot: git.snapshot(&path),
                 changes: git.changes(&path),
+                sides: git.conflict_labels(&path).ok(),
+                pending: git.pending_message(&path),
+                squash: git.squash_pending(&path),
                 refs: git.references(&path),
                 stashes: git.stashes(&path),
                 remotes: git.remotes(&path),
@@ -293,6 +328,7 @@ impl RepoView {
             move |this, (content, versions), cx| {
                 if this.content_generation == generation {
                     this.follow(versions);
+                    this.follow_conflict();
                     this.show(content, cx);
                 }
             },
@@ -469,6 +505,22 @@ impl RepoView {
                 move |git, repo| git.reset(repo, &oid, mode),
                 |_, _, _| {},
             ),
+            Some(Confirm::Abort(operation)) => self.act(
+                cx,
+                move |git, repo| git.proceed(repo, operation, Proceed::Abort),
+                |_, _, _| {},
+            ),
+            Some(Confirm::AbortSquash) => {
+                self.act(cx, |git, repo| git.abort_squash(repo), |_, _, _| {})
+            }
+            Some(Confirm::TakeSide(path, incoming)) => self.act(
+                cx,
+                move |git, repo| git.take_side(repo, &path, incoming).map(|()| String::new()),
+                |_, _, _| {},
+            ),
+            Some(Confirm::Rebase(onto, _)) => {
+                self.may_conflict(cx, move |git, repo| git.rebase(repo, &onto))
+            }
             Some(Confirm::Overwrite(path)) => self.save_edit(path, true, cx),
             Some(Confirm::DropEdits(path)) => {
                 self.editors.remove(&path);
@@ -560,6 +612,12 @@ impl RepoView {
                 Reset::Hard => t!("confirm_reset_hard", subject = subject),
             },
             Confirm::RemoveRemote(name) => t!("confirm_remove_remote", name = name),
+            Confirm::Abort(_) => t!("confirm_abort"),
+            Confirm::AbortSquash => t!("confirm_abort_squash"),
+            Confirm::TakeSide(path, _) => {
+                t!("confirm_take_side", file = path.display().to_string())
+            }
+            Confirm::Rebase(_, name) => t!("confirm_rebase", name = name),
             Confirm::Overwrite(path) => {
                 t!("confirm_overwrite", file = path.display().to_string())
             }

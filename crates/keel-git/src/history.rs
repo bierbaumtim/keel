@@ -307,7 +307,7 @@ impl crate::Git {
     }
 
     /// A git command that changes refs or the working tree.
-    fn change(&self, repo: &Path, command: &[&str]) -> Result<String> {
+    pub(crate) fn change(&self, repo: &Path, command: &[&str]) -> Result<String> {
         let _lock = self.lock(repo);
         let mut full = NO_RECURSE.to_vec();
         full.extend(command);
@@ -424,27 +424,14 @@ impl crate::Git {
     }
 
     /// Commits the opposite of `revision`; a merge is undone against its first
-    /// parent. Conflicts are rolled back, there is no way to resolve them yet.
+    /// parent. Conflicts are left to be resolved.
     pub fn revert(&self, repo: &Path, revision: &str, merge: bool) -> Result<String> {
-        let _lock = self.lock(repo);
-        // One already under way is the user's own: leave it alone.
-        if self.resolve(repo, "REVERT_HEAD")?.is_some() {
-            return Err("a revert is already in progress".into());
-        }
-        let mut command = NO_RECURSE.to_vec();
-        command.extend(["revert", "--no-edit"]);
+        let mut command = vec!["revert", "--no-edit"];
         if merge {
             command.extend(["-m", "1"]);
         }
         command.extend(["--end-of-options", revision]);
-        let result = said(
-            self.remote(repo, &command)
-                .map_err(|error| error.to_string())?,
-        );
-        if result.is_err() && self.resolve(repo, "REVERT_HEAD")?.is_some() {
-            self.checked(repo, &args(&["revert", "--abort"]))?;
-        }
-        result
+        self.change(repo, &command)
     }
 
     pub fn remotes(&self, repo: &Path) -> Result<Vec<Remote>> {

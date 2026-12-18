@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -17,8 +17,10 @@ use gpui_kit::*;
 use keel_git::{Action, Change, Commit, Head, RefKind, Reference, Remote, Reset, Search, Stash};
 use rust_i18n::t;
 
-use super::render::letter;
+use super::render::{indent, letter};
+use super::tree::{List, Node};
 use super::{Confirm, RepoView, Source, background};
+use crate::view::style::{Tone, kind_color, panel, tone};
 
 const ROW_HEIGHT: f32 = 24.;
 const LANE: f32 = 14.;
@@ -69,6 +71,14 @@ pub struct Opened {
     /// Each file with the revisions it is compared between.
     pub files: Vec<(Source, Change)>,
     pub file: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+enum CommitAction {
+    CherryPick,
+    Merge,
+    Rebase,
+    Interactive,
 }
 
 /// What a name is being asked for.
@@ -431,11 +441,16 @@ impl RepoView {
     }
 
     pub(super) fn stash(&mut self, verb: &'static str, stash: Stash, cx: &mut Context<Self>) {
-        self.act(
-            cx,
-            move |git, repo| git.stash(repo, verb, &stash),
-            |_, _, _| {},
-        );
+        if verb == "drop" {
+            self.act(
+                cx,
+                move |git, repo| git.stash(repo, verb, &stash),
+                |_, _, _| {},
+            );
+        } else {
+            // Conflicts are settled among the changes; the stash is kept then.
+            self.may_conflict(cx, move |git, repo| git.stash(repo, verb, &stash));
+        }
     }
 
     pub(super) fn page_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -452,7 +467,7 @@ impl RepoView {
             t!("page_remotes"),
         ];
         TabBar::new("pages")
-            .underline()
+            .segmented()
             .selected_index(selected)
             .on_click(cx.listener(|this, index: &usize, _, cx| {
                 if let Some(page) = PAGES.get(*index) {
@@ -572,16 +587,33 @@ impl RepoView {
                             });
                         })
                     };
+                    let current = |label: String, action: CommitAction| {
+                        let (view, oid) = (view.clone(), menu_oid.clone());
+                        let subject = subject.clone();
+                        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                            let (oid, subject) = (oid.clone(), subject.clone());
+                            let _ = view.update(cx, |this, cx| match action {
+                                CommitAction::CherryPick => this
+                                    .may_conflict(cx, move |git, repo| {
+                                        git.cherry_pick(repo, &oid, merge)
+                                    }),
+                                CommitAction::Merge => this.open_merge(oid, subject, cx),
+                                CommitAction::Rebase => {
+                                    this.confirm = Some(Confirm::Rebase(oid, subject));
+                                    cx.notify();
+                                }
+                                CommitAction::Interactive => this.open_rebase(oid, cx),
+                            });
+                        })
+                    };
                     let revert = {
                         let (view, oid) = (view.clone(), menu_oid.clone());
                         PopupMenuItem::new(t!("revert").to_string()).on_click(move |_, _, cx| {
                             let oid = oid.clone();
                             let _ = view.update(cx, |this, cx| {
-                                this.act(
-                                    cx,
-                                    move |git, repo| git.revert(repo, &oid, merge),
-                                    |_, _, _| {},
-                                )
+                                this.may_conflict(cx, move |git, repo| {
+                                    git.revert(repo, &oid, merge)
+                                })
                             });
                         })
                     };
@@ -604,6 +636,16 @@ impl RepoView {
                         .item(item(t!("branch_here").into(), Some(Purpose::Branch)))
                         .item(item(t!("tag_here").into(), Some(Purpose::Tag)))
                         .separator()
+                        .item(current(t!("cherry_pick").into(), CommitAction::CherryPick))
+                        .item(current(t!("merge_commit").into(), CommitAction::Merge))
+                        .item(current(
+                            t!("rebase_onto_commit").into(),
+                            CommitAction::Rebase,
+                        ))
+                        .item(current(
+                            t!("rebase_from_here").into(),
+                            CommitAction::Interactive,
+                        ))
                         .item(revert)
                         .separator()
                         .item(reset(t!("reset_soft").into(), Reset::Soft))
@@ -622,25 +664,47 @@ impl RepoView {
         } else {
             opened.message.clone()
         };
-        let files = opened
+        let paths: Vec<&Path> = opened
             .files
             .iter()
+            .map(|(_, change)| change.path.as_path())
+            .collect();
+        let files = self
+            .tree_rows(List::Revision, &paths)
+            .into_iter()
             .enumerate()
-            .map(|(index, (_, change))| {
+            .map(|(position, row)| {
+                let index = match row.node {
+                    Node::Folder { path, open } => {
+                        return self
+                            .folder_row(
+                                ("revision-folder", position),
+                                (List::Revision, path),
+                                (row.depth, row.label, open),
+                                cx,
+                            )
+                            .into_any_element();
+                    }
+                    Node::File(index) => index,
+                };
+                let color = kind_color(opened.files[index].1.staged, cx);
                 h_flex()
                     .id(("revision-file", index))
                     .gap_2()
-                    .px_1()
+                    .pr_1()
+                    .pl(indent(row.depth))
                     .when(opened.file == Some(index), |row| row.bg(cx.theme().accent))
-                    .child(div().w(px(14.)).child(letter(change.staged)))
+                    .text_color(color)
+                    .child(div().w(px(14.)).child(letter(opened.files[index].1.staged)))
                     .child(
                         div()
                             .min_w_0()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .child(change.path.display().to_string()),
+                            .child(row.label),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.open_file(index, cx)))
+                    .into_any_element()
             })
             .collect::<Vec<_>>();
         Some(
@@ -649,7 +713,7 @@ impl RepoView {
                 .items_start()
                 .gap_2()
                 .child(
-                    v_flex()
+                    panel(cx)
                         .w(px(340.))
                         .h_full()
                         .flex_shrink_0()
@@ -662,6 +726,7 @@ impl RepoView {
                                 .text_sm()
                                 .child(message),
                         )
+                        .child(h_flex().justify_end().child(self.view_toggle(cx)))
                         .child(
                             v_flex()
                                 .id("revision-files")
@@ -672,7 +737,7 @@ impl RepoView {
                         ),
                 )
                 .child(
-                    v_flex()
+                    panel(cx)
                         .flex_1()
                         .min_w_0()
                         .h_full()
@@ -762,16 +827,17 @@ impl RepoView {
         v_flex()
             .size_full()
             .gap_2()
-            .child(bar)
-            .child(div().flex_1().min_h_0().overflow_hidden().child(list))
-            .children(self.opened(cx).map(|detail| {
-                div()
-                    .h(relative(0.55))
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(detail)
-            }))
+            .child(panel(cx).child(bar))
+            .child(
+                panel(cx)
+                    .flex_1()
+                    .min_h_0()
+                    .child(div().flex_1().min_h_0().overflow_hidden().child(list)),
+            )
+            .children(
+                self.opened(cx)
+                    .map(|detail| div().h(relative(0.55)).child(detail)),
+            )
             .into_any_element()
     }
 
@@ -787,16 +853,16 @@ impl RepoView {
             .enumerate()
             .map(|(index, reference)| {
                 let local = reference.kind == RefKind::Branch;
-                let track = match reference.track.as_str() {
-                    ">" => "↑",
-                    "<" => "↓",
-                    "<>" => "↕",
-                    _ => "",
+                let (track, shade) = match reference.track.as_str() {
+                    ">" => ("↑", Tone::Good),
+                    "<" => ("↓", Tone::Bad),
+                    "<>" => ("↕", Tone::Warn),
+                    _ => ("", Tone::Info),
                 };
                 let upstream = reference
                     .upstream
                     .as_ref()
-                    .map(|upstream| format!("→ {upstream} {track}"))
+                    .map(|upstream| format!("→ {upstream}"))
                     .unwrap_or_default();
                 // `origin/x` is switched to as `x`, which then tracks it.
                 let target = if local {
@@ -834,6 +900,7 @@ impl RepoView {
                             .when(reference.head, |name| name.font_weight(FontWeight::BOLD))
                             .child(reference.name.clone()),
                     )
+                    .child(div().text_color(tone(shade, cx)).child(track))
                     .child(
                         div()
                             .flex_1()
@@ -843,6 +910,21 @@ impl RepoView {
                             .text_color(cx.theme().muted_foreground)
                             .child(format!("{upstream}  {}", reference.subject)),
                     )
+                    .children((!reference.head).then(|| {
+                        let (full, name) = (reference.full.clone(), reference.name.clone());
+                        self.small(("merge", index), "Merge…".into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_merge(full.clone(), name.clone(), cx);
+                            }))
+                    }))
+                    .children((!reference.head).then(|| {
+                        let (full, name) = (reference.full.clone(), reference.name.clone());
+                        self.small(("rebase", index), "Rebase".into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirm = Some(Confirm::Rebase(full.clone(), name.clone()));
+                                cx.notify();
+                            }))
+                    }))
                     .children((!reference.head).then(|| {
                         self.small(("switch", index), t!("switch").into())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1010,17 +1092,22 @@ impl RepoView {
         v_flex()
             .size_full()
             .gap_2()
-            .child(h_flex().child(
-                self.small("new-stash", t!("new_stash").into()).on_click(
-                    cx.listener(|this, _, window, cx| this.ask(Purpose::Stash, window, cx)),
-                ),
-            ))
             .child(
-                v_flex()
-                    .id("stashes")
+                panel(cx)
+                    .gap_2()
                     .max_h(relative(0.4))
-                    .overflow_y_scroll()
-                    .children(rows),
+                    .child(h_flex().child(
+                        self.small("new-stash", t!("new_stash").into()).on_click(
+                            cx.listener(|this, _, window, cx| this.ask(Purpose::Stash, window, cx)),
+                        ),
+                    ))
+                    .child(
+                        v_flex()
+                            .id("stashes")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .children(rows),
+                    ),
             )
             .child(div().flex_1().min_h_0().children(self.opened(cx)))
             .into_any_element()

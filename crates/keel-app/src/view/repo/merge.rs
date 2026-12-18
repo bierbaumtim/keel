@@ -1,0 +1,868 @@
+//! Merging, rebasing, cherry-picking and their conflicts.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use keel_git::{
+    Area, Choice, Kind, MergeMode, Operation, Part, Preview, Proceed, RebaseAction, RebaseStep,
+    Saved, parse_conflicts, resolve,
+};
+use rust_i18n::t;
+
+use super::history::Page;
+use super::render::{indent, letter};
+use super::tree::{List, Node};
+use super::{Confirm, RepoView, background};
+use crate::view::style::kind_color;
+
+pub struct MergeDialog {
+    other: String,
+    title: String,
+    pub mode: MergeMode,
+    pub preview: Option<Result<Preview, String>>,
+}
+
+pub struct Rebase {
+    base: Option<String>,
+    pub steps: Vec<RebaseStep>,
+    /// Message fields, by commit.
+    pub messages: HashMap<String, Entity<TextareaState>>,
+}
+
+/// The conflict blocks of the selected file and what was chosen for them.
+pub struct Conflict {
+    path: PathBuf,
+    disk: Vec<u8>,
+    pub parts: Vec<Part>,
+    pub choices: Vec<Option<Choice>>,
+}
+
+/// A row of the rebase list on its way.
+#[derive(Clone)]
+struct Dragged(usize, SharedString);
+
+impl Render for Dragged {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .rounded_md()
+            .bg(cx.theme().accent)
+            .child(self.1.clone())
+    }
+}
+
+const ACTIONS: [(RebaseAction, &str); 6] = [
+    (RebaseAction::Pick, "pick"),
+    (RebaseAction::Reword, "reword"),
+    (RebaseAction::Edit, "edit"),
+    (RebaseAction::Squash, "squash"),
+    (RebaseAction::Fixup, "fixup"),
+    (RebaseAction::Drop, "drop"),
+];
+
+fn operation_name(operation: Operation) -> &'static str {
+    match operation {
+        Operation::Merge => "Merge",
+        Operation::Rebase => "Rebase",
+        Operation::CherryPick => "Cherry-Pick",
+        Operation::Revert => "Revert",
+    }
+}
+
+/// A dimmed panel over the whole tab.
+fn overlay(panel: impl IntoElement, cx: &App) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(cx.theme().background.opacity(0.8))
+        .child(panel)
+}
+
+impl RepoView {
+    fn operation(&self) -> Option<Operation> {
+        self.state.as_ref()?.snapshot.as_ref().ok()?.operation
+    }
+
+    #[cfg(test)]
+    pub(super) fn operation_under_way(&self) -> bool {
+        self.operation().is_some()
+    }
+
+    fn labels_of_sides(&self) -> (String, String) {
+        self.state
+            .as_ref()
+            .and_then(|state| state.sides.clone())
+            .unwrap_or_else(|| ("Current".into(), "Incoming".into()))
+    }
+
+    pub(super) fn conflicted(&self, path: &PathBuf) -> bool {
+        self.change(path, Area::Unstaged)
+            .is_some_and(|change| change.unstaged == Some(Kind::Conflicted))
+    }
+
+    /// Runs a step that may stop at a conflict; then the changes are shown.
+    pub(super) fn may_conflict(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&keel_git::Git, &PathBuf) -> Result<String, String> + Send + 'static,
+    ) {
+        self.act(cx, work, |this, succeeded, cx| {
+            if !succeeded {
+                this.show_page(Page::Changes, cx);
+            }
+        });
+    }
+
+    /// Takes the conflict blocks from the file just read, keeping the choices
+    /// if it is still the same.
+    pub(super) fn follow_conflict(&mut self) {
+        let fresh = self.versions.as_ref().and_then(|(path, versions)| {
+            if !self.conflicted(path) {
+                return None;
+            }
+            let parts = parse_conflicts(&versions.disk)?;
+            Some((path.clone(), versions.disk.clone(), parts))
+        });
+        match fresh {
+            Some((path, disk, parts)) => {
+                let same = self
+                    .conflict
+                    .as_ref()
+                    .is_some_and(|old| old.path == path && old.disk == disk);
+                if !same {
+                    let count = parts
+                        .iter()
+                        .filter(|part| matches!(part, Part::Conflict { .. }))
+                        .count();
+                    self.conflict = Some(Conflict {
+                        path,
+                        disk,
+                        parts,
+                        choices: vec![None; count],
+                    });
+                }
+            }
+            None => self.conflict = None,
+        }
+    }
+
+    pub(super) fn choose(&mut self, block: usize, choice: Option<Choice>, cx: &mut Context<Self>) {
+        if let Some(slot) = self
+            .conflict
+            .as_mut()
+            .and_then(|conflict| conflict.choices.get_mut(block))
+        {
+            *slot = choice;
+            cx.notify();
+        }
+    }
+
+    /// Writes the chosen sides and marks the file resolved.
+    pub(super) fn resolve_file(&mut self, cx: &mut Context<Self>) {
+        let Some(conflict) = &self.conflict else {
+            return;
+        };
+        let path = conflict.path.clone();
+        let Some(change) = self.change(&path, Area::Unstaged) else {
+            return;
+        };
+        let content = resolve(&conflict.parts, &conflict.choices);
+        match self
+            .git
+            .save_file(&self.path, &path, &conflict.disk, &content, false)
+        {
+            Ok(Saved::Written) => self.stage(vec![change], cx),
+            Ok(Saved::ChangedOnDisk) => {
+                self.output = t!("changed_meanwhile").into();
+                self.refresh(cx);
+            }
+            Err(error) => self.output = error,
+        }
+        cx.notify();
+    }
+
+    pub(super) fn open_merge(&mut self, other: String, title: String, cx: &mut Context<Self>) {
+        self.merge = Some(MergeDialog {
+            other: other.clone(),
+            title,
+            mode: MergeMode::Ff,
+            preview: None,
+        });
+        let (git, repo, wanted) = (self.git.clone(), self.path.clone(), other.clone());
+        background(
+            cx,
+            move || git.merge_preview(&repo, &other),
+            move |this, preview, cx| {
+                if let Some(dialog) = &mut this.merge
+                    && dialog.other == wanted
+                {
+                    dialog.preview = Some(preview);
+                    cx.notify();
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    pub(super) fn run_merge(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.merge.take() else {
+            return;
+        };
+        self.may_conflict(cx, move |git, repo| {
+            git.merge(repo, &dialog.other, dialog.mode)
+        });
+        cx.notify();
+    }
+
+    /// Lists the commits from `from` up to HEAD to be rearranged.
+    pub(super) fn open_rebase(&mut self, from: String, cx: &mut Context<Self>) {
+        let (git, repo) = (self.git.clone(), self.path.clone());
+        background(
+            cx,
+            move || git.rebase_steps(&repo, &from),
+            |this, result, cx| {
+                match result {
+                    Ok((base, steps)) => {
+                        this.rebase = Some(Rebase {
+                            base,
+                            steps,
+                            messages: HashMap::new(),
+                        });
+                    }
+                    Err(error) => this.output = error,
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub(super) fn set_action(
+        &mut self,
+        index: usize,
+        action: RebaseAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rebase) = &mut self.rebase else {
+            return;
+        };
+        let Some(step) = rebase.steps.get_mut(index) else {
+            return;
+        };
+        step.action = action;
+        let oid = step.oid.clone();
+        let wants = matches!(action, RebaseAction::Reword | RebaseAction::Squash);
+        if wants && !rebase.messages.contains_key(&oid) {
+            // Rewording starts from the old message; an empty field for a
+            // squash keeps what git combines.
+            let text = match action {
+                RebaseAction::Reword => self.git.message(&self.path, &oid).unwrap_or_default(),
+                _ => String::new(),
+            };
+            let field = cx.new(|cx| {
+                let mut field = TextareaState::new(window, cx);
+                field.set_value(text, window, cx);
+                field
+            });
+            rebase.messages.insert(oid, field);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn move_step(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if let Some(rebase) = &mut self.rebase
+            && from < rebase.steps.len()
+            && to < rebase.steps.len()
+        {
+            let step = rebase.steps.remove(from);
+            rebase.steps.insert(to, step);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn run_rebase(&mut self, cx: &mut Context<Self>) {
+        let Some(rebase) = &self.rebase else { return };
+        let mut steps = rebase.steps.clone();
+        for step in &mut steps {
+            step.message = rebase
+                .messages
+                .get(&step.oid)
+                .filter(|_| matches!(step.action, RebaseAction::Reword | RebaseAction::Squash))
+                .map(|field| field.read(cx).value().trim().to_owned())
+                .filter(|text| !text.is_empty());
+        }
+        let base = rebase.base.clone();
+        self.rebase = None;
+        self.may_conflict(cx, move |git, repo| {
+            git.rebase_interactive(repo, base.as_deref(), &steps)
+        });
+        cx.notify();
+    }
+
+    /// Goes on; what stands in the commit field is what gets committed.
+    pub(super) fn continue_operation(
+        &mut self,
+        operation: Operation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let message = self.message.read(cx).value();
+        if operation != Operation::Rebase && !message.trim().is_empty() {
+            // Committing concludes a merge, cherry-pick or revert.
+            return self.commit(window, cx);
+        }
+        self.may_conflict(cx, move |git, repo| {
+            git.proceed(repo, operation, Proceed::Continue)
+        });
+    }
+
+    fn squash_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.state.as_ref()?.squash {
+            return None;
+        }
+        Some(
+            h_flex()
+                .gap_2()
+                .p_2()
+                .rounded_xl()
+                .border_1()
+                .border_color(cx.theme().warning)
+                .bg(cx.theme().background)
+                .child(div().flex_1().child(t!("squash_pending").to_string()))
+                .child(
+                    Button::new("abort-squash")
+                        .small()
+                        .danger()
+                        .label(t!("abort").to_string())
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm = Some(Confirm::AbortSquash);
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
+    /// Says what is under way, and how to get on.
+    pub(super) fn operation_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let Some(operation) = self.operation() else {
+            return self.squash_bar(cx);
+        };
+        let conflicts = self
+            .changes()
+            .iter()
+            .filter(|change| change.unstaged == Some(Kind::Conflicted))
+            .count();
+        let (current, incoming) = self.labels_of_sides();
+        let button = |id: &'static str, label: String| {
+            Button::new(id).small().label(label).disabled(self.busy)
+        };
+        Some(
+            h_flex()
+                .gap_2()
+                .p_2()
+                .rounded_xl()
+                .border_1()
+                .border_color(cx.theme().warning)
+                .bg(cx.theme().background)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(format!(
+                            "{} · {current}  ←  {incoming}{}",
+                            t!("in_progress", name = operation_name(operation)),
+                            if conflicts > 0 {
+                                format!(" · {}", t!("conflicts_left", n = conflicts))
+                            } else {
+                                String::new()
+                            }
+                        )),
+                )
+                .child(
+                    button("continue", t!("continue").into())
+                        .primary()
+                        .disabled(self.busy || conflicts > 0)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.continue_operation(operation, window, cx);
+                        })),
+                )
+                .children((operation != Operation::Merge).then(|| {
+                    button("skip", t!("skip_commit").into()).on_click(cx.listener(
+                        move |this, _, _, cx| {
+                            this.may_conflict(cx, move |git, repo| {
+                                git.proceed(repo, operation, Proceed::Skip)
+                            });
+                        },
+                    ))
+                }))
+                .child(
+                    button("abort", t!("abort").into())
+                        .danger()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirm = Some(Confirm::Abort(operation));
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
+    /// The selected conflicted file: its blocks, and ways to settle it.
+    pub(super) fn conflict_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (path, area) = self.selected.clone()?;
+        if area != Area::Unstaged || !self.conflicted(&path) || self.editing().is_some() {
+            return None;
+        }
+        let (current, incoming) = self.labels_of_sides();
+        let dirty = self.editors.get(&path).is_some_and(|editing| editing.dirty);
+        let read = self.versions.as_ref().filter(|(of, _)| *of == path);
+        let change = self.change(&path, area)?;
+        let conflict = self.conflict.as_ref().filter(|c| c.path == path);
+        let button = |id: &'static str, label: String| {
+            Button::new(id).small().label(label).disabled(self.busy)
+        };
+        let side = |incoming: bool| {
+            let path = path.clone();
+            cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                this.confirm = Some(Confirm::TakeSide(path.clone(), incoming));
+                cx.notify();
+            })
+        };
+        let edited = path.clone();
+        // Without markers the file may have been settled by hand.
+        let settled = conflict.is_none() && read.is_some();
+        let chosen = conflict.is_some_and(|c| c.choices.iter().all(Option::is_some));
+        let actions = h_flex()
+            .gap_2()
+            .flex_wrap()
+            .child(
+                button("take-current", t!("take_file", side = current).into())
+                    .disabled(self.busy || dirty)
+                    .on_click(side(false)),
+            )
+            .child(
+                button("take-incoming", t!("take_file", side = incoming).into())
+                    .disabled(self.busy || dirty)
+                    .on_click(side(true)),
+            )
+            .children(self.can_edit(&change).then(|| {
+                button("edit-conflict", t!("edit_by_hand").into()).on_click(
+                    cx.listener(move |this, _, _, cx| this.set_editing(edited.clone(), true, cx)),
+                )
+            }))
+            .children(chosen.then(|| {
+                button("resolve", t!("save_resolved").into())
+                    .primary()
+                    .on_click(cx.listener(|this, _, _, cx| this.resolve_file(cx)))
+            }))
+            .children(settled.then(|| {
+                let change = change.clone();
+                button("mark-resolved", t!("mark_resolved").into()).on_click(
+                    cx.listener(move |this, _, _, cx| this.stage(vec![change.clone()], cx)),
+                )
+            }));
+
+        let muted = cx.theme().muted_foreground;
+        let code = |text: &[u8]| {
+            v_flex().children(
+                String::from_utf8_lossy(text)
+                    .lines()
+                    .map(|line| div().whitespace_nowrap().child(line.to_owned()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let mut blocks: Vec<AnyElement> = Vec::new();
+        if let Some(conflict) = conflict {
+            let mut number = 0;
+            for part in &conflict.parts {
+                match part {
+                    Part::Text(text) => {
+                        // Only what surrounds the conflicts.
+                        let lines: Vec<&[u8]> = text.split_inclusive(|&b| b == b'\n').collect();
+                        let shown = if lines.len() > 7 {
+                            [
+                                &lines[..3].concat()[..],
+                                b"...\n",
+                                &lines[lines.len() - 3..].concat(),
+                            ]
+                            .concat()
+                        } else {
+                            text.clone()
+                        };
+                        blocks.push(code(&shown).text_color(muted).into_any_element());
+                    }
+                    Part::Conflict {
+                        current: mine,
+                        incoming: theirs,
+                        ..
+                    } => {
+                        let block = number;
+                        number += 1;
+                        let choice = conflict.choices[block];
+                        let pick = |id: &'static str, label: String, value: Option<Choice>| {
+                            let button = Button::new((id, block)).xsmall().label(label);
+                            let button = if choice == value && value.is_some() {
+                                button.primary()
+                            } else {
+                                button
+                            };
+                            button.on_click(cx.listener(move |this, _, _, cx| {
+                                this.choose(block, value, cx);
+                            }))
+                        };
+                        let column = |title: &str, text: &[u8], taken: bool| {
+                            v_flex()
+                                .id(SharedString::from(format!("{title}-{block}")))
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_x_scroll()
+                                .px_1()
+                                .when(taken, |column| column.bg(cx.theme().success.opacity(0.15)))
+                                .child(div().text_color(muted).child(title.to_owned()))
+                                .child(code(text))
+                        };
+                        let takes = |side: Choice| matches!(choice, Some(c) if c == side || c == Choice::Both);
+                        blocks.push(
+                            v_flex()
+                                .border_1()
+                                .border_color(cx.theme().border)
+                                .rounded_md()
+                                .p_1()
+                                .gap_1()
+                                .child(
+                                    h_flex()
+                                        .gap_1()
+                                        .child(pick(
+                                            "current",
+                                            "Current".into(),
+                                            Some(Choice::Current),
+                                        ))
+                                        .child(pick(
+                                            "incoming",
+                                            "Incoming".into(),
+                                            Some(Choice::Incoming),
+                                        ))
+                                        .child(pick("both", t!("both").into(), Some(Choice::Both)))
+                                        .children(
+                                            choice.map(|_| pick("undo", t!("undo").into(), None)),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .items_start()
+                                        .gap_2()
+                                        .child(column(&current, mine, takes(Choice::Current)))
+                                        .child(column(&incoming, theirs, takes(Choice::Incoming))),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                }
+            }
+        }
+        // Binary files and pictures have no blocks to choose from.
+        let note = if self.content.is_none() {
+            Some("…".to_owned())
+        } else if conflict.is_none() {
+            Some(t!("no_markers").into())
+        } else {
+            None
+        };
+        Some(
+            v_flex()
+                .size_full()
+                .gap_2()
+                .child(actions)
+                .children(note.map(|note| div().text_color(muted).child(note)))
+                .child(
+                    v_flex()
+                        .id("conflicts")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .gap_2()
+                        .text_sm()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .children(blocks),
+                )
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn merge_dialog(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let dialog = self.merge.as_ref()?;
+        let muted = cx.theme().muted_foreground;
+        let mode = |id: &'static str, label: String, value: MergeMode| {
+            let button = Button::new(id).small().label(label);
+            let button = if dialog.mode == value {
+                button.primary()
+            } else {
+                button
+            };
+            button.on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(dialog) = &mut this.merge {
+                    dialog.mode = value;
+                    cx.notify();
+                }
+            }))
+        };
+        let (body, possible) =
+            match &dialog.preview {
+                None => (v_flex().child("…"), false),
+                Some(Err(error)) => (v_flex().child(error.clone()), false),
+                Some(Ok(preview)) if preview.commits.is_empty() => {
+                    (v_flex().child(t!("nothing_to_merge").to_string()), false)
+                }
+                Some(Ok(preview)) => {
+                    let verdict = if !preview.conflicts.is_empty() {
+                        t!("expected_conflicts", n = preview.conflicts.len())
+                    } else if preview.fast_forward {
+                        t!("can_fast_forward")
+                    } else {
+                        t!("merges_cleanly")
+                    };
+                    let commits = preview.commits.iter().take(100).map(|(oid, subject)| {
+                        div()
+                            .whitespace_nowrap()
+                            .child(format!("{}  {subject}", &oid[..8.min(oid.len())]))
+                    });
+                    let paths: Vec<&Path> = preview
+                        .files
+                        .iter()
+                        .take(200)
+                        .map(|change| change.path.as_path())
+                        .collect();
+                    let files = self
+                        .tree_rows(List::Merge, &paths)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(position, row)| {
+                            let index = match row.node {
+                                Node::Folder { path, open } => {
+                                    return self
+                                        .folder_row(
+                                            ("merge-folder", position),
+                                            (List::Merge, path),
+                                            (row.depth, row.label, open),
+                                            cx,
+                                        )
+                                        .into_any_element();
+                                }
+                                Node::File(index) => index,
+                            };
+                            let change = &preview.files[index];
+                            let conflict = preview.conflicts.contains(&change.path);
+                            let color = if conflict {
+                                cx.theme().danger
+                            } else {
+                                kind_color(change.staged, cx)
+                            };
+                            div()
+                                .pl(indent(row.depth))
+                                .whitespace_nowrap()
+                                .text_color(color)
+                                .child(format!(
+                                    "{}  {}",
+                                    if conflict { "!" } else { letter(change.staged) },
+                                    row.label
+                                ))
+                                .into_any_element()
+                        })
+                        .collect::<Vec<_>>();
+                    let body =
+                        v_flex()
+                            .gap_2()
+                            .child(verdict.to_string())
+                            .child(div().text_color(muted).child(
+                                t!("incoming_commits", n = preview.commits.len()).to_string(),
+                            ))
+                            .child(
+                                v_flex()
+                                    .id("merge-commits")
+                                    .max_h(px(140.))
+                                    .overflow_y_scroll()
+                                    .children(commits.collect::<Vec<_>>()),
+                            )
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .child(div().text_color(muted).child(
+                                        t!("affected_files", n = preview.files.len()).to_string(),
+                                    ))
+                                    .child(self.view_toggle(cx)),
+                            )
+                            .child(
+                                v_flex()
+                                    .id("merge-files")
+                                    .max_h(px(180.))
+                                    .overflow_y_scroll()
+                                    .children(files),
+                            );
+                    (body, true)
+                }
+            };
+        let panel = v_flex()
+            .w(px(640.))
+            .p_4()
+            .gap_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .shadow_lg()
+            .child(t!("merge_into", name = dialog.title).to_string())
+            .child(
+                h_flex()
+                    .gap_1()
+                    .child(mode("merge-ff", "Fast-forward".into(), MergeMode::Ff))
+                    .child(mode("merge-no-ff", "--no-ff".into(), MergeMode::NoFf))
+                    .child(mode("merge-squash", "Squash".into(), MergeMode::Squash)),
+            )
+            .child(body.text_sm())
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("merge-cancel")
+                            .label(t!("cancel").to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.merge = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("merge-run")
+                            .primary()
+                            .label("Merge")
+                            .disabled(!possible || self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.run_merge(cx))),
+                    ),
+            );
+        Some(overlay(panel, cx))
+    }
+
+    pub(super) fn rebase_dialog(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let rebase = self.rebase.as_ref()?;
+        let count = rebase.steps.len();
+        let rows = rebase
+            .steps
+            .iter()
+            .enumerate()
+            .map(|(index, step)| {
+                let actions = ACTIONS.map(|(action, name)| {
+                    let button = Button::new(SharedString::from(format!("{name}-{index}")))
+                        .xsmall()
+                        .label(name);
+                    let button = if step.action == action {
+                        button.primary()
+                    } else {
+                        button
+                    };
+                    button.on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_action(index, action, window, cx);
+                    }))
+                });
+                let arrow = |id: &'static str, label: &'static str, to: Option<usize>| {
+                    Button::new((id, index))
+                        .xsmall()
+                        .ghost()
+                        .label(label)
+                        .disabled(to.is_none())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(to) = to {
+                                this.move_step(index, to, cx);
+                            }
+                        }))
+                };
+                let field = rebase
+                    .messages
+                    .get(&step.oid)
+                    .filter(|_| matches!(step.action, RebaseAction::Reword | RebaseAction::Squash));
+                let dragged = Dragged(index, step.subject.clone().into());
+                v_flex()
+                    .id(("step", index))
+                    .gap_1()
+                    .py_1()
+                    .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                    .drag_over::<Dragged>(|style, _, _, cx| style.bg(cx.theme().accent))
+                    .on_drop(cx.listener(move |this, dragged: &Dragged, _, cx| {
+                        this.move_step(dragged.0, index, cx);
+                    }))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(arrow("up", "↑", index.checked_sub(1)))
+                            .child(arrow("down", "↓", (index + 1 < count).then_some(index + 1)))
+                            .children(actions)
+                            .child(step.oid.chars().take(8).collect::<String>())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(step.subject.clone()),
+                            ),
+                    )
+                    .children(
+                        field.map(|field| div().h(px(70.)).child(Textarea::new(field).h_full())),
+                    )
+            })
+            .collect::<Vec<_>>();
+        let panel = v_flex()
+            .w(relative(0.9))
+            .h(relative(0.85))
+            .p_4()
+            .gap_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .shadow_lg()
+            .child(t!("rebase_title", n = count).to_string())
+            .child(
+                v_flex()
+                    .id("steps")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .text_sm()
+                    .children(rows),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("rebase-cancel")
+                            .label(t!("cancel").to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.rebase = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("rebase-run")
+                            .primary()
+                            .label(t!("start_rebase").to_string())
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.run_rebase(cx))),
+                    ),
+            );
+        Some(overlay(panel, cx))
+    }
+}

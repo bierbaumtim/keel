@@ -347,3 +347,143 @@ async fn edits_a_file_and_guards_unsaved_text(cx: &mut TestAppContext) {
     );
     std::fs::remove_dir_all(&repo).unwrap();
 }
+
+#[gpui_kit::test]
+async fn merges_resolves_a_conflict_and_rebases(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo: PathBuf = std::env::temp_dir().join(format!("keel merge {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(&repo).unwrap();
+    let commit = |text: &str, message: &str| {
+        std::fs::write(repo.join("f.txt"), text).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", message]);
+    };
+    git(&repo, &["init", "-q", "-b", "main"]);
+    commit("a\nb\nc\n", "base");
+    git(&repo, &["switch", "-q", "-c", "side"]);
+    commit("a\ntheirs\nc\n", "theirs");
+    git(&repo, &["switch", "-q", "main"]);
+    commit("a\nmine\nc\n", "mine");
+
+    cx.update(gpui_kit::init);
+    let path = repo.clone();
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let filled = slot.clone();
+    let (window, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                let view =
+                    cx.new(|cx| RepoView::new(Git::new(isolation(), None), path, window, cx));
+                *filled.borrow_mut() = Some(view.clone());
+                view
+            })
+        })
+        .await
+        .unwrap();
+    let view = slot.borrow().clone().unwrap();
+    let frame = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    wait(cx, &view, |view| view.state.is_some());
+
+    view.update(cx, |view, cx| {
+        view.open_merge("refs/heads/side".into(), "side".into(), cx)
+    });
+    wait(cx, &view, |view| {
+        view.merge.as_ref().is_some_and(|d| d.preview.is_some())
+    });
+    frame(cx);
+    view.update(cx, |view, cx| view.run_merge(cx));
+    wait(cx, &view, |view| !view.busy && view.operation_under_way());
+
+    let file = PathBuf::from("f.txt");
+    view.update(cx, |view, cx| view.select(file.clone(), Area::Unstaged, cx));
+    wait(cx, &view, |view| view.conflict.is_some());
+    frame(cx);
+    view.update(cx, |view, cx| {
+        view.choose(0, Some(keel_git::Choice::Incoming), cx);
+        view.choose(0, None, cx);
+        view.choose(0, Some(keel_git::Choice::Both), cx);
+    });
+    frame(cx);
+    view.update(cx, |view, cx| view.resolve_file(cx));
+    wait(cx, &view, |view| {
+        !view.busy && view.listed(Area::Staged).len() == 1 && view.conflict.is_none()
+    });
+    assert_eq!(
+        std::fs::read_to_string(repo.join("f.txt")).unwrap(),
+        "a\nmine\ntheirs\nc\n"
+    );
+    // Git's merge message is waiting in the commit field.
+    frame(cx);
+    cx.update(|cx| {
+        let message = view.read(cx).message.read(cx).value();
+        assert!(message.starts_with("Merge branch 'side'"), "{message}");
+    });
+    // The edited message is the one committed, and the field is empty after.
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.message
+                .clone()
+                .update(cx, |field, cx| field.set_value("custom", window, cx));
+            view.continue_operation(keel_git::Operation::Merge, window, cx);
+        });
+    })
+    .unwrap();
+    wait(cx, &view, |view| !view.busy && !view.operation_under_way());
+    frame(cx);
+    assert_eq!(
+        Git::new(isolation(), None).message(&repo, "HEAD").unwrap(),
+        "custom"
+    );
+    cx.update(|cx| assert_eq!(view.read(cx).message.read(cx).value(), ""));
+
+    // Interactive rebase of the last commit: reword it.
+    commit("a\nlast\nc\n", "typo");
+    let head = Git::new(isolation(), None)
+        .log(&repo, &[], &keel_git::Search::None, 1)
+        .unwrap()
+        .remove(0)
+        .oid;
+    view.update(cx, |view, cx| view.open_rebase(head, cx));
+    wait(cx, &view, |view| view.rebase.is_some());
+    frame(cx);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.set_action(0, keel_git::RebaseAction::Reword, window, cx);
+            let field = view.rebase.as_ref().unwrap().messages.values().next();
+            field
+                .unwrap()
+                .clone()
+                .update(cx, |field, cx| field.set_value("fixed", window, cx));
+        });
+        window.render_frame(cx);
+        view.update(cx, |view, cx| view.run_rebase(cx));
+    })
+    .unwrap();
+    wait(cx, &view, |view| !view.busy);
+    let git = Git::new(isolation(), None);
+    assert_eq!(git.message(&repo, "HEAD").unwrap(), "fixed");
+
+    // New files in folders: the tree, a closed folder, and the flat list.
+    std::fs::create_dir_all(repo.join("sub/dir")).unwrap();
+    std::fs::write(repo.join("sub/dir/new.txt"), "n").unwrap();
+    view.update(cx, |view, cx| view.refresh(cx));
+    wait(cx, &view, |view| view.listed(Area::Unstaged).len() == 1);
+    frame(cx);
+    view.update(cx, |view, cx| {
+        view.closed
+            .insert((super::tree::List::Unstaged, "sub".into()));
+        cx.notify();
+    });
+    frame(cx);
+    view.update(cx, |view, cx| {
+        view.as_list = true;
+        cx.notify();
+    });
+    frame(cx);
+    std::fs::remove_dir_all(&repo).unwrap();
+}

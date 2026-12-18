@@ -117,7 +117,9 @@ fn read(
             }
             Source::Work(Area::Unstaged) => (
                 match change.unstaged {
-                    Some(Kind::Untracked | Kind::Conflicted) => None,
+                    Some(Kind::Untracked) => None,
+                    // What HEAD has: the current side of the conflict.
+                    Some(Kind::Conflicted) => git.blob(repo, "HEAD", path)?,
                     _ => git.blob(repo, "", path)?,
                 },
                 git.working_file(repo, path)?,

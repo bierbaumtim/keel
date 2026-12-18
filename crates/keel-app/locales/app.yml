@@ -482,3 +482,105 @@ confirm_overwrite:
 confirm_drop_edits:
   en: 'Discard your unsaved edits to %{file}?'
   de: 'Deine ungespeicherten Änderungen an %{file} verwerfen?'
+in_progress:
+  en: '%{name} in progress'
+  de: '%{name} läuft'
+conflicts_left:
+  en: '%{n} conflicted files'
+  de: '%{n} Dateien mit Konflikt'
+continue:
+  en: 'Continue'
+  de: 'Fortfahren'
+skip_commit:
+  en: 'Skip commit'
+  de: 'Commit überspringen'
+abort:
+  en: 'Abort'
+  de: 'Abbrechen (rückgängig)'
+take_file:
+  en: 'Whole file: %{side}'
+  de: 'Ganze Datei: %{side}'
+edit_by_hand:
+  en: 'Edit by hand'
+  de: 'Von Hand bearbeiten'
+save_resolved:
+  en: 'Save and mark resolved'
+  de: 'Speichern und als gelöst markieren'
+mark_resolved:
+  en: 'Mark resolved'
+  de: 'Als gelöst markieren'
+no_markers:
+  en: 'No complete conflict markers in the file. Edit it or take a whole side.'
+  de: 'Keine vollständigen Konfliktmarker in der Datei. Bearbeite sie oder übernimm eine Seite ganz.'
+both:
+  en: 'Both'
+  de: 'Beide'
+undo:
+  en: 'Undo'
+  de: 'Rückgängig'
+changed_meanwhile:
+  en: 'The file changed meanwhile; choose again.'
+  de: 'Die Datei hat sich inzwischen geändert, bitte neu wählen.'
+version_current:
+  en: 'Current side (read-only)'
+  de: 'Aktueller Stand (nur lesen)'
+nothing_to_merge:
+  en: 'Everything is already merged.'
+  de: 'Alles ist bereits enthalten.'
+expected_conflicts:
+  en: '%{n} files will conflict.'
+  de: '%{n} Dateien werden Konflikte haben.'
+can_fast_forward:
+  en: 'Fast-forward possible.'
+  de: 'Fast-forward möglich.'
+merges_cleanly:
+  en: 'Merges without conflicts.'
+  de: 'Lässt sich ohne Konflikte mergen.'
+incoming_commits:
+  en: 'Incoming commits (%{n})'
+  de: 'Neue Commits (%{n})'
+affected_files:
+  en: 'Affected files (%{n})'
+  de: 'Betroffene Dateien (%{n})'
+merge_into:
+  en: 'Merge "%{name}" into the current branch'
+  de: '„%{name}“ in den aktuellen Branch mergen'
+rebase_title:
+  en: 'Interactive rebase: %{n} commits, oldest first. Drag or use the arrows to reorder.'
+  de: 'Interaktiver Rebase: %{n} Commits, ältester zuerst. Ziehen oder Pfeile zum Umsortieren.'
+start_rebase:
+  en: 'Start rebase'
+  de: 'Rebase starten'
+cherry_pick:
+  en: 'Cherry-pick'
+  de: 'Cherry-Pick'
+merge_commit:
+  en: 'Merge into current branch…'
+  de: 'In aktuellen Branch mergen…'
+rebase_onto_commit:
+  en: 'Rebase current branch onto this…'
+  de: 'Aktuellen Branch hierauf rebasen…'
+rebase_from_here:
+  en: 'Interactive rebase from here…'
+  de: 'Interaktiver Rebase ab hier…'
+confirm_abort:
+  en: 'Abort and go back to the state before? Conflict resolutions made so far are lost.'
+  de: 'Abbrechen und zum Stand davor zurück? Bisher aufgelöste Konflikte gehen verloren.'
+confirm_take_side:
+  en: 'Replace %{file} with that side? What is in the file now is lost.'
+  de: '%{file} durch diese Seite ersetzen? Der jetzige Inhalt der Datei geht verloren.'
+confirm_rebase:
+  en: 'Rebase the current branch onto "%{name}"? Its commits are rewritten.'
+  de: 'Aktuellen Branch auf „%{name}“ rebasen? Seine Commits werden neu geschrieben.'
+squash_pending:
+  en: 'Squash merge not committed yet.'
+  de: 'Squash-Merge noch nicht committet.'
+confirm_abort_squash:
+  en: 'Abort the squash merge? Everything staged and all resolutions are lost.'
+  de: 'Squash-Merge abbrechen? Alles Vorgemerkte und alle Auflösungen gehen verloren.'
+view_tree:
+  en: 'Tree'
+  de: 'Baum'
+view_list:
+  en: 'List'
+  de: 'Liste'

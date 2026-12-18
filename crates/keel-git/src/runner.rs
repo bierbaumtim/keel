@@ -188,6 +188,19 @@ impl Git {
         self.exec_asking(command, input, LOCAL_TIMEOUT, None)
     }
 
+    /// Like [`Git::remote`], with more environment variables.
+    pub(crate) fn remote_env(
+        &self,
+        repo: &Path,
+        args: &[&str],
+        env: &[(&str, &OsStr)],
+    ) -> Result<GitOutput, GitError> {
+        let mut command = self.command(Some(repo), args);
+        command.envs(env.iter().copied());
+        let server = self.set_askpass(&mut command, repo)?;
+        self.exec_asking(command, None, NETWORK_TIMEOUT, server.as_ref())
+    }
+
     /// Like [`Git::remote`], with `input` on stdin.
     pub(crate) fn remote_with(
         &self,
@@ -216,8 +229,9 @@ impl Git {
         command.envs(self.env.iter().map(|(name, value)| (name, value)));
         command
             .env("GIT_TERMINAL_PROMPT", "0")
-            // shortcut: fails every editor request; use the app helper once commands open one (M5).
-            .env("GIT_EDITOR", "false")
+            // Never opens an editor: what git proposes is taken as it is, and
+            // an empty message still aborts.
+            .env("GIT_EDITOR", "true")
             .env("GIT_MERGE_AUTOEDIT", "no");
         if self.batch {
             command.env("GCM_INTERACTIVE", "never");

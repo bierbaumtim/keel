@@ -89,7 +89,7 @@ impl RepoView {
         !change.submodule
             && !matches!(
                 change.unstaged,
-                None | Some(Kind::Deleted | Kind::Conflicted)
+                None | Some(Kind::Deleted)
             )
             // A link would be followed when written.
             && std::fs::symlink_metadata(self.path.join(&change.path))
@@ -307,6 +307,11 @@ impl RepoView {
     /// Both versions, scrolled together.
     pub(super) fn editor_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let path = self.editing()?.0.clone();
+        let base = if self.conflicted(&path) {
+            t!("version_current")
+        } else {
+            t!("version_index")
+        };
         let editing = self.editors.get_mut(&path)?;
         let states = [editing.base_editor.clone(), editing.editor.clone()];
         let current = [0, 1].map(|i| states[i].read(cx).scroll_offset().y);
@@ -336,7 +341,7 @@ impl RepoView {
                     ),
                 )
         };
-        let left = pane(t!("version_index").into(), &states[0], true);
+        let left = pane(base.into(), &states[0], true);
         let right = pane(t!("version_file").into(), &states[1], false);
         Some(
             h_flex()

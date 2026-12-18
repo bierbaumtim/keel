@@ -11,7 +11,8 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use super::Keel;
-use super::repo::{Changed, RepoView};
+use super::repo::{Changed, ListMode, RepoView};
+use super::style::{Tone, panel, tone};
 use crate::model::Row;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,28 +23,28 @@ pub enum Tab {
 }
 
 /// Short git state shown behind a repository in the sidebar.
-pub fn badge(row: &Row) -> String {
+pub fn badge(row: &Row) -> Vec<(String, Tone)> {
     let Some(info) = row.info() else {
-        return String::new();
+        return Vec::new();
     };
     let status = &info.status;
     let mut parts = Vec::new();
     if info.operation.is_some() || status.conflicted > 0 {
-        parts.push("⚠".to_owned());
+        parts.push(("⚠".to_owned(), Tone::Bad));
     }
     if let Some((ahead, behind)) = status.ahead_behind {
         if ahead > 0 {
-            parts.push(format!("↑{ahead}"));
+            parts.push((format!("↑{ahead}"), Tone::Good));
         }
         if behind > 0 {
-            parts.push(format!("↓{behind}"));
+            parts.push((format!("↓{behind}"), Tone::Bad));
         }
     }
     let changes = status.changed + status.untracked + status.conflicted;
     if changes > 0 {
-        parts.push(format!("●{changes}"));
+        parts.push((format!("●{changes}"), Tone::Warn));
     }
-    parts.join(" ")
+    parts
 }
 
 impl Keel {
@@ -142,11 +143,20 @@ impl Keel {
             let subscription = cx.subscribe(&view, move |this, _, _: &Changed, cx| {
                 this.refresh(vec![changed.clone()], cx);
             });
-            self.repo_tabs.insert(path.clone(), (view, subscription));
+            let list_mode = cx.subscribe(&view, |this, _, mode: &ListMode, cx| {
+                this.config.file_list = mode.0;
+                this.save();
+                cx.notify();
+            });
+            self.repo_tabs
+                .insert(path.clone(), (view, [subscription, list_mode]));
         }
         let view = self.repo_tabs[&path].0.clone();
-        let mode = self.config.pull_mode();
-        view.update(cx, |view, _| view.pull_mode = mode);
+        let (mode, as_list) = (self.config.pull_mode(), self.config.file_list);
+        view.update(cx, |view, _| {
+            view.pull_mode = mode;
+            view.as_list = as_list;
+        });
         view.into_any_element()
     }
 
@@ -198,15 +208,21 @@ impl Keel {
             let status = badge(row);
             Some(
                 entry(label, IconName::Folder, Tab::Repo(path)).suffix(move |_, cx| {
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(status.clone())
+                    h_flex().gap_1().text_xs().children(
+                        status
+                            .iter()
+                            .map(|(text, shade)| {
+                                div().text_color(tone(*shade, cx)).child(text.clone())
+                            })
+                            .collect::<Vec<_>>(),
+                    )
                 }),
             )
         });
 
         Sidebar::new("navigation")
+            .border_1()
+            .rounded_xl()
             .child(SidebarGroup::new("Keel").child(pages))
             .child(
                 SidebarGroup::new(t!("repositories").to_string())
@@ -216,6 +232,8 @@ impl Keel {
 
     pub(super) fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         TabBar::new("tabs")
+            .segmented()
+            .min_w_0()
             .selected_index(self.active)
             .on_click(cx.listener(|this, index: &usize, window, cx| {
                 if *index < this.tabs.len() {
@@ -263,9 +281,9 @@ impl Keel {
             ))
         };
         v_flex()
-            .gap_4()
+            .gap_2()
             .child(
-                v_flex().gap_2().child(t!("appearance").to_string()).child(
+                panel(cx).gap_2().child(t!("appearance").to_string()).child(
                     h_flex()
                         .gap_2()
                         .child(theme("theme-system", "system", t!("theme_system").into()))
@@ -274,7 +292,7 @@ impl Keel {
                 ),
             )
             .child(
-                v_flex()
+                panel(cx)
                     .gap_2()
                     .child(t!("language_label").to_string())
                     .child(
@@ -307,7 +325,10 @@ impl Render for Keel {
             .relative()
             .size_full()
             .items_start()
-            .bg(cx.theme().background)
+            .p_2()
+            .gap_2()
+            // The containers float on this.
+            .bg(cx.theme().muted)
             .text_color(cx.theme().foreground)
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 if this.pending.is_none() {
@@ -321,12 +342,12 @@ impl Render for Keel {
                     .h_full()
                     .flex_1()
                     .min_w_0()
-                    .child(self.tab_bar(cx))
-                    .child(v_flex().flex_1().min_h_0().p_3().child(content))
+                    .gap_2()
+                    .child(h_flex().min_w_0().child(self.tab_bar(cx)))
+                    .child(v_flex().flex_1().min_h_0().child(content))
                     .child(
                         v_flex()
-                            .px_3()
-                            .pb_1()
+                            .px_2()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .children(self.footer()),

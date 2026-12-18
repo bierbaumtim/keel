@@ -121,7 +121,7 @@ fn manages_branches_tags_and_stashes() {
 }
 
 #[test]
-fn resets_reverts_and_leaves_no_conflict_behind() {
+fn resets_and_reverts() {
     let f = Fixture::new("undo");
     let (_, repo) = f.origin_and_clone();
     let git = f.runner();
@@ -130,10 +130,12 @@ fn resets_reverts_and_leaves_no_conflict_behind() {
     let two = head();
     f.commit(&repo, "file", "three");
 
-    // Reverting `two` under `three` conflicts and is rolled back.
+    // Reverting `two` under `three` conflicts and waits to be resolved.
     let three = head();
     assert!(git.revert(&repo, &two, false).is_err());
     assert_eq!(head(), three);
+    git.proceed(&repo, keel_git::Operation::Revert, keel_git::Proceed::Abort)
+        .unwrap();
     assert_eq!(git.changes(&repo).unwrap(), []);
 
     git.revert(&repo, &three, false).unwrap();

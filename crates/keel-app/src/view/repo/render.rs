@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -7,11 +8,13 @@ use gpui_kit::component::input::Textarea;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use keel_git::{Action, Apply, Area, Change, Head, Kind, Line, hunks};
+use keel_git::{Action, Apply, Area, Change, Head, Kind, Line, Operation, hunks};
 use rust_i18n::t;
 
 use super::history::Page;
-use super::{Confirm, RepoView};
+use super::tree::{self, List, Node};
+use super::{Confirm, ListMode, RepoView};
+use crate::view::style::{Tone, kind_color, panel, tone};
 use crate::view::viewer::{Content, Picture, hex_row};
 
 const ROW_HEIGHT: f32 = 28.;
@@ -21,7 +24,14 @@ const LIST_WIDTH: f32 = 340.;
 #[derive(Clone)]
 enum Entry {
     Title(Area, usize),
-    File(Area, Change),
+    /// Depth, name, path, open.
+    Folder(Area, usize, String, PathBuf, bool),
+    /// Depth and name as shown.
+    File(Area, Change, usize, String),
+}
+
+pub(super) fn indent(depth: usize) -> Pixels {
+    px(4. + depth as f32 * 14.)
 }
 
 pub(super) fn letter(kind: Option<Kind>) -> &'static str {
@@ -46,15 +56,89 @@ fn file_size(bytes: usize) -> String {
     }
 }
 
+/// A whole page as one container.
+fn floating(page: AnyElement, cx: &App) -> AnyElement {
+    panel(cx).size_full().child(page).into_any_element()
+}
+
 impl RepoView {
     fn entries(&self) -> Vec<Entry> {
         let mut entries = Vec::new();
         for area in [Area::Staged, Area::Unstaged] {
             let changes = self.listed(area);
             entries.push(Entry::Title(area, changes.len()));
-            entries.extend(changes.into_iter().map(|change| Entry::File(area, change)));
+            let paths: Vec<&Path> = changes.iter().map(|change| change.path.as_path()).collect();
+            let list = match area {
+                Area::Staged => List::Staged,
+                Area::Unstaged => List::Unstaged,
+            };
+            for row in self.tree_rows(list, &paths) {
+                entries.push(match row.node {
+                    Node::Folder { path, open } => {
+                        Entry::Folder(area, row.depth, row.label, path, open)
+                    }
+                    Node::File(index) => {
+                        Entry::File(area, changes[index].clone(), row.depth, row.label)
+                    }
+                });
+            }
         }
         entries
+    }
+
+    /// The files of a list, as a tree or one below the other.
+    pub(super) fn tree_rows(&self, list: List, paths: &[&Path]) -> Vec<tree::Row> {
+        tree::rows(paths, self.as_list, &|path| {
+            self.closed.contains(&(list, path.to_path_buf()))
+        })
+    }
+
+    /// A folder of a file tree; clicking opens or closes it.
+    pub(super) fn folder_row(
+        &self,
+        id: (&'static str, usize),
+        key: (List, PathBuf),
+        (depth, label, open): (usize, String, bool),
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        h_flex()
+            .id(id)
+            .h(px(ROW_HEIGHT))
+            .gap_2()
+            .pl(indent(depth))
+            .text_color(cx.theme().muted_foreground)
+            .child(div().w(px(14.)).child(if open { "▾" } else { "▸" }))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(label),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.closed.remove(&key) {
+                    this.closed.insert(key.clone());
+                }
+                cx.notify();
+            }))
+    }
+
+    /// Switches all file lists between tree and list.
+    pub(super) fn view_toggle(&self, cx: &Context<Self>) -> Button {
+        let label = if self.as_list {
+            t!("view_tree")
+        } else {
+            t!("view_list")
+        };
+        Button::new("view-toggle")
+            .xsmall()
+            .ghost()
+            .label(label.to_string())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.as_list = !this.as_list;
+                cx.emit(ListMode(this.as_list));
+                cx.notify();
+            }))
     }
 
     fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -68,9 +152,8 @@ impl RepoView {
             Some(Head::Detached(oid)) => format!("({oid})"),
             None => "…".into(),
         };
-        let sync = status
+        let (ahead, behind) = status
             .and_then(|status| status.ahead_behind)
-            .map(|(ahead, behind)| format!("↑{ahead} ↓{behind}"))
             .unwrap_or_default();
         let button = |id: &'static str, label: String| {
             Button::new(id).small().label(label).disabled(self.busy)
@@ -78,7 +161,16 @@ impl RepoView {
         h_flex()
             .gap_2()
             .child(div().font_weight(FontWeight::BOLD).child(branch))
-            .child(div().text_color(cx.theme().muted_foreground).child(sync))
+            .children((ahead > 0).then(|| {
+                div()
+                    .text_color(tone(Tone::Good, cx))
+                    .child(format!("↑{ahead}"))
+            }))
+            .children((behind > 0).then(|| {
+                div()
+                    .text_color(tone(Tone::Bad, cx))
+                    .child(format!("↓{behind}"))
+            }))
             .child(div().flex_1())
             .children(self.busy.then(|| t!("running").to_string()))
             .child(button("repo-fetch", t!("fetch").into()).on_click(
@@ -111,14 +203,15 @@ impl RepoView {
     }
 
     fn entry(&self, index: usize, entry: Entry, cx: &mut Context<Self>) -> AnyElement {
-        let row = h_flex().h(px(ROW_HEIGHT)).gap_2().px_1();
+        let row = h_flex().h(px(ROW_HEIGHT)).gap_2().pr_1();
         match entry {
             Entry::Title(area, count) => {
                 let (title, all) = match area {
                     Area::Staged => (t!("staged", n = count), t!("unstage_all")),
                     Area::Unstaged => (t!("unstaged", n = count), t!("stage_all")),
                 };
-                row.text_color(cx.theme().muted_foreground)
+                row.pl_1()
+                    .text_color(cx.theme().muted_foreground)
                     .child(div().flex_1().text_sm().child(title.to_string()))
                     .child(
                         Button::new(("all", index))
@@ -133,7 +226,15 @@ impl RepoView {
                     )
                     .into_any_element()
             }
-            Entry::File(area, change) => {
+            Entry::Folder(area, depth, label, path, open) => {
+                let list = match area {
+                    Area::Staged => List::Staged,
+                    Area::Unstaged => List::Unstaged,
+                };
+                self.folder_row(("folder", index), (list, path), (depth, label, open), cx)
+                    .into_any_element()
+            }
+            Entry::File(area, change, depth, label) => {
                 let kind = match area {
                     Area::Staged => change.staged,
                     Area::Unstaged => change.unstaged,
@@ -142,10 +243,15 @@ impl RepoView {
                     .selected
                     .as_ref()
                     .is_some_and(|(path, of)| *path == change.path && *of == area);
+                let dirty = self.editors.get(&change.path).is_some_and(|e| e.dirty);
                 let (path, moved, discarded) =
                     (change.path.clone(), change.clone(), change.clone());
+                let conflicted = kind == Some(Kind::Conflicted);
                 row.id(("file", index))
+                    .pl(indent(depth))
+                    .rounded_md()
                     .when(selected, |row| row.bg(cx.theme().accent))
+                    .text_color(kind_color(kind, cx))
                     .child(div().w(px(14.)).child(letter(kind)))
                     .child(
                         div()
@@ -154,28 +260,24 @@ impl RepoView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .child(if self.editors.get(&change.path).is_some_and(|e| e.dirty) {
-                                format!("● {}", change.path.display())
-                            } else {
-                                change.path.display().to_string()
-                            }),
+                            .child(if dirty { format!("● {label}") } else { label }),
                     )
-                    .children(
-                        (area == Area::Unstaged && kind != Some(Kind::Conflicted)).then(|| {
-                            Button::new(("discard", index))
-                                .xsmall()
-                                .ghost()
-                                .label("↺")
-                                .tooltip(t!("discard").to_string())
-                                .disabled(self.busy)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.confirm = Some(Confirm::Discard(vec![discarded.clone()]));
-                                    cx.notify();
-                                }))
-                        }),
-                    )
-                    .child(
+                    .children((area == Area::Unstaged && !conflicted).then(|| {
+                        Button::new(("discard", index))
+                            .xsmall()
+                            .ghost()
+                            .label("↺")
+                            .tooltip(t!("discard").to_string())
+                            .disabled(self.busy)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.confirm = Some(Confirm::Discard(vec![discarded.clone()]));
+                                cx.notify();
+                            }))
+                    }))
+                    // A conflict is settled in its own view: adding it here
+                    // would commit the markers.
+                    .children((!conflicted).then(|| {
                         Button::new(("move", index))
                             .xsmall()
                             .label(if area == Area::Staged { "−" } else { "+" })
@@ -192,8 +294,8 @@ impl RepoView {
                                     Area::Staged => this.unstage(changes, cx),
                                     Area::Unstaged => this.stage(changes, cx),
                                 }
-                            })),
-                    )
+                            }))
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.select(path.clone(), area, cx);
                     }))
@@ -207,9 +309,6 @@ impl RepoView {
         let empty = self.message.read(cx).value().trim().is_empty();
         v_flex()
             .gap_2()
-            .pt_2()
-            .border_t_1()
-            .border_color(cx.theme().border)
             .child(
                 div()
                     .h(px(90.))
@@ -666,21 +765,28 @@ impl RepoView {
                     .h_full()
                     .flex_shrink_0()
                     .gap_2()
-                    .child(list)
-                    .child(self.commit_panel(cx)),
+                    .child(
+                        panel(cx)
+                            .flex_1()
+                            .min_h_0()
+                            .child(h_flex().justify_end().child(self.view_toggle(cx)))
+                            .child(list),
+                    )
+                    .child(panel(cx).child(self.commit_panel(cx))),
             )
             .child(
-                v_flex()
+                panel(cx)
                     .flex_1()
                     .min_w_0()
                     .h_full()
                     .gap_2()
                     .child(self.viewer_bar(cx))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .child(self.editor_view(cx).unwrap_or_else(|| self.viewer(cx))),
+                        div().flex_1().min_h_0().child(
+                            self.editor_view(cx)
+                                .or_else(|| self.conflict_view(cx))
+                                .unwrap_or_else(|| self.viewer(cx)),
+                        ),
                     ),
             )
             .into_any_element()
@@ -690,6 +796,29 @@ impl RepoView {
 impl Render for RepoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_editor(window, cx);
+        // After a merge or squash git has a message ready.
+        // A rebase keeps its own messages, so there is nothing to edit there.
+        if let Some(state) = &self.state {
+            let rebasing = state
+                .snapshot
+                .as_ref()
+                .is_ok_and(|snapshot| snapshot.operation == Some(Operation::Rebase));
+            let pending = state.pending.clone().filter(|_| !rebasing);
+            if pending != self.prefilled {
+                let current = self.message.read(cx).value();
+                let text = match (&pending, &self.prefilled) {
+                    (Some(text), _) if current.is_empty() => Some(text.clone()),
+                    // Done or aborted: what was only filled in goes again.
+                    (None, Some(old)) if current.as_ref() == old.as_str() => Some(String::new()),
+                    _ => None,
+                };
+                if let Some(text) = text {
+                    self.message
+                        .update(cx, |field, cx| field.set_value(text, window, cx));
+                }
+                self.prefilled = pending;
+            }
+        }
         let error = self.state.as_ref().and_then(|state| {
             state
                 .snapshot
@@ -704,29 +833,34 @@ impl Render for RepoView {
         let page = match self.history.page {
             Page::Changes => self.changes_page(cx),
             Page::History => self.history_page(cx),
-            Page::Branches => self.branches_page(cx),
-            Page::Tags => self.tags_page(cx),
+            Page::Branches => floating(self.branches_page(cx), cx),
+            Page::Tags => floating(self.tags_page(cx), cx),
             Page::Stashes => self.stashes_page(cx),
-            Page::Remotes => self.remotes_page(cx),
+            Page::Remotes => floating(self.remotes_page(cx), cx),
         };
 
         v_flex()
             .relative()
             .size_full()
             .gap_2()
-            .child(self.top_bar(cx))
-            .child(self.page_bar(cx))
+            .child(panel(cx).child(self.top_bar(cx)))
+            .child(h_flex().child(self.page_bar(cx)))
+            .children(self.operation_bar(cx))
             .children(error.map(|error| div().text_color(cx.theme().danger).child(error)))
             .child(div().flex_1().min_h_0().child(page))
             .children((!self.output.is_empty()).then(|| {
-                div()
-                    .id("repo-output")
-                    .max_h(px(90.))
-                    .overflow_y_scroll()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.output.clone())
+                panel(cx).child(
+                    div()
+                        .id("repo-output")
+                        .max_h(px(90.))
+                        .overflow_y_scroll()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(self.output.clone()),
+                )
             }))
+            .children(self.merge_dialog(cx))
+            .children(self.rebase_dialog(cx))
             .children(self.ask_dialog(cx))
             .children(self.confirm_dialog(cx))
     }

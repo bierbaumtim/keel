@@ -38,6 +38,8 @@ pub struct Config {
     /// `system`, `light` or `dark`.
     pub theme: String,
     pub prune: bool,
+    /// File lists show whole paths instead of a tree.
+    pub file_list: bool,
     /// `ff-only`, `merge` or `rebase`.
     pub pull: String,
     pub scan_roots: Vec<PathBuf>,
@@ -50,6 +52,7 @@ impl Default for Config {
             language: None,
             theme: "system".into(),
             prune: true,
+            file_list: false,
             pull: "ff-only".into(),
             scan_roots: Vec::new(),
             repos: Vec::new(),
