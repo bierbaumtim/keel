@@ -1,8 +1,9 @@
 //! Merging, rebasing, cherry-picking and their conflicts.
 
-use crate::view::style::{Lucide, icon};
+use crate::view::style::{Lucide, icon, overlay};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -41,6 +42,63 @@ pub struct Conflict {
     disk: Vec<u8>,
     pub parts: Vec<Part>,
     pub choices: Vec<Option<Choice>>,
+    /// The view in pieces of bounded height, so that only shown ones are built.
+    items: Rc<Vec<Piece>>,
+    list: ListState,
+}
+
+/// Lines of one side drawn at once.
+const CHUNK: usize = 100;
+
+enum Piece {
+    /// What surrounds the conflicts.
+    Text(Vec<SharedString>),
+    /// The buttons of a conflict.
+    Head(usize),
+    Sides(usize, Vec<SharedString>, Vec<SharedString>),
+}
+
+fn lines(text: &[u8]) -> Vec<SharedString> {
+    String::from_utf8_lossy(text)
+        .lines()
+        .map(|line| line.to_owned().into())
+        .collect()
+}
+
+fn pieces(parts: &[Part]) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    let mut block = 0;
+    for part in parts {
+        match part {
+            Part::Text(text) => {
+                let mut shown = lines(text);
+                if shown.len() > 7 {
+                    let end = shown.split_off(shown.len() - 3);
+                    shown.truncate(3);
+                    shown.push("...".into());
+                    shown.extend(end);
+                }
+                pieces.push(Piece::Text(shown));
+            }
+            Part::Conflict {
+                current, incoming, ..
+            } => {
+                pieces.push(Piece::Head(block));
+                let (mine, theirs) = (lines(current), lines(incoming));
+                let count = mine.len().max(theirs.len()).div_ceil(CHUNK).max(1);
+                let chunk = |side: &[SharedString], at: usize| {
+                    side.chunks(CHUNK)
+                        .nth(at)
+                        .map_or_else(Vec::new, <[_]>::to_vec)
+                };
+                for at in 0..count {
+                    pieces.push(Piece::Sides(block, chunk(&mine, at), chunk(&theirs, at)));
+                }
+                block += 1;
+            }
+        }
+    }
+    pieces
 }
 
 /// A row of the rebase list on its way.
@@ -73,21 +131,6 @@ fn operation_name(operation: Operation) -> &'static str {
         Operation::CherryPick => "Cherry-Pick",
         Operation::Revert => "Revert",
     }
-}
-
-/// A dimmed panel over the whole tab.
-fn overlay(panel: impl IntoElement, cx: &App) -> Div {
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .occlude()
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(cx.theme().background.opacity(0.8))
-        .child(panel)
 }
 
 impl RepoView {
@@ -146,9 +189,13 @@ impl RepoView {
                         .iter()
                         .filter(|part| matches!(part, Part::Conflict { .. }))
                         .count();
+                    let items = Rc::new(pieces(&parts));
+                    let list = ListState::new(items.len(), ListAlignment::Top, px(200.));
                     self.conflict = Some(Conflict {
                         path,
                         disk,
+                        items,
+                        list,
                         parts,
                         choices: vec![None; count],
                     });
@@ -488,103 +535,13 @@ impl RepoView {
                 }));
 
         let muted = cx.theme().muted_foreground;
-        let code = |text: &[u8]| {
-            v_flex().children(
-                String::from_utf8_lossy(text)
-                    .lines()
-                    .map(|line| div().whitespace_nowrap().child(line.to_owned()))
-                    .collect::<Vec<_>>(),
-            )
-        };
-        let mut blocks: Vec<AnyElement> = Vec::new();
-        if let Some(conflict) = conflict {
-            let mut number = 0;
-            for part in &conflict.parts {
-                match part {
-                    Part::Text(text) => {
-                        // Only what surrounds the conflicts.
-                        let lines: Vec<&[u8]> = text.split_inclusive(|&b| b == b'\n').collect();
-                        let shown = if lines.len() > 7 {
-                            [
-                                &lines[..3].concat()[..],
-                                b"...\n",
-                                &lines[lines.len() - 3..].concat(),
-                            ]
-                            .concat()
-                        } else {
-                            text.clone()
-                        };
-                        blocks.push(code(&shown).text_color(muted).into_any_element());
-                    }
-                    Part::Conflict {
-                        current: mine,
-                        incoming: theirs,
-                        ..
-                    } => {
-                        let block = number;
-                        number += 1;
-                        let choice = conflict.choices[block];
-                        let pick = |id: &'static str, label: String, value: Option<Choice>| {
-                            let button = Button::new((id, block)).xsmall().label(label);
-                            let button = if choice == value && value.is_some() {
-                                button.primary()
-                            } else {
-                                button
-                            };
-                            button.on_click(cx.listener(move |this, _, _, cx| {
-                                this.choose(block, value, cx);
-                            }))
-                        };
-                        let column = |title: &str, text: &[u8], taken: bool| {
-                            v_flex()
-                                .id(SharedString::from(format!("{title}-{block}")))
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_x_scroll()
-                                .px_1()
-                                .when(taken, |column| column.bg(cx.theme().success.opacity(0.15)))
-                                .child(div().text_color(muted).child(title.to_owned()))
-                                .child(code(text))
-                        };
-                        let takes = |side: Choice| matches!(choice, Some(c) if c == side || c == Choice::Both);
-                        blocks.push(
-                            v_flex()
-                                .border_1()
-                                .border_color(cx.theme().border)
-                                .rounded_md()
-                                .p_1()
-                                .gap_1()
-                                .child(
-                                    h_flex()
-                                        .gap_1()
-                                        .child(pick(
-                                            "current",
-                                            "Current".into(),
-                                            Some(Choice::Current),
-                                        ))
-                                        .child(pick(
-                                            "incoming",
-                                            "Incoming".into(),
-                                            Some(Choice::Incoming),
-                                        ))
-                                        .child(pick("both", t!("both").into(), Some(Choice::Both)))
-                                        .children(
-                                            choice.map(|_| pick("undo", t!("undo").into(), None)),
-                                        ),
-                                )
-                                .child(
-                                    h_flex()
-                                        .items_start()
-                                        .gap_2()
-                                        .child(column(&current, mine, takes(Choice::Current)))
-                                        .child(column(&incoming, theirs, takes(Choice::Incoming))),
-                                )
-                                .into_any_element(),
-                        );
-                    }
-                }
-            }
-        }
+        let blocks = conflict.map(|conflict| {
+            let view = cx.entity();
+            list(conflict.list.clone(), move |index, _, cx| {
+                view.update(cx, |this, cx| this.conflict_piece(index, cx))
+            })
+            .size_full()
+        });
         // Binary files and pictures have no blocks to choose from.
         let note = if self.content.is_none() {
             Some("…".to_owned())
@@ -600,18 +557,86 @@ impl RepoView {
                 .child(actions)
                 .children(note.map(|note| div().text_color(muted).child(note)))
                 .child(
-                    v_flex()
-                        .id("conflicts")
+                    div()
                         .flex_1()
                         .min_h_0()
-                        .overflow_y_scroll()
-                        .gap_2()
                         .text_sm()
                         .font_family(cx.theme().mono_font_family.clone())
                         .children(blocks),
                 )
                 .into_any_element(),
         )
+    }
+
+    fn conflict_piece(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(conflict) = &self.conflict else {
+            return div().into_any_element();
+        };
+        let muted = cx.theme().muted_foreground;
+        let code = |lines: &[SharedString]| {
+            v_flex().children(
+                lines
+                    .iter()
+                    .map(|line| div().whitespace_nowrap().child(line.clone()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        match conflict.items.get(index) {
+            None => div().into_any_element(),
+            Some(Piece::Text(lines)) => code(lines).py_1().text_color(muted).into_any_element(),
+            Some(&Piece::Head(block)) => {
+                let choice = conflict.choices[block];
+                let pick = |id: &'static str, label: String, value: Option<Choice>| {
+                    let button = Button::new((id, block)).xsmall().label(label);
+                    let button = if choice == value && value.is_some() {
+                        button.primary()
+                    } else {
+                        button
+                    };
+                    button.on_click(cx.listener(move |this, _, _, cx| {
+                        this.choose(block, value, cx);
+                    }))
+                };
+                let (current, incoming) = self.labels_of_sides();
+                h_flex()
+                    .gap_1()
+                    .p_1()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(pick("current", "Current".into(), Some(Choice::Current)))
+                    .child(pick("incoming", "Incoming".into(), Some(Choice::Incoming)))
+                    .child(pick("both", t!("both").into(), Some(Choice::Both)))
+                    .children(choice.map(|_| pick("undo", t!("undo").into(), None)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_color(muted)
+                            .child(format!("{current}  |  {incoming}")),
+                    )
+                    .into_any_element()
+            }
+            Some(Piece::Sides(block, mine, theirs)) => {
+                let choice = conflict.choices[*block];
+                let column = |side: &str, lines: &[SharedString], taken: Choice| {
+                    let taken = matches!(choice, Some(c) if c == taken || c == Choice::Both);
+                    v_flex()
+                        .id(SharedString::from(format!("{side}-{index}")))
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_x_scroll()
+                        .px_1()
+                        .when(taken, |column| column.bg(cx.theme().success.opacity(0.15)))
+                        .child(code(lines))
+                };
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .px_1()
+                    .child(column("current", mine, Choice::Current))
+                    .child(column("incoming", theirs, Choice::Incoming))
+                    .into_any_element()
+            }
+        }
     }
 
     pub(super) fn merge_dialog(&self, cx: &mut Context<Self>) -> Option<Div> {

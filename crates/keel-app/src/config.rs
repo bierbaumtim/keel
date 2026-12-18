@@ -107,9 +107,67 @@ impl Config {
     }
 }
 
+/// Text typed in the editor that was not saved when the app was quit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Draft {
+    pub repo: PathBuf,
+    pub file: PathBuf,
+    pub text: String,
+    /// The file as it was then, so that a later change is noticed on saving.
+    pub disk: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Drafts {
+    draft: Vec<Draft>,
+}
+
+pub fn load_drafts(path: &Path) -> Vec<Draft> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| toml::from_str::<Drafts>(&text).ok())
+        .unwrap_or_default()
+        .draft
+}
+
+/// No drafts, no file.
+pub fn save_drafts(path: &Path, drafts: &[Draft]) -> Result<(), String> {
+    if drafts.is_empty() {
+        return match fs::remove_file(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.to_string()),
+            _ => Ok(()),
+        };
+    }
+    let drafts = Drafts {
+        draft: drafts.to_vec(),
+    };
+    let text = toml::to_string_pretty(&drafts).map_err(|error| error.to_string())?;
+    path.parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::write(path, text))
+        .map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_drafts_and_removes_the_file_when_none_are_left() {
+        let dir = std::env::temp_dir().join(format!("keel drafts {}", std::process::id()));
+        let path = dir.join("drafts.toml");
+        let drafts = [Draft {
+            repo: "/r".into(),
+            file: "a.rs".into(),
+            text: "typed\n\"quoted\"\n".into(),
+            disk: "old\r\n".into(),
+        }];
+        save_drafts(&path, &drafts).unwrap();
+        assert_eq!(load_drafts(&path), drafts);
+        save_drafts(&path, &[]).unwrap();
+        assert!(!path.exists() && load_drafts(&path).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn survives_a_round_trip_and_rejects_garbage() {

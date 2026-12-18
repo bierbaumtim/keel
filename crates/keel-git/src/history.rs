@@ -398,7 +398,7 @@ impl crate::Git {
         let note = format!("--message={message}");
         let mut command = vec!["tag"];
         if !message.is_empty() {
-            command.extend(["-a", &note]);
+            command.extend(["--cleanup=whitespace", "-a", &note]);
         }
         command.extend(["--end-of-options", name, revision]);
         self.change(repo, &command)

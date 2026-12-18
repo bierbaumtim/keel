@@ -175,7 +175,7 @@ impl Keel {
                     .icon(icon(Lucide::Trash))
                     .label(t!("remove", n = checked).to_string())
                     .disabled(checked == 0 || self.running.is_some())
-                    .on_click(cx.listener(|this, _, _, cx| this.remove_checked(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.remove_checked(window, cx))),
             )
             .child(
                 Button::new("refresh")

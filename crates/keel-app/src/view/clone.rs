@@ -1,9 +1,9 @@
 //! Adding a repository that is not there yet: by cloning or `git init`.
 
-use crate::view::style::{Lucide, icon};
+use crate::view::style::{Lucide, icon, overlay};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::thread;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -156,8 +156,11 @@ impl Keel {
         }
         let cancel = Arc::new(AtomicBool::new(false));
         dialog.cancel = Some(cancel.clone());
+        let over = cancel.clone();
         dialog.error.clear();
-        let git = git.cancellable(cancel).with_asker(self.prompts.asker());
+        let git = git
+            .cancellable(cancel.clone())
+            .with_asker(self.prompts.asker(cancel));
         let (sender, receiver) = async_channel::bounded(1);
         thread::spawn(move || {
             drop(sender.send_blocking(git.clone_repository(&url, &folder, &name)));
@@ -167,7 +170,7 @@ impl Keel {
                 return Ok(());
             };
             this.update_in(cx, |this, window, cx| {
-                this.prompts.clear();
+                this.prompts.end(&over);
                 match result {
                     Ok(path) => {
                         this.clone = None;
@@ -191,8 +194,7 @@ impl Keel {
     fn cancel_clone(&mut self, cx: &mut Context<Self>) {
         match self.clone.as_ref().and_then(|dialog| dialog.cancel.clone()) {
             Some(cancel) => {
-                cancel.store(true, Ordering::Relaxed);
-                self.prompts.clear();
+                self.prompts.end(&cancel);
             }
             None => self.clone = None,
         }
@@ -261,19 +263,7 @@ impl Keel {
                             })),
                     ),
             );
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(cx.theme().background.opacity(0.8))
-                .child(panel),
-        )
+        Some(overlay(panel, cx))
     }
 }
 

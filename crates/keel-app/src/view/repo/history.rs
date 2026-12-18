@@ -1,7 +1,7 @@
 //! The pages of a repository tab besides the changes: history with its graph,
 //! branches, tags and stashes.
 
-use crate::view::style::{Lucide, icon};
+use crate::view::style::{Lucide, icon, overlay};
 use crate::view::viewer::markdown;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -27,6 +27,14 @@ use super::render::{indent, letter};
 use super::tree::{List, Node};
 use super::{Confirm, RepoView, Source, background};
 use crate::view::style::{Tone, kind_color, panel, tab_label, tone};
+
+mod ask;
+mod branches;
+mod stashes;
+mod tags;
+
+pub use ask::{Ask, Purpose};
+pub use tags::Release;
 
 const ROW_HEIGHT: f32 = 24.;
 const LANE: f32 = 14.;
@@ -92,42 +100,6 @@ enum CommitAction {
     Rebase,
     Interactive,
 }
-
-/// What a name is being asked for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Purpose {
-    Branch(String),
-    Rename(String),
-    Upstream(String),
-    Tag(String),
-    Stash,
-    AddRemote,
-    RenameRemote(String),
-    /// Branch and folder of a new worktree.
-    Worktree,
-    /// New address of the remote.
-    RemoteUrl(String),
-}
-
-pub struct Ask {
-    pub purpose: Purpose,
-    pub name: Entity<InputState>,
-    /// Message of a tag, address of a new remote.
-    pub note: Entity<InputState>,
-    /// Switch to the new branch, or stash untracked files too.
-    pub option: bool,
-    _enter: Subscription,
-}
-
-/// What is loaded for the selected tag.
-#[derive(Default)]
-pub struct Release {
-    notes: Option<ReleaseText>,
-    pub(super) commits: Option<Result<Vec<Commit>, String>>,
-}
-
-/// shortcut: the newest commits of a release; load more if one is longer.
-const RELEASE_COMMITS: usize = 100;
 
 pub struct History {
     pub page: Page,
@@ -300,13 +272,6 @@ impl RepoView {
             .unwrap_or_default()
     }
 
-    pub(super) fn stash_list(&self) -> &[Stash] {
-        self.state
-            .as_ref()
-            .and_then(|state| state.stashes.as_deref().ok())
-            .unwrap_or_default()
-    }
-
     pub(super) fn commits(&self) -> &[Commit] {
         match self.state.as_ref().and_then(|state| state.commits.as_ref()) {
             Some(Ok((commits, _))) => commits,
@@ -335,21 +300,6 @@ impl RepoView {
         cx.notify();
     }
 
-    /// Asks the hosting service, again if it was asked before.
-    pub(super) fn load_releases(&mut self, cx: &mut Context<Self>) {
-        self.history.hosted = None;
-        let (git, repo) = (self.git.clone(), self.path.clone());
-        background(
-            cx,
-            move || git.hosted_releases(&repo),
-            |this, result, cx| {
-                this.history.hosted = Some(result);
-                cx.notify();
-            },
-        );
-        cx.notify();
-    }
-
     /// Hides the details of the commit or stash on display.
     fn close_opened(&mut self, cx: &mut Context<Self>) {
         self.history.opened = None;
@@ -367,40 +317,6 @@ impl RepoView {
             Some(opened) if opened.oid == oid => self.close_opened(cx),
             _ => self.open_commit(oid, title, cx),
         }
-    }
-
-    pub(super) fn select_tag(&mut self, tag: String, cx: &mut Context<Self>) {
-        // The commit on display belongs to the tag that is left.
-        self.close_opened(cx);
-        if self
-            .history
-            .tag
-            .as_ref()
-            .is_some_and(|(name, _)| *name == tag)
-        {
-            self.history.tag = None;
-            return;
-        }
-        self.history.tag = Some((tag.clone(), Release::default()));
-        let (git, repo) = (self.git.clone(), self.path.clone());
-        let name = tag.clone();
-        background(
-            cx,
-            move || {
-                let notes = git.changelog_entry(&repo, &name);
-                (notes, git.release_commits(&repo, &name, RELEASE_COMMITS))
-            },
-            move |this, (notes, commits), cx| {
-                if let Some((selected, release)) = &mut this.history.tag
-                    && *selected == tag
-                {
-                    release.notes = notes;
-                    release.commits = Some(commits);
-                    cx.notify();
-                }
-            },
-        );
-        cx.notify();
     }
 
     /// Folds the list away to give the opened commit the whole height.
@@ -428,162 +344,6 @@ impl RepoView {
 
     fn folded(&self) -> bool {
         self.history.folded && self.history.opened.is_some()
-    }
-
-    /// The selected tag: what was written about it, or its commits. Each
-    /// scrolls on its own, with nothing around it that could scroll too.
-    fn release(&self, tag: &Reference, release: &Release, cx: &mut Context<Self>) -> Div {
-        let muted = cx.theme().muted_foreground;
-        let (push, delete) = (tag.name.clone(), tag.name.clone());
-        let header = h_flex()
-            .gap_2()
-            .child(div().font_weight(FontWeight::BOLD).child(tag.name.clone()))
-            .child(div().flex_1())
-            .child(
-                self.small("push-tag", t!("push").into())
-                    .icon(icon(Lucide::ArrowUpFromLine))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let name = push.clone();
-                        this.act(cx, move |git, repo| git.push_tag(repo, &name), |_, _, _| {});
-                    })),
-            )
-            .child(
-                self.small("delete-tag", t!("delete").into())
-                    .icon(icon(Lucide::Trash))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.confirm = Some(Confirm::DeleteTag(delete.clone()));
-                        cx.notify();
-                    })),
-            );
-        let selected = self.history.release_tab;
-        let tabs = TabBar::new("release-tabs")
-            .segmented()
-            .w_full()
-            .selected_index(selected)
-            .on_click(cx.listener(|this, index: &usize, _, cx| {
-                this.history.release_tab = *index;
-                cx.notify();
-            }))
-            .children(
-                [t!("release_notes"), t!("commits")]
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, label)| {
-                        let label = label.to_string();
-                        Tab::new().aria_label(label.clone()).child(tab_label(
-                            ("release-tab", index),
-                            label,
-                            index == selected,
-                            None,
-                            cx,
-                        ))
-                    }),
-            );
-        let body = match selected {
-            0 => self.release_notes(&tag.name, release, cx),
-            _ => self.release_list(&tag.name, release, cx),
-        };
-        v_flex()
-            .size_full()
-            .gap_2()
-            .child(header)
-            .child(div().text_sm().text_color(muted).child(format!(
-                "{} · {} · {}",
-                tag.author,
-                date(tag.time),
-                tag.oid.chars().take(8).collect::<String>()
-            )))
-            .child(tabs)
-            .child(div().flex_1().min_h_0().text_sm().child(body))
-    }
-
-    fn release_notes(&self, tag: &str, release: &Release, cx: &mut Context<Self>) -> AnyElement {
-        let hosted = match &self.history.hosted {
-            Some(Ok(releases)) => releases.get(tag),
-            _ => None,
-        };
-        let Some(notes) = hosted.or(release.notes.as_ref()) else {
-            let waiting = release.commits.is_none() || self.history.hosted.is_none();
-            let text = match waiting {
-                true => "…".into(),
-                false => t!("no_release_notes").into(),
-            };
-            return self.note(text, cx).into_any_element();
-        };
-        let source = match notes.source {
-            TextSource::GitHub => "GitHub",
-            TextSource::GitLab => "GitLab",
-            TextSource::Changelog => "Changelog",
-        };
-        v_flex()
-            .size_full()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(source),
-            )
-            .child(div().flex_1().min_h_0().child(
-                markdown(format!("notes-{tag}").into(), notes.text.clone().into()).size_full(),
-            ))
-            .into_any_element()
-    }
-
-    fn release_list(&self, tag: &str, release: &Release, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        let commits = match &release.commits {
-            None => return self.note("…".into(), cx).into_any_element(),
-            Some(Err(error)) => return self.note(error.clone(), cx).into_any_element(),
-            Some(Ok(commits)) => commits,
-        };
-        let rows = commits.iter().map(|commit| {
-            let (oid, title) = (commit.oid.clone(), commit.subject.clone());
-            let open = self
-                .history
-                .opened
-                .as_ref()
-                .is_some_and(|opened| opened.oid == commit.oid);
-            h_flex()
-                .id(SharedString::from(commit.oid.clone()))
-                .flex_shrink_0()
-                .h(px(ROW_HEIGHT))
-                .gap_3()
-                .px_1()
-                .rounded_md()
-                .when(open, |row| row.bg(cx.theme().accent))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(commit.subject.clone()),
-                )
-                .child(div().text_color(muted).child(commit.author.clone()))
-                .child(
-                    div()
-                        .w(px(90.))
-                        .text_right()
-                        .text_color(muted)
-                        .child(age(commit.time)),
-                )
-                .child(
-                    div()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(muted)
-                        .child(commit.oid.chars().take(8).collect::<String>()),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_commit(oid.clone(), title.clone(), cx);
-                }))
-        });
-        v_flex()
-            .id(SharedString::from(format!("commits-{tag}")))
-            .size_full()
-            .overflow_y_scroll()
-            .children(rows)
-            .into_any_element()
     }
 
     /// Shows the files of a commit, or of a stash.
@@ -676,96 +436,6 @@ impl RepoView {
             self.text = None;
         }
         self.load(change, source, cx);
-    }
-
-    /// Asks for a name (and more) before doing what `purpose` says.
-    pub(super) fn ask(&mut self, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
-        let name = cx.new(|cx| InputState::new(window, cx));
-        let note = cx.new(|cx| InputState::new(window, cx));
-        // An address is not filled in: it may carry credentials.
-        if let Purpose::Rename(old) | Purpose::RenameRemote(old) = &purpose {
-            let old = old.clone();
-            name.update(cx, |name, cx| name.set_value(old, window, cx));
-        }
-        // Beside the repository; the branch name is added by hand.
-        if purpose == Purpose::Worktree {
-            let beside = format!("{}-", self.path.display());
-            note.update(cx, |note, cx| note.set_value(beside, window, cx));
-        }
-        name.update(cx, |name, cx| name.focus(window, cx));
-        let enter = cx.subscribe(&name, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                this.answer(cx);
-            }
-        });
-        // Switching to a new branch is usual; stashing new files is git's opt-in.
-        let option = matches!(purpose, Purpose::Branch(_));
-        self.history.ask = Some(Ask {
-            purpose,
-            name,
-            note,
-            option,
-            _enter: enter,
-        });
-        cx.notify();
-    }
-
-    pub(super) fn answer(&mut self, cx: &mut Context<Self>) {
-        let Some(ask) = &self.history.ask else { return };
-        let name = ask.name.read(cx).value().trim().to_owned();
-        let note = ask.note.read(cx).value().trim().to_owned();
-        // Only a stash may go without a name.
-        if name.is_empty() && ask.purpose != Purpose::Stash
-            || note.is_empty() && matches!(ask.purpose, Purpose::AddRemote | Purpose::Worktree)
-        {
-            return;
-        }
-        let option = ask.option;
-        let purpose = ask.purpose.clone();
-        self.history.ask = None;
-        self.act(
-            cx,
-            move |git, repo| match &purpose {
-                Purpose::Branch(start) => git.create_branch(repo, &name, start, option),
-                Purpose::Rename(old) => git.rename_branch(repo, old, &name),
-                Purpose::Upstream(branch) => git.set_upstream(repo, branch, &name),
-                Purpose::Tag(rev) => git.create_tag(repo, &name, rev, &note),
-                Purpose::Stash => git.stash_save(repo, &name, option),
-                Purpose::AddRemote => git.add_remote(repo, &name, &note),
-                Purpose::Worktree => git.add_worktree(repo, &note, &name, option),
-                Purpose::RenameRemote(old) => git.rename_remote(repo, old, &name),
-                Purpose::RemoteUrl(remote) => git.set_remote_url(repo, remote, &name),
-            },
-            |_, _, _| {},
-        );
-        cx.notify();
-    }
-
-    pub(super) fn delete_branch(&mut self, name: String, force: bool, cx: &mut Context<Self>) {
-        let again = name.clone();
-        self.act(
-            cx,
-            move |git, repo| git.delete_branch(repo, &name, force),
-            // Git refuses unmerged branches; offer to insist.
-            move |this, succeeded, _| {
-                if !succeeded && !force {
-                    this.confirm = Some(Confirm::DeleteBranch(again, true));
-                }
-            },
-        );
-    }
-
-    pub(super) fn stash(&mut self, verb: &'static str, stash: Stash, cx: &mut Context<Self>) {
-        if verb == "drop" {
-            self.act(
-                cx,
-                move |git, repo| git.stash(repo, verb, &stash),
-                |_, _, _| {},
-            );
-        } else {
-            // Conflicts are settled among the changes; the stash is kept then.
-            self.may_conflict(cx, move |git, repo| git.stash(repo, verb, &stash));
-        }
     }
 
     pub(super) fn page_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1022,6 +692,48 @@ impl RepoView {
         )
     }
 
+    fn revision_row(
+        &self,
+        position: usize,
+        row: &super::tree::Row,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let opened = self.history.opened.as_ref()?;
+        let index = match row.node.clone() {
+            Node::Folder { path, open } => {
+                let shown = (row.depth, row.label.clone(), open);
+                let key = (List::Revision, path);
+                return Some(
+                    self.folder_row(("revision-folder", position), key, shown, cx)
+                        .into_any_element(),
+                );
+            }
+            Node::File(index) => index,
+        };
+        let kind = opened.files.get(index)?.1.staged;
+        Some(
+            h_flex()
+                .id(("revision-file", index))
+                .h(px(28.))
+                .gap_2()
+                .pr_1()
+                .pl(indent(row.depth))
+                .rounded_md()
+                .when(opened.file == Some(index), |row| row.bg(cx.theme().accent))
+                .text_color(kind_color(kind, cx))
+                .child(div().w(px(14.)).child(letter(kind)))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .child(row.label.clone()),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.open_file(index, cx)))
+                .into_any_element(),
+        )
+    }
+
     /// Message, files and the diff of the opened commit or stash.
     fn opened(&self, cx: &mut Context<Self>) -> Option<Div> {
         let opened = self.history.opened.as_ref()?;
@@ -1035,45 +747,19 @@ impl RepoView {
             .iter()
             .map(|(_, change)| change.path.as_path())
             .collect();
-        let files = self
-            .tree_rows(List::Revision, &paths)
-            .into_iter()
-            .enumerate()
-            .map(|(position, row)| {
-                let index = match row.node {
-                    Node::Folder { path, open } => {
-                        return self
-                            .folder_row(
-                                ("revision-folder", position),
-                                (List::Revision, path),
-                                (row.depth, row.label, open),
-                                cx,
-                            )
-                            .into_any_element();
-                    }
-                    Node::File(index) => index,
-                };
-                let color = kind_color(opened.files[index].1.staged, cx);
-                h_flex()
-                    .id(("revision-file", index))
-                    .gap_2()
-                    .pr_1()
-                    .pl(indent(row.depth))
-                    .rounded_md()
-                    .when(opened.file == Some(index), |row| row.bg(cx.theme().accent))
-                    .text_color(color)
-                    .child(div().w(px(14.)).child(letter(opened.files[index].1.staged)))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(row.label),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_file(index, cx)))
-                    .into_any_element()
-            })
-            .collect::<Vec<_>>();
+        let rows = self.tree_rows(List::Revision, &paths);
+        let files = uniform_list(
+            "revision-files",
+            rows.len(),
+            cx.processor(move |this, range: Range<usize>, _, cx| {
+                range
+                    .filter_map(|position| Some((position, rows.get(position)?)))
+                    .filter_map(|(position, row)| this.revision_row(position, row, cx))
+                    .collect()
+            }),
+        )
+        .flex_1()
+        .min_h_0();
         Some(
             h_flex()
                 .size_full()
@@ -1094,14 +780,7 @@ impl RepoView {
                                 .child(message),
                         )
                         .child(h_flex().justify_end().child(self.view_toggle(cx)))
-                        .child(
-                            v_flex()
-                                .id("revision-files")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .children(files),
-                        ),
+                        .child(files),
                 )
                 .child(
                     panel(cx)
@@ -1218,567 +897,6 @@ impl RepoView {
 
     fn small(&self, id: impl Into<ElementId>, label: String) -> Button {
         Button::new(id).xsmall().label(label).disabled(self.busy)
-    }
-
-    pub(super) fn branches_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self
-            .refs()
-            .iter()
-            .filter(|reference| reference.kind != RefKind::Tag)
-            .enumerate()
-            .map(|(index, reference)| {
-                let local = reference.kind == RefKind::Branch;
-                let (track, shade) = match reference.track.as_str() {
-                    ">" => ("↑", Tone::Good),
-                    "<" => ("↓", Tone::Bad),
-                    "<>" => ("↕", Tone::Warn),
-                    _ => ("", Tone::Info),
-                };
-                let upstream = reference
-                    .upstream
-                    .as_ref()
-                    .map(|upstream| format!("→ {upstream}"))
-                    .unwrap_or_default();
-                // `origin/x` is switched to as `x`, which then tracks it.
-                let target = if local {
-                    reference.name.clone()
-                } else {
-                    reference
-                        .name
-                        .split_once('/')
-                        .map_or(reference.name.clone(), |(_, name)| name.to_owned())
-                };
-                let full = reference.full.clone();
-                let (rename, up, delete, start) = (
-                    reference.name.clone(),
-                    reference.name.clone(),
-                    reference.name.clone(),
-                    reference.full.clone(),
-                );
-                h_flex()
-                    .gap_2()
-                    .py_1()
-                    .child(
-                        Checkbox::new(("in-graph", index))
-                            .checked(self.history.shown.contains(&reference.full))
-                            .on_click(cx.listener(move |this, checked, _, cx| {
-                                if *checked {
-                                    this.history.shown.insert(full.clone());
-                                } else {
-                                    this.history.shown.remove(&full);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .when(reference.head, |name| name.font_weight(FontWeight::BOLD))
-                            .child(reference.name.clone()),
-                    )
-                    .child(div().text_color(tone(shade, cx)).child(track))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{upstream}  {}", reference.subject)),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{} · {}", reference.author, age(reference.time))),
-                    )
-                    .children((!reference.head).then(|| {
-                        let (full, name) = (reference.full.clone(), reference.name.clone());
-                        self.small(("merge", index), "Merge…".into())
-                            .icon(icon(Lucide::GitMerge))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_merge(full.clone(), name.clone(), cx);
-                            }))
-                    }))
-                    .children((!reference.head).then(|| {
-                        let (full, name) = (reference.full.clone(), reference.name.clone());
-                        self.small(("rebase", index), "Rebase".into())
-                            .icon(icon(Lucide::GitCompareArrows))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm = Some(Confirm::Rebase(full.clone(), name.clone()));
-                                cx.notify();
-                            }))
-                    }))
-                    .children((!reference.head).then(|| {
-                        self.small(("switch", index), t!("switch").into())
-                            .icon(icon(Lucide::GitBranch))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.run(Action::Switch(target.clone()), cx);
-                            }))
-                    }))
-                    .child(
-                        self.small(("branch-from", index), t!("new_from_here").into())
-                            .icon(icon(Lucide::GitBranchPlus))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.ask(Purpose::Branch(start.clone()), window, cx);
-                            })),
-                    )
-                    .children(local.then(|| {
-                        self.small(("rename", index), t!("rename").into())
-                            .icon(icon(Lucide::Pencil))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.ask(Purpose::Rename(rename.clone()), window, cx);
-                            }))
-                    }))
-                    .children(local.then(|| {
-                        self.small(("upstream", index), "Upstream".into())
-                            .icon(icon(Lucide::Link))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.ask(Purpose::Upstream(up.clone()), window, cx);
-                            }))
-                    }))
-                    .children((local && !reference.head).then(|| {
-                        self.small(("delete", index), t!("delete").into())
-                            .icon(icon(Lucide::Trash))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm = Some(Confirm::DeleteBranch(delete.clone(), false));
-                                cx.notify();
-                            }))
-                    }))
-            })
-            .collect::<Vec<_>>();
-        v_flex()
-            .size_full()
-            .gap_2()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        self.small("new-branch", t!("new_branch").into())
-                            .icon(icon(Lucide::GitBranchPlus))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.ask(Purpose::Branch("HEAD".into()), window, cx);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(t!("graph_hint").to_string()),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .id("branches")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
-            .into_any_element()
-    }
-
-    pub(super) fn tags_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut tags: Vec<_> = self
-            .refs()
-            .iter()
-            .filter(|reference| reference.kind == RefKind::Tag)
-            .collect();
-        tags.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| b.name.cmp(&a.name)));
-        let chosen = self.history.tag.as_ref().and_then(|(name, release)| {
-            let tag = tags.iter().find(|tag| tag.name == *name)?;
-            Some((*tag, release))
-        });
-        let detail = match chosen {
-            Some((tag, release)) => self.release(tag, release, cx),
-            None => div().child(self.note(t!("select_tag").into(), cx)),
-        };
-        let rows = tags
-            .iter()
-            .enumerate()
-            .map(|(index, tag)| {
-                let name = tag.name.clone();
-                let selected = chosen.is_some_and(|(chosen, _)| chosen.name == tag.name);
-                let muted = cx.theme().muted_foreground;
-                let line = |text: String| {
-                    div()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(text)
-                };
-                v_flex()
-                    .id(("tag", index))
-                    .flex_shrink_0()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(selected, |row| row.bg(cx.theme().accent))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_tag(name.clone(), cx);
-                    }))
-                    .child(line(tag.name.clone()).font_weight(FontWeight::BOLD))
-                    .child(line(tag.subject.clone()).text_sm())
-                    .child(
-                        line(format!(
-                            "{} · {} · {}",
-                            tag.author,
-                            date(tag.time),
-                            tag.oid.chars().take(8).collect::<String>()
-                        ))
-                        .text_xs()
-                        .text_color(muted),
-                    )
-            })
-            .collect::<Vec<_>>();
-        let folded = self.folded();
-        let asked = match &self.history.hosted {
-            None => Some("…".to_owned()),
-            Some(Err(error)) => error.lines().next().map(str::to_owned),
-            Some(Ok(_)) => None,
-        };
-        let bar = h_flex()
-            .gap_2()
-            .child(
-                self.small("new-tag", t!("new_tag").into())
-                    .icon(icon(Lucide::TagPlus))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.ask(Purpose::Tag("HEAD".into()), window, cx);
-                    })),
-            )
-            .child(
-                Button::new("releases")
-                    .icon(icon(Lucide::RefreshCw))
-                    .xsmall()
-                    .label(t!("reload_releases").to_string())
-                    .on_click(cx.listener(|this, _, _, cx| this.load_releases(cx))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .children(asked),
-            )
-            .children(self.fold_button(cx));
-        v_flex()
-            .size_full()
-            .gap_2()
-            .child(panel(cx).child(bar))
-            .children((!folded).then(|| {
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_start()
-                    .gap_2()
-                    .child(
-                        panel(cx).w(px(320.)).h_full().flex_shrink_0().child(
-                            v_flex()
-                                .id("tags")
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .children(rows),
-                        ),
-                    )
-                    .child(panel(cx).flex_1().min_w_0().h_full().child(detail))
-            }))
-            .children(self.opened(cx).map(|detail| {
-                match folded {
-                    true => div().flex_1().min_h_0(),
-                    false => div().h(relative(0.55)),
-                }
-                .child(detail)
-            }))
-            .into_any_element()
-    }
-
-    pub(super) fn stashes_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let chosen = self.history.opened.as_ref().and_then(|opened| {
-            self.stash_list()
-                .iter()
-                .find(|stash| stash.oid == opened.oid)
-        });
-        let rows = self
-            .stash_list()
-            .iter()
-            .enumerate()
-            .map(|(index, stash)| {
-                let (oid, title) = (stash.oid.clone(), stash.message.clone());
-                let muted = cx.theme().muted_foreground;
-                v_flex()
-                    .id(("stash", index))
-                    .flex_shrink_0()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(chosen.is_some_and(|c| c.oid == stash.oid), |row| {
-                        row.bg(cx.theme().accent)
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_commit(oid.clone(), title.clone(), cx);
-                    }))
-                    .child(
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(stash.message.clone()),
-                    )
-                    .child(div().text_xs().text_color(muted).child(format!(
-                        "{} · {}",
-                        stash.selector,
-                        age(stash.time)
-                    )))
-            })
-            .collect::<Vec<_>>();
-        let detail = match chosen {
-            Some(stash) => self.stash_detail(stash, cx),
-            None => panel(cx)
-                .size_full()
-                .child(self.note(t!("select_stash").into(), cx)),
-        };
-        h_flex()
-            .size_full()
-            .items_start()
-            .gap_2()
-            .child(
-                panel(cx)
-                    .w(px(320.))
-                    .h_full()
-                    .flex_shrink_0()
-                    .gap_2()
-                    .child(
-                        h_flex().child(
-                            self.small("new-stash", t!("new_stash").into())
-                                .icon(icon(Lucide::Archive))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.ask(Purpose::Stash, window, cx)
-                                })),
-                        ),
-                    )
-                    .child(
-                        v_flex()
-                            .id("stashes")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .children(rows),
-                    ),
-            )
-            .child(div().flex_1().min_w_0().h_full().child(detail))
-            .into_any_element()
-    }
-
-    /// What can be done with a stash, above what it holds.
-    fn stash_detail(&self, stash: &Stash, cx: &mut Context<Self>) -> Div {
-        let button = |id: &'static str, label: String, verb: &'static str| {
-            let stash = stash.clone();
-            self.small(id, label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.stash(verb, stash.clone(), cx);
-                }))
-        };
-        let apply = button("apply", t!("apply").into(), "apply").icon(icon(Lucide::ArchiveRestore));
-        let pop = button("pop", "Pop".into(), "pop").icon(icon(Lucide::PackageOpen));
-        let dropped = stash.clone();
-        let actions = h_flex()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .font_weight(FontWeight::BOLD)
-                    .child(stash.message.clone()),
-            )
-            .child(apply)
-            .child(pop)
-            .child(
-                self.small("drop", t!("delete").into())
-                    .icon(icon(Lucide::Trash))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.confirm = Some(Confirm::DropStash(dropped.clone()));
-                        cx.notify();
-                    })),
-            );
-        v_flex()
-            .size_full()
-            .gap_2()
-            .child(panel(cx).child(actions))
-            .child(div().flex_1().min_h_0().children(self.opened(cx)))
-    }
-
-    pub(super) fn remotes(&self) -> &[Remote] {
-        self.state
-            .as_ref()
-            .and_then(|state| state.remotes.as_deref().ok())
-            .unwrap_or_default()
-    }
-
-    pub(super) fn remotes_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self
-            .remotes()
-            .iter()
-            .enumerate()
-            .map(|(index, remote)| {
-                let address = match &remote.push_url {
-                    Some(push) => format!("{}  ·  Push: {push}", remote.url),
-                    None => remote.url.clone(),
-                };
-                let (rename, url, removed) = (
-                    remote.name.clone(),
-                    remote.name.clone(),
-                    remote.name.clone(),
-                );
-                h_flex()
-                    .gap_2()
-                    .py_1()
-                    .child(remote.name.clone())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(address),
-                    )
-                    .child(
-                        self.small(("rename-remote", index), t!("rename").into())
-                            .icon(icon(Lucide::Pencil))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.ask(Purpose::RenameRemote(rename.clone()), window, cx);
-                            })),
-                    )
-                    .child(
-                        self.small(("remote-url", index), t!("change_url").into())
-                            .icon(icon(Lucide::Link))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.ask(Purpose::RemoteUrl(url.clone()), window, cx);
-                            })),
-                    )
-                    .child(
-                        self.small(("remove-remote", index), t!("delete").into())
-                            .icon(icon(Lucide::Trash))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm = Some(Confirm::RemoveRemote(removed.clone()));
-                                cx.notify();
-                            })),
-                    )
-            })
-            .collect::<Vec<_>>();
-        v_flex()
-            .size_full()
-            .gap_2()
-            .child(
-                h_flex().child(
-                    self.small("new-remote", t!("new_remote").into())
-                        .icon(icon(Lucide::Plus))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.ask(Purpose::AddRemote, window, cx);
-                        })),
-                ),
-            )
-            .child(
-                v_flex()
-                    .id("remotes")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
-            .into_any_element()
-    }
-
-    pub(super) fn ask_dialog(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let ask = self.history.ask.as_ref()?;
-        let (title, option) = match &ask.purpose {
-            Purpose::Branch(_) => (t!("ask_branch"), Some(t!("switch_to_it"))),
-            Purpose::Rename(_) => (t!("ask_rename"), None),
-            Purpose::Upstream(_) => (t!("ask_upstream"), None),
-            Purpose::Tag(_) => (t!("ask_tag"), None),
-            Purpose::Stash => (t!("ask_stash"), Some(t!("with_untracked"))),
-            Purpose::AddRemote => (t!("ask_remote_name"), None),
-            Purpose::Worktree => (t!("ask_branch"), Some(t!("new_branch_option"))),
-            Purpose::RenameRemote(_) => (t!("ask_remote_rename"), None),
-            Purpose::RemoteUrl(_) => (t!("ask_remote_url"), None),
-        };
-        let panel = v_flex()
-            .w(px(460.))
-            .p_4()
-            .gap_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .shadow_lg()
-            .child(title.to_string())
-            .child(Input::new(&ask.name))
-            .children(
-                match ask.purpose {
-                    Purpose::Tag(_) => Some(t!("tag_message")),
-                    Purpose::AddRemote => Some(t!("ask_remote_url")),
-                    Purpose::Worktree => Some(t!("ask_folder")),
-                    _ => None,
-                }
-                .map(|label| {
-                    v_flex()
-                        .gap_1()
-                        .child(label.to_string())
-                        .child(Input::new(&ask.note))
-                }),
-            )
-            .children(option.map(|label| {
-                Checkbox::new("ask-option")
-                    .label(label.to_string())
-                    .checked(ask.option)
-                    .on_click(cx.listener(|this, checked, _, cx| {
-                        if let Some(ask) = &mut this.history.ask {
-                            ask.option = *checked;
-                        }
-                        cx.notify();
-                    }))
-            }))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        Button::new("ask-no")
-                            .label(t!("cancel").to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.history.ask = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("ask-yes")
-                            .primary()
-                            .label("OK")
-                            .on_click(cx.listener(|this, _, _, cx| this.answer(cx))),
-                    ),
-            );
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(cx.theme().background.opacity(0.8))
-                .child(panel),
-        )
     }
 }
 

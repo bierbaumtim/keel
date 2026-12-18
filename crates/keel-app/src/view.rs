@@ -11,7 +11,7 @@ mod viewer;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::thread;
 
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -19,8 +19,11 @@ use gpui_kit::*;
 use keel_git::{Action, Git, GitError, MIN_VERSION, Outcome, Snapshot, normalize, run_pool, scan};
 use rust_i18n::t;
 
-use crate::config::{Config, RepoEntry};
+use crate::config::{Config, Draft, RepoEntry, load_drafts};
 use crate::model::{Column, Job, Line, Row};
+
+/// File beside the settings that holds unsaved editor text.
+const DRAFTS: &str = "drafts.toml";
 
 /// Repositories worked on at the same time.
 const WORKERS: usize = 8;
@@ -86,6 +89,8 @@ pub struct Keel {
     clone: Option<clone::CloneDialog>,
     /// Passphrases ssh is waiting for.
     prompts: prompt::Prompts,
+    /// Unsaved editor text of the last run, until its tab is shown.
+    drafts: Vec<Draft>,
     notice: Option<String>,
     /// The status bar's message is shown in full.
     message_open: bool,
@@ -151,6 +156,17 @@ impl Keel {
                     this.arrange(cx);
                 }
             };
+        let drafts = config_path
+            .as_ref()
+            .map_or_else(Vec::new, |path| load_drafts(&path.with_file_name(DRAFTS)));
+        if !drafts.is_empty() {
+            let files: Vec<String> = drafts
+                .iter()
+                .map(|draft| draft.repo.join(&draft.file).display().to_string())
+                .collect();
+            notice = Some(t!("drafts_kept", files = files.join(", ")).into());
+        }
+
         let subscriptions = vec![
             cx.subscribe(&filter, changed),
             cx.subscribe(&branch, changed),
@@ -163,6 +179,10 @@ impl Keel {
                     this.refresh_all(cx);
                     this.refresh_repo_tab(cx);
                 }
+            }),
+            cx.on_app_quit(|this: &mut Self, cx| {
+                this.keep_drafts(cx);
+                async {}
             }),
         ];
 
@@ -195,6 +215,7 @@ impl Keel {
             scanning: false,
             clone: None,
             prompts,
+            drafts,
             notice,
             message_open: false,
             tabs,
@@ -208,8 +229,14 @@ impl Keel {
         this.apply_theme(window, cx);
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
-            view.update(cx, |this, cx| this.may_close(cx))
-                .unwrap_or(true)
+            view.update(cx, |this, cx| {
+                let may = this.may_close(cx);
+                if may {
+                    this.keep_drafts(cx);
+                }
+                may
+            })
+            .unwrap_or(true)
         });
         this
     }
@@ -325,7 +352,7 @@ impl Keel {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut git = git
             .cancellable(cancel.clone())
-            .with_asker(self.prompts.asker());
+            .with_asker(self.prompts.asker(cancel.clone()));
         if batch {
             git = git.batch();
         }
@@ -389,8 +416,9 @@ impl Keel {
                 })?;
             }
             this.update(cx, |this, cx| {
-                this.running = None;
-                this.prompts.clear();
+                if let Some(running) = this.running.take() {
+                    this.prompts.end(&running.cancel);
+                }
                 this.refresh_repo_tab(cx);
                 cx.notify();
             })
@@ -399,17 +427,12 @@ impl Keel {
         cx.notify();
     }
 
-    fn cancelled(&self) -> bool {
-        self.running
-            .as_ref()
-            .is_some_and(|running| running.cancel.load(Ordering::Relaxed))
-    }
-
     fn cancel(&mut self) {
         if let Some(running) = &self.running {
-            // Before the questions are dropped, so that git does not go on.
-            running.cancel.store(true, Ordering::Relaxed);
+            // Sets the flag before the questions are dropped, so that git does not go on.
+            self.prompts.end(&running.cancel);
         }
+        // "Cancel all" also answers a clone or a tab that asks.
         self.prompts.clear();
     }
 
@@ -532,7 +555,16 @@ impl Keel {
     }
 
     /// Takes the checked repositories out of the list; no file is touched.
-    fn remove_checked(&mut self, cx: &mut Context<Self>) {
+    fn remove_checked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let removed: Vec<PathBuf> = self
+            .rows
+            .iter()
+            .filter(|row| row.checked && !row.busy())
+            .map(|row| row.entry.path.clone())
+            .collect();
+        for path in &removed {
+            self.close_repo_tab(path, window, cx);
+        }
         self.rows.retain(|row| !row.checked || row.busy());
         // A scan folder none of whose repositories is left is forgotten.
         let rows = &self.rows;

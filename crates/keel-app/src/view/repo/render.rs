@@ -1,6 +1,7 @@
-use crate::view::style::{Lucide, icon};
+use crate::view::style::{Lucide, icon, overlay};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -10,7 +11,7 @@ use gpui_kit::component::input::{Editor, Textarea};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use keel_git::{Action, Apply, Area, Change, Head, Kind, Line, Operation, hunks};
+use keel_git::{Action, Apply, Area, Change, Kind, Line, Operation, hunks};
 use rust_i18n::t;
 
 use super::history::Page;
@@ -24,7 +25,7 @@ const LIST_WIDTH: f32 = 340.;
 
 /// A row of the file list.
 #[derive(Clone)]
-enum Entry {
+pub(super) enum Entry {
     Title(Area, usize),
     /// Depth, name, path, open.
     Folder(Area, usize, String, PathBuf, bool),
@@ -88,6 +89,19 @@ impl RepoView {
         entries
     }
 
+    /// Builds the rows of the changes unless they are there already: every
+    /// key typed into the commit field draws the page again.
+    pub(super) fn ensure_change_rows(&mut self) -> Rc<Vec<Entry>> {
+        if let Some((as_list, rows)) = &self.change_rows
+            && *as_list == self.as_list
+        {
+            return rows.clone();
+        }
+        let rows = Rc::new(self.entries());
+        self.change_rows = Some((self.as_list, rows.clone()));
+        rows
+    }
+
     /// The files of a list, as a tree or one below the other.
     pub(super) fn tree_rows(&self, list: List, paths: &[&Path]) -> Vec<tree::Row> {
         tree::rows(paths, self.as_list, &|path| {
@@ -121,8 +135,10 @@ impl RepoView {
                 if !this.closed.remove(&key) {
                     this.closed.insert(key.clone());
                 }
-                if key.0 == List::Files {
-                    this.file_rows = None;
+                match key.0 {
+                    List::Files => this.file_rows = None,
+                    List::Staged | List::Unstaged => this.change_rows = None,
+                    List::Revision | List::Merge => {}
                 }
                 cx.notify();
             }))
@@ -157,11 +173,7 @@ impl RepoView {
             .as_ref()
             .and_then(|state| state.snapshot.as_ref().ok())
             .map(|snapshot| &snapshot.status);
-        let branch = match status.map(|status| &status.head) {
-            Some(Head::Branch(name)) => name.clone(),
-            Some(Head::Detached(oid)) => format!("({oid})"),
-            None => "…".into(),
-        };
+        let branch = self.status_line().branch;
         let (ahead, behind) = status
             .and_then(|status| status.ahead_behind)
             .unwrap_or_default();
@@ -803,34 +815,22 @@ impl RepoView {
                     .child(
                         Button::new("confirm-yes")
                             .danger()
+                            .disabled(self.busy)
                             .label(t!("yes_do_it").to_string())
                             .on_click(cx.listener(|this, _, _, cx| this.confirmed(cx))),
                     ),
             );
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(cx.theme().background.opacity(0.8))
-                .child(panel),
-        )
+        Some(overlay(panel, cx))
     }
 }
 
 impl RepoView {
     fn changes_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let entries = self.entries();
+        let entries = self.ensure_change_rows();
         let list = uniform_list(
             "files",
             entries.len(),
-            cx.processor(|this, range: Range<usize>, _, cx| {
-                let entries = this.entries();
+            cx.processor(move |this, range: Range<usize>, _, cx| {
                 range
                     .filter_map(|index| Some((index, entries.get(index)?.clone())))
                     .map(|(index, entry)| this.entry(index, entry, cx))

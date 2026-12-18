@@ -1,7 +1,9 @@
 //! The dialog for SSH key passphrases. Questions from several repositories wait
 //! in line; an answer goes to ssh and is kept nowhere.
 
+use super::style::overlay;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -16,6 +18,7 @@ use super::Keel;
 /// A waiting question. Dropping `reply` skips it.
 struct Ask {
     question: Question,
+    over: Arc<AtomicBool>,
     reply: mpsc::Sender<Option<String>>,
 }
 
@@ -32,8 +35,8 @@ impl Prompts {
         cx.spawn_in(window, async move |this, cx| {
             while let Ok(ask) = receiver.recv().await {
                 this.update(cx, |this, cx| {
-                    // Arrived after "cancel all": nobody is going to answer it.
-                    if !this.cancelled() {
+                    // Arrived after "cancel": nobody is going to answer it.
+                    if !ask.over.load(Ordering::Relaxed) {
                         this.prompts.queue.push_back(ask);
                         cx.notify();
                     }
@@ -50,18 +53,38 @@ impl Prompts {
     }
 
     /// What the git runner calls, on one of its threads, and waits for.
-    pub fn asker(&self) -> Asker {
+    /// `over` is set once the action it belongs to has ended or was cancelled.
+    pub fn asker(&self, over: Arc<AtomicBool>) -> Asker {
         let sender = self.sender.clone();
         Arc::new(move |question| {
             let (reply, answer) = mpsc::channel();
-            sender.send_blocking(Ask { question, reply }).ok()?;
+            let over = over.clone();
+            sender
+                .send_blocking(Ask {
+                    question,
+                    reply,
+                    over,
+                })
+                .ok()?;
             answer.recv().ok().flatten()
         })
     }
 
+    /// Drops every question; each waiting git command gets no answer.
     pub fn clear(&mut self) {
         self.queue.clear();
         self.input = None;
+    }
+
+    /// Drops the questions of one action; those of others stay.
+    pub fn end(&mut self, over: &Arc<AtomicBool>) {
+        over.store(true, Ordering::Relaxed);
+        let first = |queue: &VecDeque<Ask>| queue.front().map(|ask| ask.question.clone());
+        let before = first(&self.queue);
+        self.queue.retain(|ask| !ask.over.load(Ordering::Relaxed));
+        if first(&self.queue) != before {
+            self.input = None;
+        }
     }
 
     #[cfg(test)]
@@ -158,25 +181,13 @@ impl Keel {
                             })),
                     ),
             );
-        Some(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                // Nothing behind the dialog reacts while it is open.
-                .occlude()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(cx.theme().background.opacity(0.8))
-                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        this.answer(None, cx);
-                    }
-                }))
-                .child(panel),
-        )
+        Some(overlay(panel, cx).capture_key_down(cx.listener(
+            |this, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    cx.stop_propagation();
+                    this.answer(None, cx);
+                }
+            },
+        )))
     }
 }

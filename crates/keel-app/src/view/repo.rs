@@ -135,6 +135,8 @@ pub struct RepoView {
     history: history::History,
     /// Files switched to editing.
     edit_files: HashSet<PathBuf>,
+    /// Restored unsaved text that no editor holds yet.
+    drafts: HashMap<PathBuf, crate::config::Draft>,
     editors: HashMap<PathBuf, edit::Editing>,
     /// File lists show whole paths instead of a tree.
     pub as_list: bool,
@@ -146,6 +148,8 @@ pub struct RepoView {
     /// The file chosen in the explorer, and the editor showing it.
     file: Option<PathBuf>,
     file_view: Option<Entity<EditorState>>,
+    /// Rows of the changed files, rebuilt only when they or the view change.
+    change_rows: Option<(bool, std::rc::Rc<Vec<render::Entry>>)>,
     /// The explorer's tree, and whether it was built as a list.
     file_rows: Option<(bool, std::rc::Rc<Vec<tree::Row>>)>,
     /// Markdown is shown as its text, not rendered.
@@ -205,6 +209,7 @@ impl RepoView {
             confirm: None,
             history: history::History::new(window, cx),
             edit_files: HashSet::new(),
+            drafts: HashMap::new(),
             editors: HashMap::new(),
             as_list: false,
             closed: Default::default(),
@@ -215,6 +220,7 @@ impl RepoView {
             file: None,
             file_view: None,
             file_rows: None,
+            change_rows: None,
             raw_markdown: false,
             prefilled: None,
             _message_events: events,
@@ -249,28 +255,40 @@ impl RepoView {
         let explore = self.history.page == history::Page::Files;
         background(
             cx,
-            move || State {
-                snapshot: git.snapshot(&path),
-                changes: git.changes(&path),
-                sides: git.conflict_labels(&path).ok(),
-                pending: git.pending_message(&path),
-                squash: git.squash_pending(&path),
-                refs: git.references(&path),
-                stashes: git.stashes(&path),
-                remotes: git.remotes(&path),
-                worktrees: git.worktrees(&path),
-                submodules: git.submodules(&path),
-                files: explore.then(|| git.files(&path)),
-                commits: query.map(|query| {
-                    let commits = git.log(&path, &query.refs, &query.search, query.limit)?;
-                    // Search results are not connected, so they get no graph.
-                    let rows = if query.search == Search::None {
-                        graph::layout(&commits)
-                    } else {
-                        Vec::new()
-                    };
-                    Ok((commits, rows))
-                }),
+            move || {
+                let snapshot = git.snapshot(&path);
+                let changes = git.changes(&path);
+                // Naming the sides costs another status; only ask if there are any.
+                let sides = (snapshot.as_ref().is_ok_and(|s| s.operation.is_some())
+                    || changes.as_ref().is_ok_and(|all| {
+                        all.iter()
+                            .any(|change| change.unstaged == Some(Kind::Conflicted))
+                    }))
+                .then(|| git.conflict_labels(&path).ok())
+                .flatten();
+                State {
+                    snapshot,
+                    changes,
+                    sides,
+                    pending: git.pending_message(&path),
+                    squash: git.squash_pending(&path),
+                    refs: git.references(&path),
+                    stashes: git.stashes(&path),
+                    remotes: git.remotes(&path),
+                    worktrees: git.worktrees(&path),
+                    submodules: git.submodules(&path),
+                    files: explore.then(|| git.files(&path)),
+                    commits: query.map(|query| {
+                        let commits = git.log(&path, &query.refs, &query.search, query.limit)?;
+                        // Search results are not connected, so they get no graph.
+                        let rows = if query.search == Search::None {
+                            graph::layout(&commits)
+                        } else {
+                            Vec::new()
+                        };
+                        Ok((commits, rows))
+                    }),
+                }
             },
             move |this, state, cx| {
                 if this.generation != generation {
@@ -286,10 +304,18 @@ impl RepoView {
                     this.content = None;
                     this.text = None;
                 }
+                if this.state.as_ref().map(|old| &old.changes) != Some(&state.changes) {
+                    this.change_rows = None;
+                }
                 if this.state.as_ref().map(|old| &old.files) != Some(&state.files) {
                     this.file_rows = None;
                 }
                 this.state = Some(state);
+                if this.selected.is_none()
+                    && let Some(file) = this.drafts.keys().next().cloned()
+                {
+                    this.select(file, Area::Unstaged, cx);
+                }
                 // The selected file may have moved to the other list or be gone.
                 let kept = this.selected.take().and_then(|(path, area)| {
                     let other = match area {
@@ -553,6 +579,10 @@ impl RepoView {
     }
 
     fn confirmed(&mut self, cx: &mut Context<Self>) {
+        // `act` would drop the choice; the dialog waits instead.
+        if self.busy {
+            return;
+        }
         match self.confirm.take() {
             Some(Confirm::Discard(changes)) => self.act(
                 cx,
@@ -595,6 +625,7 @@ impl RepoView {
             Some(Confirm::Overwrite(path)) => self.save_edit(path, true, cx),
             Some(Confirm::DropEdits(path)) => {
                 self.editors.remove(&path);
+                self.drafts.remove(&path);
                 self.edit_files.remove(&path);
                 self.refresh(cx);
             }

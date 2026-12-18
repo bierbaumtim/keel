@@ -304,6 +304,42 @@ async fn edits_a_file_and_guards_unsaved_text(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_millis(200));
     frame(cx);
 
+    // What is typed survives a quit: taken out, then put back in a new editor.
+    let kept = cx.update(|cx| view.read(cx).drafts(cx));
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].text, "one\nmine\ntwo\n");
+    view.update(cx, |view, _| {
+        view.editors.clear();
+        view.restore(kept);
+        assert_eq!(view.unsaved(), Some("a.rs".into()));
+    });
+    frame(cx);
+    cx.update(|cx| {
+        let editing = &view.read(cx).editors[&file];
+        assert_eq!(editing.editor.read(cx).value(), "one\nmine\ntwo\n");
+        assert!(editing.dirty);
+    });
+
+    // A draft of a file without changes can still be dropped.
+    view.update(cx, |view, cx| {
+        let draft = crate::config::Draft {
+            repo: view.path.clone(),
+            file: "gone.rs".into(),
+            text: "typed".into(),
+            disk: String::new(),
+        };
+        let mine = std::mem::take(&mut view.editors);
+        view.restore(vec![draft]);
+        view.block_close(cx);
+        assert!(matches!(view.confirm, Some(Confirm::DropEdits(_))));
+        view.confirmed(cx);
+        assert_eq!(view.unsaved(), None);
+        view.editors = mine;
+        view.select("a.rs".into(), Area::Unstaged, cx);
+    });
+    wait(cx, &view, |view| view.content.is_some());
+    frame(cx);
+
     // Looking at another file keeps the text.
     view.update(cx, |view, cx| {
         view.select("b.rs".into(), Area::Unstaged, cx)

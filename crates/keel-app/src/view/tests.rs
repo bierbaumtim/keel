@@ -156,12 +156,13 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     // A passphrase question from a git thread opens the dialog and gets the answer.
     let ask = |cx: &mut TestAppContext| {
         let asker = view.update(cx, |keel, _| {
+            let cancel = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
             keel.running = Some(super::Running {
-                cancel: Default::default(),
+                cancel: cancel.clone(),
                 total: 1,
                 done: 0,
             });
-            keel.prompts.asker()
+            keel.prompts.asker(cancel)
         });
         std::thread::spawn(move || {
             asker(Question {
@@ -196,6 +197,27 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     view.update(cx, |keel, _| keel.cancel());
     assert_eq!(aborted.join().unwrap(), None);
     view.update(cx, |keel, _| keel.running = None);
+
+    // Ending one action leaves the questions of another.
+    let other = ask(cx);
+    wait(cx, &view, |keel| keel.prompts.waiting() == 1);
+    view.update(cx, |keel, _| keel.prompts.end(&Default::default()));
+    cx.update(|cx| assert_eq!(view.read(cx).prompts.waiting(), 1));
+    view.update(cx, |keel, _| keel.cancel());
+    assert_eq!(other.join().unwrap(), None);
+    view.update(cx, |keel, _| keel.running = None);
+
+    // "Cancel all" also works for a question outside a bulk run.
+    let asker = view.update(cx, |keel, _| keel.prompts.asker(Default::default()));
+    let single = std::thread::spawn(move || {
+        asker(Question {
+            repo: "/repo".into(),
+            prompt: "Enter passphrase for key '/k': ".into(),
+        })
+    });
+    wait(cx, &view, |keel| keel.prompts.waiting() == 1);
+    view.update(cx, |keel, _| keel.cancel());
+    assert_eq!(single.join().unwrap(), None);
 
     // A sidebar entry opens its tab once and jumps to it afterwards.
     let b = cx.update(|cx| view.read(cx).rows[1].entry.path.clone());
@@ -318,10 +340,17 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
         Some(&Tab::Repo(b.clone()))
     );
 
-    view.update(cx, |keel, cx| {
-        keel.rows[0].checked = true;
-        keel.remove_checked(cx);
-    });
+    // Its open tab goes with it.
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| {
+            let path = keel.rows[0].entry.path.clone();
+            keel.open_tab(Tab::Repo(path.clone()), window, cx);
+            keel.rows[0].checked = true;
+            keel.remove_checked(window, cx);
+            assert!(!keel.tabs.contains(&Tab::Repo(path)));
+        });
+    })
+    .unwrap();
     frame(cx);
     cx.update(|cx| assert_eq!(view.read(cx).rows.len(), 1));
     std::fs::remove_dir_all(&root).unwrap();

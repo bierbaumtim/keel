@@ -195,7 +195,7 @@ impl Git {
             .stdout
             .split(|&byte| byte == 0)
             .filter(|name| !name.is_empty())
-            .map(|name| PathBuf::from(String::from_utf8_lossy(name).into_owned()))
+            .map(os_path)
             .collect();
         // A conflicted file is listed once per side.
         files.sort();
@@ -313,7 +313,8 @@ impl Git {
     /// Hooks and signing run as in a terminal.
     pub fn commit(&self, repo: &Path, message: &str, amend: bool, signoff: bool) -> Result<String> {
         let _lock = self.lock(repo);
-        let mut command = vec!["commit", "-F", "-", "--cleanup=strip"];
+        // `strip` would drop every line starting with `#`, such as `#42`.
+        let mut command = vec!["commit", "-F", "-", "--cleanup=whitespace"];
         if amend {
             command.push("--amend");
         }
@@ -328,10 +329,7 @@ impl Git {
 
     /// Message of the last commit, to start an amend with.
     pub fn last_message(&self, repo: &Path) -> Result<String> {
-        let output = self.checked(repo, &args(&["log", "-1", "--format=%B"]))?;
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .trim_end()
-            .to_owned())
+        self.message(repo, "HEAD")
     }
 
     /// Pushes the current branch, setting the upstream if it has none.
@@ -341,7 +339,8 @@ impl Git {
         let mut command = vec!["push"];
         if force {
             // Never a plain `--force`.
-            command.push("--force-with-lease");
+            // The second flag also refuses what was fetched but never taken in.
+            command.extend(["--force-with-lease", "--force-if-includes"]);
         }
         let remote;
         if status.upstream.is_none() {

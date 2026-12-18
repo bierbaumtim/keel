@@ -1,6 +1,8 @@
 //! The frame of the window: sidebar, tabs, and what a tab shows.
 
-use std::path::PathBuf;
+use super::DRAFTS;
+use crate::config::save_drafts;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
@@ -97,6 +99,21 @@ impl Keel {
         cx.notify();
     }
 
+    /// Writes unsaved editor text next to the settings. Quitting from the Dock
+    /// cannot be stopped, so this is what keeps the text.
+    pub(super) fn keep_drafts(&mut self, cx: &App) {
+        let Some(path) = &self.config_path else {
+            return;
+        };
+        let mut drafts = self.drafts.clone();
+        for (view, _) in self.repo_tabs.values() {
+            drafts.extend(view.read(cx).drafts(cx));
+        }
+        if let Err(error) = save_drafts(&path.with_file_name(DRAFTS), &drafts) {
+            self.notice = Some(error);
+        }
+    }
+
     /// Whether the window may close; shows the first tab that says no.
     pub(super) fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
         let unsaved = self.tabs.iter().enumerate().find_map(|(index, tab)| {
@@ -134,9 +151,15 @@ impl Keel {
                     .child(t!("loading_env").to_string())
                     .into_any_element();
             };
-            let git = git.with_asker(self.prompts.asker());
+            // A tab's actions cannot be cancelled, so its questions never end.
+            let git = git.with_asker(self.prompts.asker(Default::default()));
             let repo = path.clone();
             let view = cx.new(|cx| RepoView::new(git, repo, window, cx));
+            let (kept, later) = std::mem::take(&mut self.drafts)
+                .into_iter()
+                .partition(|draft| draft.repo == path);
+            self.drafts = later;
+            view.update(cx, |view, _| view.restore(kept));
             let changed = path.clone();
             // The sidebar and the overview show what the tab just did.
             let subscription = cx.subscribe(&view, move |this, _, _: &Changed, cx| {
@@ -203,22 +226,40 @@ impl Keel {
                 }
             }
             Request::RemovedWorktree(path) => {
-                if let Some(index) = self
-                    .tabs
-                    .iter()
-                    .position(|tab| matches!(tab, Tab::Repo(open) if open == path))
-                {
-                    // Stay on the tab that did the removing.
-                    let shown = self.tabs.get(self.active).cloned();
-                    self.close_tab(index, window, cx);
-                    if let Some(shown) = shown {
-                        self.open_tab(shown, window, cx);
-                    }
-                }
+                self.close_repo_tab(path, window, cx);
                 self.rows.retain(|row| &row.entry.path != path);
                 self.save();
                 self.arrange(cx);
             }
+        }
+    }
+
+    /// Closes the tab of a repository that goes away, and stays on the tab
+    /// shown now. A tab with unsaved text is left open.
+    pub(super) fn close_repo_tab(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let unsaved = self
+            .repo_tabs
+            .get(path)
+            .is_some_and(|(view, _)| view.read(cx).unsaved().is_some());
+        let Some(index) = self
+            .tabs
+            .iter()
+            .position(|tab| matches!(tab, Tab::Repo(open) if open == path))
+        else {
+            return;
+        };
+        if unsaved {
+            return;
+        }
+        let shown = self.tabs.get(self.active).cloned();
+        self.close_tab(index, window, cx);
+        if let Some(shown) = shown.filter(|tab| !matches!(tab, Tab::Repo(open) if open == path)) {
+            self.open_tab(shown, window, cx);
         }
     }
 

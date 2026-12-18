@@ -124,6 +124,21 @@ pub fn panel(cx: &App) -> Div {
         .bg(cx.theme().background)
 }
 
+/// A dialog in the middle of a dimmed window.
+pub fn overlay(panel: impl IntoElement, cx: &App) -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(cx.theme().background.opacity(0.8))
+        .child(panel)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

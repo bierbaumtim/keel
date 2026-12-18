@@ -68,7 +68,7 @@ fn todo(steps: &[RebaseStep]) -> Result<(String, Vec<String>)> {
     let mut flush = |todo: &mut String, message: &mut Option<&String>| {
         if let Some(text) = message.take() {
             todo.push_str(&format!(
-                "exec git commit --amend --cleanup=strip -F \"$(git rev-parse --git-path keel-rebase/{}.msg)\"\n",
+                "exec git commit --amend --cleanup=whitespace -F \"$(git rev-parse --git-path keel-rebase/{}.msg)\"\n",
                 messages.len()
             ));
             messages.push(text.clone());

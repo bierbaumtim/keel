@@ -19,6 +19,7 @@ use rust_i18n::t;
 use super::super::viewer::Versions;
 use super::align::{Document, Side, align};
 use super::{Changed, Confirm, RepoView};
+use crate::config::Draft;
 
 /// Alignment waits for a pause in typing.
 const PAUSE: Duration = Duration::from_millis(150);
@@ -101,7 +102,32 @@ impl RepoView {
         self.editors
             .iter()
             .find(|(_, editing)| editing.dirty)
-            .map(|(path, _)| path.clone())
+            .map(|(path, _)| path)
+            .or_else(|| self.drafts.keys().next())
+            .cloned()
+    }
+
+    /// The unsaved text, to be kept when the app is quit.
+    pub fn drafts(&self, cx: &App) -> Vec<Draft> {
+        let typed = self
+            .editors
+            .iter()
+            .filter(|(_, editing)| editing.dirty)
+            .map(|(file, editing)| Draft {
+                repo: self.path.clone(),
+                file: file.clone(),
+                text: editing.editor.read(cx).value().to_string(),
+                disk: String::from_utf8_lossy(&editing.disk).into_owned(),
+            });
+        typed.chain(self.drafts.values().cloned()).collect()
+    }
+
+    /// Takes back what `drafts` kept. The editor is filled once it exists.
+    pub fn restore(&mut self, drafts: Vec<Draft>) {
+        for draft in drafts {
+            self.edit_files.insert(draft.file.clone());
+            self.drafts.insert(draft.file.clone(), draft);
+        }
     }
 
     /// Shows the unsaved file and says why nothing was closed.
@@ -110,7 +136,12 @@ impl RepoView {
         self.show_page(super::history::Page::Changes, cx);
         self.edit_files.insert(path.clone());
         self.output = t!("unsaved_close", file = path.display().to_string()).into();
-        self.select(path, Area::Unstaged, cx);
+        self.select(path.clone(), Area::Unstaged, cx);
+        // Without a change no editor can show the draft: offer to drop it.
+        let shown = self.selected.as_ref().is_some_and(|(of, _)| *of == path);
+        if !shown && self.drafts.contains_key(&path) {
+            self.confirm = Some(Confirm::DropEdits(path));
+        }
         cx.notify();
     }
 
@@ -211,6 +242,15 @@ impl RepoView {
                 _events: events,
             },
         );
+        if let Some(draft) = self.drafts.remove(&path)
+            && let Some(editing) = self.editors.get_mut(&path)
+        {
+            editing.disk = draft.disk.into_bytes();
+            editing.dirty = true;
+            editing
+                .editor
+                .update(cx, |state, cx| state.replace_all(draft.text, window, cx));
+        }
         self.realign(&path, cx);
     }
 

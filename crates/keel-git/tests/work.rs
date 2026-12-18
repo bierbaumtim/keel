@@ -191,3 +191,67 @@ fn saves_a_file_unless_it_changed_underneath() {
         assert!(git.save_file(&repo, link, b"", b"x", true).is_err());
     }
 }
+
+#[test]
+fn stages_lines_added_after_a_missing_line_break() {
+    let f = Fixture::new("no-newline");
+    let (_, repo) = f.origin_and_clone();
+    f.commit(&repo, "file", "a\nb");
+    f.write(&repo, "file", "a\nb\nc\nd\n");
+    let git = f.runner();
+    let change = find(&git.changes(&repo).unwrap(), "file").clone();
+    let diff = git.diff(&repo, &change, Area::Unstaged).unwrap();
+    git.apply_lines(&repo, &diff, Apply::Stage, |line| {
+        matches!(line, Line::Added(3 | 4))
+    })
+    .unwrap();
+    assert_eq!(f.git(&repo, &["show", ":file"]), "a\nb\nc\nd");
+
+    // Unstaging all of it gives the committed bytes again.
+    let staged = git.diff(&repo, &change, Area::Staged).unwrap();
+    git.apply_lines(&repo, &staged, Apply::Unstage, |_| true)
+        .unwrap();
+    assert_eq!(
+        f.git(&repo, &["rev-parse", ":file"]),
+        f.git(&repo, &["rev-parse", "HEAD:file"])
+    );
+
+    // Discarding the added lines leaves `b` with the break it got.
+    let diff = git.diff(&repo, &change, Area::Unstaged).unwrap();
+    git.apply_lines(&repo, &diff, Apply::Discard, |line| {
+        matches!(line, Line::Added(3 | 4))
+    })
+    .unwrap();
+    assert_eq!(std::fs::read(repo.join("file")).unwrap(), b"a\nb\n");
+}
+
+#[test]
+fn keeps_lines_starting_with_a_hash_in_messages() {
+    let f = Fixture::new("hash");
+    let (_, repo) = f.origin_and_clone();
+    f.write(&repo, "file", "x");
+    let git = f.runner();
+    let changes = git.changes(&repo).unwrap();
+    git.stage(&repo, &changes).unwrap();
+    git.commit(&repo, "#42 Fix\n\n# Heading\n", false, false)
+        .unwrap();
+    assert_eq!(git.last_message(&repo).unwrap(), "#42 Fix\n\n# Heading");
+}
+
+#[test]
+fn does_not_force_over_commits_that_were_only_fetched() {
+    let f = Fixture::new("force-fetched");
+    let (origin, repo) = f.origin_and_clone();
+    let other = origin.with_file_name("other");
+    f.git(
+        origin.parent().unwrap(),
+        &["clone", "-q", origin.to_str().unwrap(), "other"],
+    );
+    f.git(&origin, &["config", "receive.denyCurrentBranch", "ignore"]);
+    f.commit(&repo, "mine", "1");
+    f.commit(&other, "theirs", "2");
+    f.git(&other, &["push", "-q"]);
+    f.git(&repo, &["fetch", "-q"]);
+    let git = f.runner();
+    assert!(git.push(&repo, true).is_err());
+}

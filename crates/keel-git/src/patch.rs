@@ -199,6 +199,7 @@ pub fn select(patch: &[u8], reverse: bool, selected: impl Fn(Line) -> bool) -> O
         if !changed {
             continue;
         }
+        keep_line_ends(&mut kept);
         any = true;
         // The side the patch is matched against keeps its position.
         let (old_start, new_start) = if reverse {
@@ -221,6 +222,35 @@ pub fn select(patch: &[u8], reverse: bool, selected: impl Fn(Line) -> bool) -> O
         }
     }
     any.then_some(out)
+}
+
+/// `\ No newline` may only stand at the end of a side. A selection can leave
+/// more lines after such a line; it then has to get its line break.
+fn keep_line_ends(lines: &mut Vec<(Vec<u8>, bool)>) {
+    let mut index = 0;
+    while index < lines.len() {
+        let (line, no_newline) = &lines[index];
+        if *no_newline {
+            let later = &lines[index + 1..];
+            let old = later.iter().any(|(line, _)| line[0] != b'+');
+            let new = later.iter().any(|(line, _)| line[0] != b'-');
+            match line[0] {
+                // Only one side goes on: the line differs between the two now.
+                b' ' if old != new => {
+                    let mut removed = line.clone();
+                    removed[0] = b'-';
+                    let mut added = line.clone();
+                    added[0] = b'+';
+                    lines.splice(index..=index, [(removed, !old), (added, !new)]);
+                    index += 1;
+                }
+                b' ' => lines[index].1 = !old,
+                b'-' => lines[index].1 = !old,
+                _ => lines[index].1 = !new,
+            }
+        }
+        index += 1;
+    }
 }
 
 #[cfg(test)]
@@ -256,6 +286,23 @@ mod tests {
             [Added(1), Added(11)]
         );
         assert_eq!(lines_between(patch, Removed(99), Added(1)), []);
+    }
+
+    #[test]
+    fn gives_a_line_its_break_when_others_follow_it() {
+        let patch =
+            b"--- a/f\n+++ b/f\n@@ -1,2 +1,4 @@\n a\n-b\n\\ No newline at end of file\n+b\n+c\n+d\n";
+        let staged = select(patch, false, |l| matches!(l, Line::Added(3 | 4))).unwrap();
+        assert_eq!(
+            staged,
+            b"--- a/f\n+++ b/f\n@@ -1,2 +1,4 @@\n a\n-b\n\\ No newline at end of file\n+b\n+c\n+d\n"
+        );
+        // Only putting the removed line back, in front of what is there.
+        let unstaged = select(patch, true, |l| l == Line::Removed(2)).unwrap();
+        assert_eq!(
+            unstaged,
+            b"--- a/f\n+++ b/f\n@@ -1,5 +1,4 @@\n a\n-b\n b\n c\n d\n"
+        );
     }
 
     #[test]
