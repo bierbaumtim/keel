@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffLinePosition, DiffSide};
-use gpui_kit::component::input::{Editor, Textarea};
+use gpui_kit::component::input::{Editor, Enter, Textarea};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -339,14 +339,28 @@ impl RepoView {
         }
     }
 
+    fn may_commit(&self, cx: &App) -> bool {
+        !self.busy
+            && !self.message.read(cx).value().trim().is_empty()
+            && (self.amend || !self.listed(Area::Staged).is_empty())
+    }
+
     fn commit_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let staged = !self.listed(Area::Staged).is_empty();
-        let empty = self.message.read(cx).value().trim().is_empty();
+        let may_commit = self.may_commit(cx);
         v_flex()
             .gap_2()
             .child(
                 div()
                     .h(px(90.))
+                    // Before the field turns it into a line break.
+                    .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
+                        if enter.secondary {
+                            cx.stop_propagation();
+                            if this.may_commit(cx) {
+                                this.commit(window, cx);
+                            }
+                        }
+                    }))
                     .child(Textarea::new(&self.message).h_full()),
             )
             .child(
@@ -375,7 +389,7 @@ impl RepoView {
                             .icon(icon(Lucide::GitCommitHorizontal))
                             .primary()
                             .label(t!("commit").to_string())
-                            .disabled(self.busy || empty || !(staged || self.amend))
+                            .disabled(!may_commit)
                             .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
                     ),
             )
@@ -837,6 +851,7 @@ impl RepoView {
                     .collect()
             }),
         )
+        .track_scroll(&self.scroll)
         .flex_1();
         h_flex()
             .size_full()

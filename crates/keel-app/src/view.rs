@@ -1,4 +1,5 @@
 mod clone;
+mod command;
 mod prompt;
 mod render;
 mod repo;
@@ -81,6 +82,7 @@ pub struct Keel {
     grouped: bool,
     /// The repository shown in the detail panel.
     focused: Option<PathBuf>,
+    overview_scroll: UniformListScrollHandle,
     pending: Option<Vec<Candidate>>,
     running: Option<Running>,
     /// Repositories whose state is being read; `true` asks for another round.
@@ -94,6 +96,10 @@ pub struct Keel {
     notice: Option<String>,
     /// The status bar's message is shown in full.
     message_open: bool,
+    /// The command center, while it is open.
+    palette: Option<command::Palette>,
+    /// Where keys go while no field has them.
+    focus: FocusHandle,
     /// Open tabs and the one shown.
     tabs: Vec<shell::Tab>,
     active: usize,
@@ -209,6 +215,7 @@ impl Keel {
             sort: (Column::Name, false),
             grouped: false,
             focused: None,
+            overview_scroll: UniformListScrollHandle::new(),
             pending: None,
             running: None,
             refreshing: Default::default(),
@@ -218,6 +225,8 @@ impl Keel {
             drafts,
             notice,
             message_open: false,
+            palette: None,
+            focus: cx.focus_handle(),
             tabs,
             active,
             repo_tabs: Default::default(),
@@ -227,6 +236,10 @@ impl Keel {
         };
         this.arrange(cx);
         this.apply_theme(window, cx);
+        this.focus.focus(window, cx);
+        // A closed dialog takes the focus with it; shortcuts must go on working.
+        cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx))
+            .detach();
         let view = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             view.update(cx, |this, cx| {

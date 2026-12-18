@@ -722,3 +722,24 @@ file_missing:
 select_stash:
   en: 'Select a stash.'
   de: 'Wähle einen Stash aus.'
+command_center:
+  de: "Kommandozentrale"
+  en: "Command center"
+command_placeholder:
+  de: "Befehl oder Repository suchen…"
+  en: "Search for a command or repository…"
+open_repo:
+  de: "Öffnen: %{name}"
+  en: "Open: %{name}"
+close_tab:
+  de: "Tab schließen"
+  en: "Close tab"
+fetch_all:
+  de: "Alle Repositories: Fetch"
+  en: "All repositories: fetch"
+pull_all:
+  de: "Alle Repositories: Pull"
+  en: "All repositories: pull"
+toggle_repositories:
+  de: "Repository-Liste ein-/ausklappen"
+  en: "Show or hide the repository list"

@@ -55,7 +55,7 @@ pub enum Page {
     Submodules,
 }
 
-const PAGES: [Page; 9] = [
+pub(super) const PAGES: [Page; 9] = [
     Page::Changes,
     Page::History,
     Page::Files,
@@ -287,6 +287,8 @@ impl RepoView {
         self.file = None;
         self.file_view = None;
         self.history.page = page;
+        // The next list starts at its top.
+        self.scroll = UniformListScrollHandle::new();
         self.history.opened = None;
         self.selected = None;
         self.content = None;
@@ -301,7 +303,7 @@ impl RepoView {
     }
 
     /// Hides the details of the commit or stash on display.
-    fn close_opened(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn close_opened(&mut self, cx: &mut Context<Self>) {
         self.history.opened = None;
         self.history.folded = false;
         self.selected = None;
@@ -438,12 +440,9 @@ impl RepoView {
         self.load(change, source, cx);
     }
 
-    pub(super) fn page_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let selected = PAGES
-            .iter()
-            .position(|page| *page == self.history.page)
-            .unwrap_or_default();
-        let labels = [
+    /// Titles of the pages, in the order of [`PAGES`].
+    pub(super) fn page_labels(&self) -> Vec<String> {
+        [
             t!("page_changes", n = self.changes().len()),
             t!("page_history"),
             t!("page_files"),
@@ -453,7 +452,17 @@ impl RepoView {
             t!("page_remotes"),
             t!("page_worktrees", n = self.worktrees().len()),
             t!("page_submodules", n = self.submodules().len()),
-        ];
+        ]
+        .map(|label| label.to_string())
+        .to_vec()
+    }
+
+    pub(super) fn page_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let selected = PAGES
+            .iter()
+            .position(|page| *page == self.history.page)
+            .unwrap_or_default();
+        let labels = self.page_labels();
         TabBar::new("pages")
             .segmented()
             .w_full()
@@ -871,6 +880,7 @@ impl RepoView {
                             .collect()
                     }),
                 )
+                .track_scroll(&self.scroll)
                 .size_full()
                 .into_any_element()
             }

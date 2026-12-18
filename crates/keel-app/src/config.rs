@@ -48,6 +48,8 @@ pub struct Config {
     pub prune: bool,
     /// File lists show whole paths instead of a tree.
     pub file_list: bool,
+    /// The repositories in the sidebar are folded away.
+    pub repos_collapsed: bool,
     /// `ff-only`, `merge` or `rebase`.
     pub pull: String,
     pub scan_roots: Vec<PathBuf>,
@@ -64,6 +66,7 @@ impl Default for Config {
             theme: "system".into(),
             prune: true,
             file_list: false,
+            repos_collapsed: false,
             pull: "ff-only".into(),
             scan_roots: Vec::new(),
             tabs: Vec::new(),

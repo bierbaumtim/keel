@@ -8,6 +8,7 @@ mod extra;
 mod graph;
 mod history;
 mod merge;
+mod nav;
 mod render;
 #[cfg(test)]
 mod tests;
@@ -30,6 +31,7 @@ use super::render::{action_name, outcome_detail, outcome_name};
 use super::viewer::{self, Content, Source, Versions};
 
 pub use extra::Request;
+pub(super) use nav::moved;
 
 /// What the window's status bar says about a repository.
 pub struct StatusLine {
@@ -149,6 +151,8 @@ pub struct RepoView {
     file: Option<PathBuf>,
     file_view: Option<Entity<EditorState>>,
     /// Rows of the changed files, rebuilt only when they or the view change.
+    /// Of the list of the page, so that the keyboard can scroll it.
+    scroll: UniformListScrollHandle,
     change_rows: Option<(bool, std::rc::Rc<Vec<render::Entry>>)>,
     /// The explorer's tree, and whether it was built as a list.
     file_rows: Option<(bool, std::rc::Rc<Vec<tree::Row>>)>,
@@ -221,6 +225,7 @@ impl RepoView {
             file_view: None,
             file_rows: None,
             change_rows: None,
+            scroll: UniformListScrollHandle::new(),
             raw_markdown: false,
             prefilled: None,
             _message_events: events,

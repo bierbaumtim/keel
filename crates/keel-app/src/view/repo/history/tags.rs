@@ -280,13 +280,19 @@ impl RepoView {
             )
     }
 
-    pub(in crate::view::repo) fn tags_page(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// Newest first.
+    pub(in crate::view::repo) fn sorted_tags(&self) -> Vec<&Reference> {
         let mut tags: Vec<_> = self
             .refs()
             .iter()
             .filter(|reference| reference.kind == RefKind::Tag)
             .collect();
         tags.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| b.name.cmp(&a.name)));
+        tags
+    }
+
+    pub(in crate::view::repo) fn tags_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tags = self.sorted_tags();
         let chosen = self.history.tag.as_ref().and_then(|(name, release)| {
             let tag = tags.iter().find(|tag| tag.name == *name)?;
             Some((*tag, release))
@@ -309,6 +315,7 @@ impl RepoView {
                     .collect()
             }),
         )
+        .track_scroll(&self.scroll)
         .flex_1()
         .min_h_0();
         let folded = self.folded();

@@ -190,6 +190,7 @@ impl RepoView {
                     .collect()
             }),
         )
+        .track_scroll(&self.scroll)
         .flex_1();
         let detail = match &self.file {
             Some(path) => panel(cx)

@@ -13,6 +13,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use super::Keel;
+use super::command::shortcut;
 use super::repo::{Changed, ListMode, RepoView, Request};
 use super::style::{Tone, canvas, panel, recolor, tab_label, tone};
 use crate::config::RepoEntry;
@@ -92,7 +93,7 @@ impl Keel {
         self.activated(window, cx);
     }
 
-    fn activated(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn activated(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         // Saved at once: quitting from the Dock asks nobody.
         self.save();
         self.refresh_repo_tab(cx);
@@ -294,7 +295,27 @@ impl Keel {
                 t!("settings").into(),
                 IconName::Settings,
                 Tab::Settings,
-            ));
+            ))
+            .child(
+                SidebarMenuItem::new(t!("command_center").to_string())
+                    .icon(IconName::Search)
+                    .suffix(|_, _| div().text_xs().child(shortcut("K")))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_palette(window, cx);
+                    })),
+            );
+        let collapsed = self.config.repos_collapsed;
+        let header = SidebarMenuItem::new(t!("repositories").to_string())
+            .icon(if collapsed {
+                IconName::ChevronRight
+            } else {
+                IconName::ChevronDown
+            })
+            .suffix({
+                let count = self.rows.len();
+                move |_, _| div().text_xs().child(count.to_string())
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_repositories(cx)));
 
         // Same order as the unfiltered overview: worktrees below their repository.
         let order = crate::model::lines(&self.rows, "", crate::model::Column::Name, false, false);
@@ -323,14 +344,13 @@ impl Keel {
             )
         });
 
-        Sidebar::new("navigation")
-            .border_1()
-            .rounded_xl()
-            .child(SidebarGroup::new("Keel").child(pages))
-            .child(
-                SidebarGroup::new(t!("repositories").to_string())
-                    .child(SidebarMenu::new().children(repos)),
-            )
+        Sidebar::new("navigation").border_1().rounded_xl().child(
+            SidebarGroup::new("Keel").child(pages).child(
+                SidebarMenu::new()
+                    .child(header)
+                    .children(repos.filter(|_| !collapsed)),
+            ),
+        )
     }
 
     pub(super) fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -525,6 +545,8 @@ impl Render for Keel {
             }
         };
         h_flex()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
             .relative()
             .size_full()
             .items_start()
@@ -550,6 +572,7 @@ impl Render for Keel {
                     .child(v_flex().flex_1().min_h_0().child(content))
                     .child(self.status_bar(cx)),
             )
+            .children(self.palette(cx))
             .children(self.clone_dialog(cx))
             .children(dialog)
     }

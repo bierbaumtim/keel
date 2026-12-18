@@ -62,6 +62,21 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
     wait(cx, &view, |view| view.changes().len() == 3);
     frame(cx);
 
+    // Arrows walk the changed files, space stages and unstages.
+    view.update(cx, |view, cx| view.step(1, cx));
+    let first = cx.update(|cx| view.read(cx).selected.clone().unwrap().0);
+    view.update(cx, |view, cx| view.step(1, cx));
+    cx.update(|cx| assert_ne!(view.read(cx).selected.as_ref().unwrap().0, first));
+    view.update(cx, |view, cx| view.step(-1, cx));
+    view.update(cx, |view, cx| view.toggle_stage(cx));
+    wait(cx, &view, |view| {
+        !view.busy && view.listed(Area::Staged).len() == 1
+    });
+    view.update(cx, |view, cx| view.toggle_stage(cx));
+    wait(cx, &view, |view| {
+        !view.busy && view.listed(Area::Staged).is_empty()
+    });
+
     let show = |cx: &mut TestAppContext, file: &str| {
         view.update(cx, |view, cx| view.select(file.into(), Area::Unstaged, cx));
         wait(cx, &view, |view| view.content.is_some());
@@ -105,8 +120,13 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
             view.message
                 .clone()
                 .update(cx, |field, cx| field.set_value("two", window, cx));
-            view.commit(window, cx);
+            view.message
+                .clone()
+                .update(cx, |field, cx| field.focus(window, cx));
         });
+        // The message field commits with the main key and enter.
+        window.render_frame(cx);
+        window.press("secondary-enter", cx);
     })
     .unwrap();
     wait(cx, &view, |view| {

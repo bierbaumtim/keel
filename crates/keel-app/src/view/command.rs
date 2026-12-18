@@ -1,0 +1,382 @@
+//! The command center and the keyboard shortcuts of the window.
+
+use gpui_kit::component::command::{Command, CommandItem, CommandState};
+use gpui_kit::component::{ActiveTheme as _, h_flex};
+use gpui_kit::*;
+use keel_git::Action;
+use rust_i18n::t;
+
+use super::Keel;
+use super::repo::{RepoView, moved};
+use super::style::overlay;
+use crate::config::Tab;
+use crate::model::Line;
+
+#[derive(Clone)]
+pub(super) enum Cmd {
+    Open(Tab),
+    Page(usize),
+    Fetch,
+    Pull,
+    Push,
+    Refresh,
+    Switch(String),
+    CloseTab,
+    FetchAll,
+    PullAll,
+    Clone,
+    AddFolders,
+    Rescan,
+    ToggleRepositories,
+}
+
+pub(super) struct Entry {
+    label: String,
+    shortcut: Option<String>,
+    command: Cmd,
+}
+
+pub(super) struct Palette {
+    pub(super) state: Entity<CommandState>,
+    entries: Vec<Entry>,
+}
+
+/// How a shortcut with the platform's main key is written.
+pub(super) fn shortcut(key: &str) -> String {
+    if cfg!(target_os = "macos") {
+        format!("⌘{key}")
+    } else {
+        format!("Ctrl+{}", key.replace('⇧', "Shift+"))
+    }
+}
+
+impl Keel {
+    /// The repository tab on display.
+    fn shown_repo(&self) -> Option<Entity<RepoView>> {
+        match self.tabs.get(self.active) {
+            Some(Tab::Repo(path)) => self.repo_tabs.get(path).map(|(view, _)| view.clone()),
+            _ => None,
+        }
+    }
+
+    fn entries(&self, cx: &App) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        let mut add = |label: String, key: Option<String>, command: Cmd| {
+            entries.push(Entry {
+                label,
+                shortcut: key,
+                command,
+            });
+        };
+        if let Some(view) = self.shown_repo() {
+            let view = view.read(cx);
+            let upper = |key: &str| Some(shortcut(&format!("⇧{key}")));
+            add(t!("fetch").into(), upper("F"), Cmd::Fetch);
+            add(t!("pull").into(), upper("L"), Cmd::Pull);
+            add(t!("push").into(), upper("P"), Cmd::Push);
+            add(t!("refresh").into(), Some(shortcut("R")), Cmd::Refresh);
+            for (index, title) in view.page_titles().into_iter().enumerate() {
+                let key = Some(shortcut(&(index + 1).to_string()));
+                add(title, key, Cmd::Page(index));
+            }
+            for branch in view.other_branches() {
+                let label = t!("switch_to", branch = branch).into();
+                add(label, None, Cmd::Switch(branch));
+            }
+        }
+        for row in &self.rows {
+            let label = t!("open_repo", name = row.entry.name()).into();
+            add(label, None, Cmd::Open(Tab::Repo(row.entry.path.clone())));
+        }
+        add(
+            t!("overview").into(),
+            Some(shortcut("0")),
+            Cmd::Open(Tab::Overview),
+        );
+        add(
+            t!("settings").into(),
+            Some(shortcut(",")),
+            Cmd::Open(Tab::Settings),
+        );
+        if !self.tabs.is_empty() {
+            add(t!("close_tab").into(), Some(shortcut("W")), Cmd::CloseTab);
+        }
+        if self.git().is_some() {
+            add(t!("fetch_all").into(), None, Cmd::FetchAll);
+            add(t!("pull_all").into(), None, Cmd::PullAll);
+            add(t!("clone_action").into(), None, Cmd::Clone);
+        }
+        add(t!("add_folders").into(), None, Cmd::AddFolders);
+        add(t!("rescan").into(), None, Cmd::Rescan);
+        add(
+            t!("toggle_repositories").into(),
+            Some(shortcut("B")),
+            Cmd::ToggleRepositories,
+        );
+        entries
+    }
+
+    pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        state.update(cx, |state, cx| state.focus(window, cx));
+        let entries = self.entries(cx);
+        self.palette = Some(Palette { state, entries });
+        cx.notify();
+    }
+
+    fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.take().is_some() {
+            self.focus.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn execute(&mut self, command: Cmd, window: &mut Window, cx: &mut Context<Self>) {
+        let repo = self.shown_repo();
+        let in_repo = |cx: &mut Context<Self>,
+                       work: &dyn Fn(&mut RepoView, &mut Context<RepoView>)| {
+            if let Some(view) = &repo {
+                view.update(cx, |view, cx| work(view, cx));
+            }
+        };
+        match command {
+            Cmd::Open(tab) => self.open_tab(tab, window, cx),
+            Cmd::Page(index) => in_repo(cx, &|view, cx| view.go_to_page(index, cx)),
+            Cmd::Fetch => in_repo(cx, &|view, cx| {
+                view.command(Action::Fetch { prune: true }, cx)
+            }),
+            Cmd::Pull => {
+                let mode = self.config.pull_mode();
+                in_repo(cx, &|view, cx| view.command(Action::Pull(mode), cx))
+            }
+            Cmd::Push => in_repo(cx, &|view, cx| view.command_push(cx)),
+            Cmd::Refresh => {
+                in_repo(cx, &|view, cx| view.refresh(cx));
+                self.refresh_all(cx);
+            }
+            Cmd::Switch(branch) => in_repo(cx, &|view, cx| {
+                view.command(Action::Switch(branch.clone()), cx)
+            }),
+            Cmd::CloseTab => {
+                if self.active < self.tabs.len() {
+                    self.close_tab(self.active, window, cx);
+                }
+            }
+            Cmd::FetchAll => {
+                let prune = self.config.prune;
+                self.run(Action::Fetch { prune }, self.every_repo(), true, cx);
+            }
+            Cmd::PullAll => {
+                let mode = self.config.pull_mode();
+                self.run(Action::Pull(mode), self.every_repo(), true, cx);
+            }
+            Cmd::Clone => self.open_clone(window, cx),
+            Cmd::AddFolders => {
+                if !self.scanning && self.pending.is_none() {
+                    self.open_tab(Tab::Overview, window, cx);
+                    self.pick_folders(cx);
+                }
+            }
+            Cmd::Rescan => {
+                if !self.scanning && self.pending.is_none() {
+                    self.open_tab(Tab::Overview, window, cx);
+                    self.rescan(cx);
+                }
+            }
+            Cmd::ToggleRepositories => self.toggle_repositories(cx),
+        }
+    }
+
+    fn every_repo(&self) -> Vec<usize> {
+        (0..self.rows.len()).collect()
+    }
+
+    pub(super) fn toggle_repositories(&mut self, cx: &mut Context<Self>) {
+        self.config.repos_collapsed = !self.config.repos_collapsed;
+        self.save();
+        cx.notify();
+    }
+
+    /// Shortcuts of the window. Keys a text field uses never arrive here.
+    pub(super) fn key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // These dialogs have their own keys and nothing may run behind them.
+        if self.clone.is_some() || self.asking() {
+            return;
+        }
+        let stroke = &event.keystroke;
+        let modifiers = stroke.modifiers;
+        let key = stroke.key.as_str();
+        let main = modifiers.secondary(cx);
+        if self.palette.is_some() {
+            if key == "escape" || main && key == "k" {
+                self.close_palette(window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
+        // Behind a dialog of the tab, only closing it works.
+        let repo = self.shown_repo();
+        if key != "escape" && repo.as_ref().is_some_and(|v| v.read(cx).dialog_open()) {
+            return;
+        }
+        let command = if main && modifiers.shift {
+            match key {
+                "f" => Some(Cmd::Fetch),
+                "l" => Some(Cmd::Pull),
+                "p" => Some(Cmd::Push),
+                _ => None,
+            }
+        } else if main {
+            match key {
+                "k" => {
+                    cx.stop_propagation();
+                    return self.open_palette(window, cx);
+                }
+                "," => Some(Cmd::Open(Tab::Settings)),
+                "0" => Some(Cmd::Open(Tab::Overview)),
+                "w" => Some(Cmd::CloseTab),
+                "r" => Some(Cmd::Refresh),
+                "b" => Some(Cmd::ToggleRepositories),
+                _ => key
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|number| number.checked_sub(1))
+                    .map(Cmd::Page),
+            }
+        } else {
+            None
+        };
+        if let Some(command) = command {
+            cx.stop_propagation();
+            return self.execute(command, window, cx);
+        }
+        if modifiers.control && key == "tab" && !self.tabs.is_empty() {
+            let step = if modifiers.shift {
+                self.tabs.len() - 1
+            } else {
+                1
+            };
+            self.active = (self.active + step) % self.tabs.len();
+            cx.stop_propagation();
+            return self.activated(window, cx);
+        }
+        // A text field keeps its keys; anywhere else they move through the list.
+        let typing = window
+            .context_stack()
+            .iter()
+            .any(|context| context.contains("Input"));
+        match repo {
+            Some(view) if key == "escape" => {
+                view.update(cx, |view, cx| view.escape(cx));
+                self.focus.focus(window, cx);
+            }
+            _ if modifiers.modified() || typing => {}
+            Some(view) => {
+                match key {
+                    "up" => view.update(cx, |view, cx| view.step(-1, cx)),
+                    "down" => view.update(cx, |view, cx| view.step(1, cx)),
+                    "space" => view.update(cx, |view, cx| view.toggle_stage(cx)),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }
+            None if self.tabs.get(self.active) == Some(&Tab::Overview) => {
+                self.overview_key(key, window, cx);
+            }
+            None => {}
+        }
+    }
+
+    /// Arrows walk the repositories, enter opens one, space ticks it.
+    fn overview_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        let shown = self.targets_visible();
+        let current = self.focused.as_ref().and_then(|path| {
+            shown
+                .iter()
+                .position(|&index| &self.rows[index].entry.path == path)
+        });
+        match (key, current) {
+            ("up" | "down", _) => {
+                let delta = if key == "up" { -1 } else { 1 };
+                let Some(next) = moved(current, delta, shown.len()) else {
+                    return;
+                };
+                let index = shown[next];
+                self.focused = Some(self.rows[index].entry.path.clone());
+                if let Some(line) = self.lines.iter().position(|l| *l == Line::Repo(index)) {
+                    self.overview_scroll
+                        .scroll_to_item(line, ScrollStrategy::Nearest);
+                }
+                cx.notify();
+            }
+            ("enter", Some(at)) => {
+                let path = self.rows[shown[at]].entry.path.clone();
+                self.open_tab(Tab::Repo(path), window, cx);
+            }
+            ("space", Some(at)) => {
+                let row = &mut self.rows[shown[at]];
+                row.checked = !row.checked;
+                cx.notify();
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    pub(super) fn palette(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let palette = self.palette.as_ref()?;
+        let muted = cx.theme().muted_foreground;
+        let items = palette.entries.iter().map(|entry| {
+            let (label, key) = (entry.label.clone(), entry.shortcut.clone());
+            CommandItem::new()
+                .label(entry.label.clone())
+                .child(move |_, _| {
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .gap_4()
+                        .child(label.clone())
+                        .child(div().text_color(muted).children(key.clone()))
+                })
+        });
+        let view = cx.entity().downgrade();
+        let cancel = view.clone();
+        let command = Command::new(&palette.state)
+            .items(items)
+            .placeholder(t!("command_placeholder").to_string())
+            .max_h(rems(24.))
+            .on_confirm(move |index, window, cx| {
+                let _ = view.update(cx, |this, cx| {
+                    let Some(palette) = this.palette.take() else {
+                        return;
+                    };
+                    this.focus.focus(window, cx);
+                    if let Some(entry) = palette.entries.into_iter().nth(index.row) {
+                        this.execute(entry.command, window, cx);
+                    }
+                    cx.notify();
+                });
+            })
+            .on_cancel(move |window, cx| {
+                let _ = cancel.update(cx, |this, cx| this.close_palette(window, cx));
+            });
+        let frame = div()
+            .w(px(560.))
+            .rounded_lg()
+            .bg(cx.theme().background)
+            .shadow_lg()
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                this.close_palette(window, cx);
+            }))
+            .child(command);
+        Some(overlay(frame, cx))
+    }
+}

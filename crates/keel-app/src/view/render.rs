@@ -389,7 +389,7 @@ impl Keel {
             .child(div().flex_1().child(t!("result").to_string()))
     }
 
-    fn targets_visible(&self) -> Vec<usize> {
+    pub(super) fn targets_visible(&self) -> Vec<usize> {
         self.lines
             .iter()
             .filter_map(|line| match line {
@@ -692,6 +692,7 @@ impl Keel {
                                 .collect()
                         }),
                     )
+                    .track_scroll(&self.overview_scroll)
                     .flex_1(),
                 )
                 .into_any_element()

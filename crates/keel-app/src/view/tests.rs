@@ -1,3 +1,4 @@
+use rust_i18n::t;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -339,6 +340,87 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
         saved.tabs.get(saved.active_tab),
         Some(&Tab::Repo(b.clone()))
     );
+
+    // The keyboard alone: pages, tabs, the sidebar and the command center.
+    let press = |cx: &mut TestAppContext, key: &str| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.press(key, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let shown = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let keel = view.read(cx);
+            keel.tabs[keel.active].clone()
+        })
+    };
+    press(cx, "secondary-,");
+    assert_eq!(shown(cx), Tab::Settings);
+    press(cx, "secondary-0");
+    assert_eq!(shown(cx), Tab::Overview);
+    press(cx, "ctrl-tab");
+    assert_ne!(shown(cx), Tab::Overview);
+    press(cx, "secondary-b");
+    cx.update(|cx| assert!(view.read(cx).config.repos_collapsed));
+    press(cx, "secondary-b");
+    press(cx, "secondary-k");
+    cx.update(|cx| assert!(view.read(cx).palette.is_some()));
+    press(cx, "escape");
+    cx.update(|cx| assert!(view.read(cx).palette.is_none()));
+    // Typing narrows the list; enter runs what is highlighted.
+    press(cx, "secondary-k");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let state = view.read(cx).palette.as_ref().unwrap().state.clone();
+        state.update(cx, |state, cx| {
+            state.set_query(t!("settings").to_string(), window, cx)
+        });
+    })
+    .unwrap();
+    press(cx, "enter");
+    cx.update(|cx| assert!(view.read(cx).palette.is_none()));
+    assert_eq!(shown(cx), Tab::Settings);
+
+    // In the overview the arrows choose, space ticks, enter opens.
+    press(cx, "secondary-0");
+    press(cx, "down");
+    press(cx, "space");
+    cx.update(|cx| {
+        let keel = view.read(cx);
+        let row = keel.rows.iter().find(|row| row.checked).unwrap();
+        assert_eq!(Some(&row.entry.path), keel.focused.as_ref());
+    });
+    press(cx, "space");
+    press(cx, "enter");
+    let Tab::Repo(opened) = shown(cx) else {
+        panic!("enter must open a repository");
+    };
+
+    // In a tab the arrows walk the files, also after a click on a button.
+    std::fs::write(opened.join("one.txt"), "1").unwrap();
+    std::fs::write(opened.join("two.txt"), "2").unwrap();
+    let tab = cx.update(|cx| view.read(cx).repo_tabs[&opened].0.clone());
+    tab.update(cx, |tab, cx| tab.refresh(cx));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while cx.update(|cx| tab.read(cx).change_count() < 2) {
+        assert!(Instant::now() < deadline, "timed out");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let chosen = |cx: &mut TestAppContext| cx.update(|cx| tab.read(cx).selection());
+    press(cx, "down");
+    let first = chosen(cx);
+    assert!(first.is_some());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("repo-refresh", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    press(cx, "down");
+    assert_ne!(chosen(cx), first);
 
     // Its open tab goes with it.
     cx.update_window(window, |_, window, cx| {

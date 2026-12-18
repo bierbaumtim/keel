@@ -52,6 +52,10 @@ impl Prompts {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
     /// What the git runner calls, on one of its threads, and waits for.
     /// `over` is set once the action it belongs to has ended or was cancelled.
     pub fn asker(&self, over: Arc<AtomicBool>) -> Asker {
@@ -99,6 +103,11 @@ impl Prompts {
 }
 
 impl Keel {
+    /// Whether a passphrase is asked for right now.
+    pub(super) fn asking(&self) -> bool {
+        !self.prompts.is_empty()
+    }
+
     /// Answers the first waiting question; `None` skips it.
     pub(super) fn answer(&mut self, secret: Option<String>, cx: &mut Context<Self>) {
         if let Some(ask) = self.prompts.queue.pop_front() {
