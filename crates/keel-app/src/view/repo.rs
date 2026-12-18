@@ -146,6 +146,10 @@ pub struct RepoView {
     /// The file chosen in the explorer, and the editor showing it.
     file: Option<PathBuf>,
     file_view: Option<Entity<EditorState>>,
+    /// The explorer's tree, and whether it was built as a list.
+    file_rows: Option<(bool, std::rc::Rc<Vec<tree::Row>>)>,
+    /// Markdown is shown as its text, not rendered.
+    raw_markdown: bool,
     /// The pending message last put into the commit field.
     prefilled: Option<String>,
     _message_events: Subscription,
@@ -210,6 +214,8 @@ impl RepoView {
             inspect: None,
             file: None,
             file_view: None,
+            file_rows: None,
+            raw_markdown: false,
             prefilled: None,
             _message_events: events,
         };
@@ -279,6 +285,9 @@ impl RepoView {
                 {
                     this.content = None;
                     this.text = None;
+                }
+                if this.state.as_ref().map(|old| &old.files) != Some(&state.files) {
+                    this.file_rows = None;
                 }
                 this.state = Some(state);
                 // The selected file may have moved to the other list or be gone.

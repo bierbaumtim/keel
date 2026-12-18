@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -24,6 +25,17 @@ impl RepoView {
             Some(Ok(files)) => files,
             _ => &[],
         }
+    }
+
+    /// Builds the explorer's tree unless it is there already. A large
+    /// repository has too many files to sort them on every draw.
+    pub(super) fn ensure_file_rows(&mut self) {
+        if matches!(&self.file_rows, Some((as_list, _)) if *as_list == self.as_list) {
+            return;
+        }
+        let paths: Vec<&Path> = self.files().iter().map(PathBuf::as_path).collect();
+        let rows = Rc::new(self.tree_rows(List::Files, &paths));
+        self.file_rows = Some((self.as_list, rows));
     }
 
     /// A click on a file: shows it, or hides it if it is shown.
@@ -99,6 +111,15 @@ impl RepoView {
                     .whitespace_nowrap()
                     .child(path.display().to_string()),
             )
+            .children(viewer::is_markdown(path).then(|| {
+                Checkbox::new("raw-markdown")
+                    .label(t!("as_text").to_string())
+                    .checked(self.raw_markdown)
+                    .on_click(cx.listener(|this, checked, _, cx| {
+                        this.raw_markdown = *checked;
+                        cx.notify();
+                    }))
+            }))
             .children((!new).then(|| {
                 Button::new("explorer-history")
                     .xsmall()
@@ -122,10 +143,11 @@ impl RepoView {
     }
 
     pub(super) fn files_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        // shortcut: the tree is rebuilt on every draw; keep it if huge
-        // repositories feel slow.
-        let paths: Vec<&Path> = self.files().iter().map(PathBuf::as_path).collect();
-        let rows = Rc::new(self.tree_rows(List::Files, &paths));
+        let rows = self
+            .file_rows
+            .as_ref()
+            .map(|(_, rows)| rows.clone())
+            .unwrap_or_default();
         let list = uniform_list(
             "explorer",
             rows.len(),

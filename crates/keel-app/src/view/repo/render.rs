@@ -17,7 +17,7 @@ use super::history::Page;
 use super::tree::{self, List, Node};
 use super::{Confirm, ListMode, RepoView};
 use crate::view::style::{Tone, kind_color, panel, tone};
-use crate::view::viewer::{Content, Picture, Side, hex_marks, hex_row};
+use crate::view::viewer::{Content, Picture, Side, hex_marks, hex_row, is_markdown, markdown};
 
 const ROW_HEIGHT: f32 = 28.;
 const LIST_WIDTH: f32 = 340.;
@@ -120,6 +120,9 @@ impl RepoView {
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.closed.remove(&key) {
                     this.closed.insert(key.clone());
+                }
+                if key.0 == List::Files {
+                    this.file_rows = None;
                 }
                 cx.notify();
             }))
@@ -754,6 +757,14 @@ impl RepoView {
             }
             Some(Content::Binary { .. }) => self.hex(cx),
             Some(Content::Text(_)) => self.diff(cx),
+            Some(Content::Source(text))
+                if !self.raw_markdown && self.file.as_deref().is_some_and(is_markdown) =>
+            {
+                let name = self.file.as_deref().unwrap_or_else(|| Path::new(""));
+                markdown(name.display().to_string().into(), text.clone())
+                    .size_full()
+                    .into_any_element()
+            }
             Some(Content::Source(_)) => match &self.file_view {
                 Some(state) => Editor::new(state)
                     .readonly(true)
@@ -869,6 +880,9 @@ impl Render for RepoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_editor(window, cx);
         self.ensure_file_view(window, cx);
+        if self.history.page == Page::Files {
+            self.ensure_file_rows();
+        }
         // After a merge or squash git has a message ready.
         // A rebase keeps its own messages, so there is nothing to edit there.
         if let Some(state) = &self.state {

@@ -2,6 +2,7 @@
 //! branches, tags and stashes.
 
 use crate::view::style::{Lucide, icon};
+use crate::view::viewer::markdown;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -515,16 +516,16 @@ impl RepoView {
             TextSource::Changelog => "Changelog",
         };
         v_flex()
-            .id(SharedString::from(format!("notes-{tag}")))
             .size_full()
-            .overflow_y_scroll()
             .child(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(source),
             )
-            .child(div().flex_shrink_0().child(notes.text.clone()))
+            .child(div().flex_1().min_h_0().child(
+                markdown(format!("notes-{tag}").into(), notes.text.clone().into()).size_full(),
+            ))
             .into_any_element()
     }
 

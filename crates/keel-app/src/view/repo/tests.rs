@@ -622,5 +622,36 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     frame(cx);
     view.update(cx, |view, cx| view.choose_file("f.txt".into(), cx));
     cx.update(|cx| assert!(view.read(cx).file.is_none()));
+    // A new file joins the tree, and Markdown is drawn rendered and as text.
+    std::fs::write(
+        repo.join("readme.md"),
+        "# Title\n\n[web](https://example.com)\n",
+    )
+    .unwrap();
+    view.update(cx, |view, cx| view.refresh(cx));
+    wait(cx, &view, |view| view.files().len() == 2);
+    frame(cx);
+    let tree = |cx: &mut TestAppContext| {
+        cx.update(|cx| view.read(cx).file_rows.as_ref().unwrap().1.clone())
+    };
+    // Drawing again builds nothing; only another kind of list does.
+    let built = tree(cx);
+    assert_eq!(built.len(), 2);
+    frame(cx);
+    assert!(std::rc::Rc::ptr_eq(&built, &tree(cx)));
+    view.update(cx, |view, cx| {
+        view.as_list = true;
+        cx.notify();
+    });
+    frame(cx);
+    assert!(!std::rc::Rc::ptr_eq(&built, &tree(cx)));
+    view.update(cx, |view, cx| view.choose_file("readme.md".into(), cx));
+    wait(cx, &view, |view| view.content.is_some());
+    frame(cx);
+    view.update(cx, |view, cx| {
+        view.raw_markdown = true;
+        cx.notify();
+    });
+    frame(cx);
     std::fs::remove_dir_all(&root).unwrap();
 }

@@ -5,7 +5,8 @@ use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 
-use gpui_kit::{Image, ImageFormat};
+use gpui_kit::component::text::TextView;
+use gpui_kit::{ClickEvent, Image, ImageFormat, MouseButton, SharedString};
 use keel_git::{Area, Change, Git, Kind};
 
 /// Larger patches are not rendered.
@@ -33,7 +34,7 @@ pub enum Content {
     },
     Message(String),
     /// A file as it is, with nothing to compare it to.
-    Source(String),
+    Source(SharedString),
 }
 
 fn image_format(path: &Path) -> Option<ImageFormat> {
@@ -48,6 +49,36 @@ fn image_format(path: &Path) -> Option<ImageFormat> {
             _ => return None,
         },
     )
+}
+
+pub fn is_markdown(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| {
+        extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown")
+    })
+}
+
+/// Whether a link out of a document may be handed to the system. The text is
+/// someone else's: no local files, and no starting of other programs.
+fn may_open(url: &str) -> bool {
+    ["https://", "http://", "mailto:"]
+        .iter()
+        .any(|scheme| url.starts_with(scheme))
+}
+
+/// Rendered Markdown that scrolls on its own. Images from the network are not
+/// loaded: the app has no web client.
+pub fn markdown(id: SharedString, text: SharedString) -> TextView {
+    TextView::markdown(id, text)
+        .selectable(true)
+        .scrollable(true)
+        .on_link_click(|url, event, _, cx| {
+            // A right click is not a wish to leave.
+            let right =
+                matches!(event, ClickEvent::Mouse(click) if click.up.button == MouseButton::Right);
+            if !right && may_open(url) {
+                cx.open_url(url);
+            }
+        })
 }
 
 /// Git's own rule of thumb: a NUL byte near the start.
@@ -113,7 +144,7 @@ pub fn load_file(git: &Git, repo: &Path, path: &Path) -> Content {
             None if bytes.len() > MAX_PATCH => {
                 Content::Message(rust_i18n::t!("diff_too_large").into())
             }
-            None => Content::Source(String::from_utf8_lossy(&bytes).into_owned()),
+            None => Content::Source(String::from_utf8_lossy(&bytes).into_owned().into()),
         },
     }
 }
@@ -307,6 +338,22 @@ pub fn hex_row(bytes: &[u8], row: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opens_only_web_and_mail_links() {
+        assert!(may_open("https://example.com/a"));
+        assert!(may_open("mailto:a@example.com"));
+        for url in [
+            "file:///etc/passwd",
+            "docs/a.md",
+            "x-apple.systempreferences:",
+            "javascript:1",
+        ] {
+            assert!(!may_open(url), "{url}");
+        }
+        assert!(is_markdown(Path::new("a/README.MD")));
+        assert!(!is_markdown(Path::new("md")));
+    }
 
     #[test]
     fn compares_two_files_row_by_row() {
