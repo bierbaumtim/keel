@@ -1,0 +1,195 @@
+//! All files of the working tree, and the chosen one as it is.
+
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::EditorState;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use keel_git::Kind;
+use rust_i18n::t;
+
+use super::tree::{List, Node};
+use super::{Content, RepoView, background, viewer};
+use crate::view::style::{Lucide, icon, panel};
+
+const ROW: f32 = 24.;
+
+impl RepoView {
+    pub(super) fn files(&self) -> &[PathBuf] {
+        match self.state.as_ref().and_then(|state| state.files.as_ref()) {
+            Some(Ok(files)) => files,
+            _ => &[],
+        }
+    }
+
+    /// A click on a file: shows it, or hides it if it is shown.
+    pub(super) fn choose_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.content = None;
+        self.text = None;
+        self.file_view = None;
+        self.content_generation += 1;
+        if self.file.as_ref() == Some(&path) {
+            self.file = None;
+            return cx.notify();
+        }
+        self.zoom = None;
+        self.load_chosen(path, cx);
+    }
+
+    /// Reads the chosen file again; also how it is followed when it changes.
+    pub(super) fn load_chosen(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.file = Some(path.clone());
+        self.content_generation += 1;
+        let generation = self.content_generation;
+        let (git, repo) = (self.git.clone(), self.path.clone());
+        background(
+            cx,
+            move || viewer::load_file(&git, &repo, &path),
+            move |this, content, cx| {
+                if this.content_generation == generation {
+                    this.show(content, cx);
+                }
+            },
+        );
+        cx.notify();
+    }
+
+    /// The read-only editor showing a text file. Needs the window, so it is
+    /// made while drawing.
+    pub(super) fn ensure_file_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_view.is_some() {
+            return;
+        }
+        let (Some(path), Some(Content::Source(text))) = (&self.file, &self.content) else {
+            return;
+        };
+        let language = path
+            .extension()
+            .map_or_else(String::new, |e| e.to_string_lossy().into_owned());
+        let text = text.clone();
+        self.file_view = Some(cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language(language)
+                .soft_wrap(false)
+                .default_value(text)
+        }));
+    }
+
+    /// Name of the chosen file, and the way into its past.
+    fn file_bar(&self, path: &Path, cx: &mut Context<Self>) -> Div {
+        // Only what git already knows has a past.
+        let new = self.changes().iter().any(|change| {
+            change.path == path
+                && [change.staged, change.unstaged]
+                    .iter()
+                    .any(|kind| matches!(kind, Some(Kind::Untracked | Kind::Added | Kind::Renamed)))
+        });
+        let (history, blame) = (path.to_path_buf(), path.to_path_buf());
+        h_flex()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(path.display().to_string()),
+            )
+            .children((!new).then(|| {
+                Button::new("explorer-history")
+                    .xsmall()
+                    .ghost()
+                    .icon(icon(Lucide::RotateCcwClock))
+                    .label(t!("file_history").to_string())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.show_file_history(history.clone(), cx);
+                    }))
+            }))
+            .children((!new).then(|| {
+                Button::new("explorer-blame")
+                    .xsmall()
+                    .ghost()
+                    .icon(icon(Lucide::UserSearch))
+                    .label("Blame")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.show_blame(blame.clone(), None, cx);
+                    }))
+            }))
+    }
+
+    pub(super) fn files_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        // shortcut: the tree is rebuilt on every draw; keep it if huge
+        // repositories feel slow.
+        let paths: Vec<&Path> = self.files().iter().map(PathBuf::as_path).collect();
+        let rows = Rc::new(self.tree_rows(List::Files, &paths));
+        let list = uniform_list(
+            "explorer",
+            rows.len(),
+            cx.processor(move |this, range: Range<usize>, _, cx| {
+                range
+                    .filter_map(|position| Some((position, rows.get(position)?)))
+                    .map(|(position, row)| match &row.node {
+                        Node::Folder { path, open } => this
+                            .folder_row(
+                                ("explorer-folder", position),
+                                (List::Files, path.clone()),
+                                (row.depth, row.label.clone(), *open),
+                                cx,
+                            )
+                            .into_any_element(),
+                        Node::File(index) => {
+                            let Some(path) = this.files().get(*index).cloned() else {
+                                return div().into_any_element();
+                            };
+                            let chosen = this.file.as_ref() == Some(&path);
+                            h_flex()
+                                .id(("explorer-file", position))
+                                .h(px(ROW))
+                                .pl(super::render::indent(row.depth))
+                                .rounded_md()
+                                .when(chosen, |row| row.bg(cx.theme().accent))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .child(row.label.clone()),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.choose_file(path.clone(), cx);
+                                }))
+                                .into_any_element()
+                        }
+                    })
+                    .collect()
+            }),
+        )
+        .flex_1();
+        let detail = match &self.file {
+            Some(path) => panel(cx)
+                .gap_2()
+                .child(self.file_bar(path, cx))
+                .child(div().flex_1().min_h_0().child(self.viewer(cx))),
+            None => panel(cx).child(self.note(t!("pick_file").into(), cx)),
+        };
+        h_flex()
+            .size_full()
+            .items_start()
+            .gap_2()
+            .child(
+                panel(cx)
+                    .w(px(340.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child(h_flex().justify_end().child(self.view_toggle(cx)))
+                    .child(list),
+            )
+            .child(detail.flex_1().min_w_0().h_full())
+            .into_any_element()
+    }
+}

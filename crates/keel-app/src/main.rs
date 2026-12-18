@@ -21,7 +21,8 @@ fn main() {
     rust_i18n::set_locale(if german { "de" } else { "en" });
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        // All of Lucide: the default set has no git icons.
+        .with_assets(gpui_kit::assets::AllAssets)
         .run(|cx| {
             gpui_kit::init(cx);
             cx.on_window_closed(|cx, _| {

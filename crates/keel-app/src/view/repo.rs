@@ -3,6 +3,7 @@
 
 mod align;
 mod edit;
+mod explorer;
 mod extra;
 mod graph;
 mod history;
@@ -17,11 +18,11 @@ use std::path::PathBuf;
 use std::thread;
 
 use gpui_kit::component::diff::{DiffEvent, DiffFile, DiffMode, DiffSide, DiffState};
-use gpui_kit::component::input::{InputEvent, TextareaState};
+use gpui_kit::component::input::{EditorState, InputEvent, TextareaState};
 use gpui_kit::*;
 use keel_git::{
-    Action, Apply, Area, Change, Commit, Git, Kind, Line, Operation, Proceed, PullMode, Reference,
-    Remote, Reset, Search, Snapshot, Stash, Submodule, Worktree, lines_between,
+    Action, Apply, Area, Change, Commit, Git, Head, Kind, Line, Operation, Proceed, PullMode,
+    Reference, Remote, Reset, Search, Snapshot, Stash, Submodule, Worktree, lines_between,
 };
 use rust_i18n::t;
 
@@ -29,6 +30,14 @@ use super::render::{action_name, outcome_detail, outcome_name};
 use super::viewer::{self, Content, Source, Versions};
 
 pub use extra::Request;
+
+/// What the window's status bar says about a repository.
+pub struct StatusLine {
+    pub branch: String,
+    pub ahead_behind: Option<(u32, u32)>,
+    pub busy: bool,
+    pub output: String,
+}
 
 /// Tree or list was chosen for the file lists.
 pub struct ListMode(pub bool);
@@ -56,6 +65,8 @@ struct State {
     pending: Option<String>,
     /// A squash merge waits to be committed.
     squash: bool,
+    /// Only read while the explorer is shown.
+    files: Option<Result<Vec<PathBuf>, String>>,
     /// Only read while the history is shown.
     commits: Option<Result<Graphed, String>>,
 }
@@ -110,8 +121,8 @@ pub struct RepoView {
     content_generation: u64,
     split: bool,
     svg_as_text: bool,
-    /// Which version the hex dump shows.
-    hex_old: bool,
+    /// The rows comparing two binary versions.
+    hex_rows: std::sync::Arc<Vec<(usize, viewer::Side)>>,
     /// `None` fits pictures into the space there is.
     zoom: Option<f32>,
     message: Entity<TextareaState>,
@@ -132,6 +143,9 @@ pub struct RepoView {
     rebase: Option<merge::Rebase>,
     conflict: Option<merge::Conflict>,
     inspect: Option<extra::Inspect>,
+    /// The file chosen in the explorer, and the editor showing it.
+    file: Option<PathBuf>,
+    file_view: Option<Entity<EditorState>>,
     /// The pending message last put into the commit field.
     prefilled: Option<String>,
     _message_events: Subscription,
@@ -177,7 +191,7 @@ impl RepoView {
             content_generation: 0,
             split: false,
             svg_as_text: false,
-            hex_old: false,
+            hex_rows: Default::default(),
             zoom: None,
             message,
             amend: false,
@@ -194,6 +208,8 @@ impl RepoView {
             rebase: None,
             conflict: None,
             inspect: None,
+            file: None,
+            file_view: None,
             prefilled: None,
             _message_events: events,
         };
@@ -201,11 +217,30 @@ impl RepoView {
         this
     }
 
+    pub fn status_line(&self) -> StatusLine {
+        let status = self
+            .state
+            .as_ref()
+            .and_then(|state| state.snapshot.as_ref().ok())
+            .map(|snapshot| &snapshot.status);
+        StatusLine {
+            branch: match status.map(|status| &status.head) {
+                Some(Head::Branch(name)) => name.clone(),
+                Some(Head::Detached(oid)) => format!("({oid})"),
+                None => "…".into(),
+            },
+            ahead_behind: status.and_then(|status| status.ahead_behind),
+            busy: self.busy,
+            output: self.output.clone(),
+        }
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
         let (git, path) = (self.git.clone(), self.path.clone());
         let query = self.history.query(cx);
+        let explore = self.history.page == history::Page::Files;
         background(
             cx,
             move || State {
@@ -219,6 +254,7 @@ impl RepoView {
                 remotes: git.remotes(&path),
                 worktrees: git.worktrees(&path),
                 submodules: git.submodules(&path),
+                files: explore.then(|| git.files(&path)),
                 commits: query.map(|query| {
                     let commits = git.log(&path, &query.refs, &query.search, query.limit)?;
                     // Search results are not connected, so they get no graph.
@@ -260,6 +296,12 @@ impl RepoView {
                     Some((path, area)) => this.select(path, area, cx),
                     // A commit or stash on display stays as it is.
                     None if this.history.opened.is_some() || this.inspect.is_some() => {}
+                    // The explorer follows its file as it changes.
+                    None if this.file.is_some() => {
+                        if let Some(path) = this.file.clone() {
+                            this.load_chosen(path, cx);
+                        }
+                    }
                     None => {
                         this.content = None;
                         this.text = None;
@@ -319,7 +361,6 @@ impl RepoView {
         let selected = Some((path, area));
         if self.selected != selected {
             self.svg_as_text = false;
-            self.hex_old = false;
             self.zoom = None;
             self.content = None;
             self.versions = None;
@@ -353,8 +394,17 @@ impl RepoView {
             Content::Pictures { patch, .. } => patch.clone(),
             _ => None,
         };
+        if !matches!(
+            (&self.content, &content),
+            (Some(Content::Source(old)), Content::Source(new)) if old == new
+        ) {
+            self.file_view = None;
+        }
         // Keep the view, and with it the scroll position, if nothing changed.
         let same = matches!((&self.text, &patch), (Some(old), Some(new)) if &old.patch == new);
+        if let Content::Binary { old, new } = &content {
+            self.hex_rows = std::sync::Arc::new(viewer::hex_rows(old.as_deref(), new.as_deref()));
+        }
         self.content = Some(content);
         if !same {
             self.text = None;

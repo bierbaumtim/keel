@@ -1,5 +1,6 @@
 //! Adding a repository that is not there yet: by cloning or `git init`.
 
+use crate::view::style::{Lucide, icon};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -221,6 +222,7 @@ impl Keel {
             .child(
                 h_flex().child(
                     Button::new("clone-pick")
+                        .icon(icon(Lucide::FolderOpen))
                         .label(t!("choose_folder").to_string())
                         .disabled(running)
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -250,6 +252,7 @@ impl Keel {
                     )
                     .child(
                         Button::new("clone-run")
+                            .icon(icon(Lucide::Download))
                             .primary()
                             .label("Clone")
                             .disabled(running || self.git().is_none())

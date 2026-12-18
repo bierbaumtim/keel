@@ -1,3 +1,4 @@
+use crate::view::style::{Lucide, icon};
 use std::ops::Range;
 use std::time::SystemTime;
 
@@ -136,6 +137,7 @@ impl Keel {
             .gap_2()
             .child(
                 Button::new("add")
+                    .icon(icon(Lucide::FolderPlus))
                     .primary()
                     .label(t!("add_folders").to_string())
                     .disabled(self.scanning || self.pending.is_some())
@@ -143,12 +145,14 @@ impl Keel {
             )
             .child(
                 Button::new("clone")
+                    .icon(icon(Lucide::Download))
                     .label(t!("clone_action").to_string())
                     .disabled(self.git().is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.open_clone(window, cx))),
             )
             .child(
                 Button::new("init")
+                    .icon(icon(Lucide::FolderGit2))
                     .label(t!("init_action").to_string())
                     .disabled(self.git().is_none())
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -157,6 +161,7 @@ impl Keel {
             )
             .child(
                 Button::new("rescan")
+                    .icon(icon(Lucide::FolderSync))
                     .label(t!("rescan").to_string())
                     .disabled(
                         self.scanning
@@ -167,12 +172,14 @@ impl Keel {
             )
             .child(
                 Button::new("remove")
+                    .icon(icon(Lucide::Trash))
                     .label(t!("remove", n = checked).to_string())
                     .disabled(checked == 0 || self.running.is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.remove_checked(cx))),
             )
             .child(
                 Button::new("refresh")
+                    .icon(icon(Lucide::RefreshCw))
                     .label(t!("refresh").to_string())
                     .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx))),
             )
@@ -202,6 +209,7 @@ impl Keel {
             .gap_2()
             .child(
                 Button::new("fetch")
+                    .icon(icon(Lucide::CloudDownload))
                     .label(format!("{} ({count})", t!("fetch")))
                     .disabled(!idle)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -221,6 +229,7 @@ impl Keel {
             )
             .child(
                 Button::new("pull")
+                    .icon(icon(Lucide::ArrowDownToLine))
                     .label(format!("{} ({count})", t!("pull")))
                     .disabled(!idle)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -246,6 +255,7 @@ impl Keel {
             .child(div().w(px(220.)).child(Input::new(&self.branch)))
             .child(
                 Button::new("switch")
+                    .icon(icon(Lucide::GitBranch))
                     .label(format!("{} ({count})", t!("switch")))
                     .disabled(!idle || branch.is_empty())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -255,6 +265,7 @@ impl Keel {
             )
             .child(
                 Button::new("submodules")
+                    .icon(icon(Lucide::Package))
                     .label(format!("{} ({count})", t!("update_submodules")))
                     .disabled(!idle)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -267,6 +278,7 @@ impl Keel {
                     .child(format!("{}/{}", running.done, running.total))
                     .child(
                         Button::new("cancel")
+                            .icon(icon(Lucide::X))
                             .label(t!("cancel").to_string())
                             .on_click(cx.listener(|this, _, _, _| this.cancel())),
                     )
@@ -537,6 +549,7 @@ impl Keel {
                         .child(row.entry.path.display().to_string())
                         .children(retry.map(|action| {
                             Button::new("retry")
+                                .icon(icon(Lucide::RotateCw))
                                 .small()
                                 .label(t!("retry").to_string())
                                 .disabled(self.running.is_some())
@@ -572,6 +585,7 @@ impl Keel {
                     .gap_2()
                     .child(
                         Button::new("accept")
+                            .icon(icon(Lucide::Check))
                             .primary()
                             .label(t!("add_selected", n = selected).to_string())
                             .disabled(selected == 0)
@@ -623,7 +637,6 @@ impl Keel {
         if self.scanning {
             lines.push(t!("scanning").into());
         }
-        lines.extend(self.notice.clone());
         let Some(setup) = &self.setup else {
             lines.push(t!("loading_env").into());
             return lines;

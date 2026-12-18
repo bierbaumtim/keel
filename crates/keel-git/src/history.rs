@@ -52,6 +52,10 @@ pub struct Reference {
     /// The branch checked out here.
     pub head: bool,
     pub subject: String,
+    /// When the tag was made, or the commit for everything else.
+    pub time: i64,
+    /// Tagger of an annotated tag, else the commit's author.
+    pub author: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,13 +190,14 @@ impl crate::Git {
             &args(&[
                 "for-each-ref",
                 "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(upstream:short)\
-                 %00%(upstream:trackshort)%00%(HEAD)%00%(symref)%00%(contents:subject)%00",
+                 %00%(upstream:trackshort)%00%(HEAD)%00%(symref)%00%(contents:subject)%00%(creatordate:unix)\
+                 %00%(authorname)%00%(taggername)%00",
                 "refs/heads",
                 "refs/remotes",
                 "refs/tags",
             ]),
         )?;
-        Ok(fields(&output.stdout, 8)
+        Ok(fields(&output.stdout, 11)
             .into_iter()
             .filter_map(|field| {
                 // Records are separated by a newline after the last NUL.
@@ -220,6 +225,13 @@ impl crate::Git {
                     track: field[4].clone(),
                     head: field[5] == "*",
                     subject: field[7].clone(),
+                    time: field[8].parse().unwrap_or_default(),
+                    // An annotated tag names who tagged, anything else who wrote.
+                    author: if field[10].is_empty() {
+                        field[9].clone()
+                    } else {
+                        field[10].clone()
+                    },
                     full,
                 })
             })

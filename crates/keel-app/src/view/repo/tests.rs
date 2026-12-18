@@ -163,6 +163,14 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
     });
     wait(cx, &view, |view| view.content.is_some());
     frame(cx);
+    view.update(cx, |view, cx| {
+        let stash = view.stash_list()[0].oid.clone();
+        view.toggle_commit(stash.clone(), "stash".into(), cx);
+        assert!(view.history.opened.is_none());
+        view.toggle_commit(stash, "stash".into(), cx);
+    });
+    wait(cx, &view, |view| view.content.is_some());
+    frame(cx);
     // Dropping the stash on display closes it.
     view.update(cx, |view, cx| {
         let stash = view.stash_list()[0].clone();
@@ -207,8 +215,30 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
     frame(cx);
     view.update(cx, |view, cx| view.confirmed(cx));
     wait(cx, &view, |view| !view.busy && view.confirm.is_none());
+    git(&repo, &["tag", "v1", &oldest]);
+    view.update(cx, |view, cx| view.refresh(cx));
     view.update(cx, |view, cx| view.show_page(Page::Tags, cx));
-    wait(cx, &view, |view| view.history.opened.is_none());
+    wait(cx, &view, |view| {
+        view.history.opened.is_none()
+            && view.history.hosted.is_some()
+            && view.refs().iter().any(|r| r.name == "v1")
+    });
+    // An unfolded release lists its commits; one opens like in the history.
+    view.update(cx, |view, cx| view.select_tag("v1".into(), cx));
+    wait(cx, &view, |view| {
+        view.history.tag.as_ref().is_some_and(
+            |(_, release)| matches!(&release.commits, Some(Ok(commits)) if !commits.is_empty()),
+        )
+    });
+    view.update(cx, |view, cx| {
+        view.history.release_tab = 1;
+        cx.notify();
+    });
+    frame(cx);
+    view.update(cx, |view, cx| {
+        view.open_commit(oldest.clone(), "one".into(), cx);
+    });
+    wait(cx, &view, |view| view.text.is_some());
     frame(cx);
     std::fs::remove_dir_all(&repo).unwrap();
 }
@@ -574,5 +604,23 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     wait(cx, &view, |view| !view.busy && view.worktrees().len() == 1);
     view.update(cx, |view, cx| view.show_page(Page::Submodules, cx));
     frame(cx);
+    // The explorer shows a file; a second click hides it again.
+    view.update(cx, |view, cx| view.show_page(Page::Files, cx));
+    wait(cx, &view, |view| view.files() == [PathBuf::from("f.txt")]);
+    view.update(cx, |view, cx| view.choose_file("f.txt".into(), cx));
+    wait(cx, &view, |view| view.content.is_some());
+    frame(cx);
+    cx.update(|cx| assert!(view.read(cx).file_view.is_some()));
+    view.update(cx, |view, cx| view.show_file_history("f.txt".into(), cx));
+    wait(cx, &view, |view| view.content.is_some());
+    view.update(cx, |view, cx| view.choose_revision(0, cx));
+    cx.update(|cx| assert!(view.read(cx).content.is_none()));
+    view.update(cx, |view, cx| view.close_inspect(cx));
+    wait(cx, &view, |view| {
+        matches!(view.content, Some(Content::Source(_)))
+    });
+    frame(cx);
+    view.update(cx, |view, cx| view.choose_file("f.txt".into(), cx));
+    cx.update(|cx| assert!(view.read(cx).file.is_none()));
     std::fs::remove_dir_all(&root).unwrap();
 }

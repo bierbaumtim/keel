@@ -1,5 +1,6 @@
 //! Merging, rebasing, cherry-picking and their conflicts.
 
+use crate::view::style::{Lucide, icon};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -342,6 +343,7 @@ impl RepoView {
                 .child(div().flex_1().child(t!("squash_pending").to_string()))
                 .child(
                     Button::new("abort-squash")
+                        .icon(icon(Lucide::X))
                         .small()
                         .danger()
                         .label(t!("abort").to_string())
@@ -394,6 +396,7 @@ impl RepoView {
                 )
                 .child(
                     button("continue", t!("continue").into())
+                        .icon(icon(Lucide::Play))
                         .primary()
                         .disabled(self.busy || conflicts > 0)
                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -401,16 +404,17 @@ impl RepoView {
                         })),
                 )
                 .children((operation != Operation::Merge).then(|| {
-                    button("skip", t!("skip_commit").into()).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    button("skip", t!("skip_commit").into())
+                        .icon(icon(Lucide::SkipForward))
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             this.may_conflict(cx, move |git, repo| {
                                 git.proceed(repo, operation, Proceed::Skip)
                             });
-                        },
-                    ))
+                        }))
                 }))
                 .child(
                     button("abort", t!("abort").into())
+                        .icon(icon(Lucide::X))
                         .danger()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.confirm = Some(Confirm::Abort(operation));
@@ -445,35 +449,43 @@ impl RepoView {
         // Without markers the file may have been settled by hand.
         let settled = conflict.is_none() && read.is_some();
         let chosen = conflict.is_some_and(|c| c.choices.iter().all(Option::is_some));
-        let actions = h_flex()
-            .gap_2()
-            .flex_wrap()
-            .child(
-                button("take-current", t!("take_file", side = current).into())
-                    .disabled(self.busy || dirty)
-                    .on_click(side(false)),
-            )
-            .child(
-                button("take-incoming", t!("take_file", side = incoming).into())
-                    .disabled(self.busy || dirty)
-                    .on_click(side(true)),
-            )
-            .children(self.can_edit(&change).then(|| {
-                button("edit-conflict", t!("edit_by_hand").into()).on_click(
-                    cx.listener(move |this, _, _, cx| this.set_editing(edited.clone(), true, cx)),
+        let actions =
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    button("take-current", t!("take_file", side = current).into())
+                        .icon(icon(Lucide::ArrowLeft))
+                        .disabled(self.busy || dirty)
+                        .on_click(side(false)),
                 )
-            }))
-            .children(chosen.then(|| {
-                button("resolve", t!("save_resolved").into())
-                    .primary()
-                    .on_click(cx.listener(|this, _, _, cx| this.resolve_file(cx)))
-            }))
-            .children(settled.then(|| {
-                let change = change.clone();
-                button("mark-resolved", t!("mark_resolved").into()).on_click(
-                    cx.listener(move |this, _, _, cx| this.stage(vec![change.clone()], cx)),
+                .child(
+                    button("take-incoming", t!("take_file", side = incoming).into())
+                        .icon(icon(Lucide::ArrowRight))
+                        .disabled(self.busy || dirty)
+                        .on_click(side(true)),
                 )
-            }));
+                .children(self.can_edit(&change).then(|| {
+                    button("edit-conflict", t!("edit_by_hand").into())
+                        .icon(icon(Lucide::Pencil))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_editing(edited.clone(), true, cx)
+                        }))
+                }))
+                .children(chosen.then(|| {
+                    button("resolve", t!("save_resolved").into())
+                        .icon(icon(Lucide::Check))
+                        .primary()
+                        .on_click(cx.listener(|this, _, _, cx| this.resolve_file(cx)))
+                }))
+                .children(settled.then(|| {
+                    let change = change.clone();
+                    button("mark-resolved", t!("mark_resolved").into())
+                        .icon(icon(Lucide::Check))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.stage(vec![change.clone()], cx)),
+                        )
+                }));
 
         let muted = cx.theme().muted_foreground;
         let code = |text: &[u8]| {
@@ -746,6 +758,7 @@ impl RepoView {
                     )
                     .child(
                         Button::new("merge-run")
+                            .icon(icon(Lucide::GitMerge))
                             .primary()
                             .label("Merge")
                             .disabled(!possible || self.busy)
@@ -776,11 +789,11 @@ impl RepoView {
                         this.set_action(index, action, window, cx);
                     }))
                 });
-                let arrow = |id: &'static str, label: &'static str, to: Option<usize>| {
+                let arrow = |id: &'static str, sign: Lucide, to: Option<usize>| {
                     Button::new((id, index))
                         .xsmall()
                         .ghost()
-                        .label(label)
+                        .icon(icon(sign))
                         .disabled(to.is_none())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(to) = to {
@@ -805,8 +818,12 @@ impl RepoView {
                     .child(
                         h_flex()
                             .gap_1()
-                            .child(arrow("up", "↑", index.checked_sub(1)))
-                            .child(arrow("down", "↓", (index + 1 < count).then_some(index + 1)))
+                            .child(arrow("up", Lucide::ArrowUp, index.checked_sub(1)))
+                            .child(arrow(
+                                "down",
+                                Lucide::ArrowDown,
+                                (index + 1 < count).then_some(index + 1),
+                            ))
                             .children(actions)
                             .child(step.oid.chars().take(8).collect::<String>())
                             .child(

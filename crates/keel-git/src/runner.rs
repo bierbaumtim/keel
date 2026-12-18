@@ -16,6 +16,7 @@ pub const MIN_VERSION: (u32, u32) = (2, 38);
 /// Prefix the askpass helper puts before the prompt it refused.
 pub const PROMPT_MARKER: &str = "keel-askpass: ";
 
+const HOST_TIMEOUT: Duration = Duration::from_secs(30);
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
 /// For clones and submodules, which may rightly take hours; they can be
@@ -225,6 +226,19 @@ impl Git {
         let mut command = self.command(Some(repo), args);
         let server = self.set_askpass(&mut command, repo)?;
         self.exec_asking(command, input, NETWORK_TIMEOUT, server.as_ref())
+    }
+
+    /// The CLI of a hosting service, with whatever login it already has. Runs
+    /// outside the repository, which therefore cannot configure it.
+    pub(crate) fn host_cli(&self, program: &str, args: &[&str]) -> Result<GitOutput, GitError> {
+        let mut command = Command::new(program);
+        command.envs(self.env.iter().map(|(name, value)| (name, value)));
+        command
+            .current_dir(std::env::temp_dir())
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("NO_COLOR", "1")
+            .args(args);
+        self.exec(command, HOST_TIMEOUT)
     }
 
     /// A command that only touches the repository on disk.

@@ -180,3 +180,19 @@ fn manages_remotes_without_showing_credentials() {
     git.remove_remote(&repo, "mirror").unwrap();
     assert_eq!(git.remotes(&repo).unwrap().len(), 1);
 }
+
+#[test]
+fn tells_when_and_by_whom_a_ref_was_made() {
+    let f = Fixture::new("refdates");
+    let (_, repo) = f.origin_and_clone();
+    let git = f.runner();
+    f.git(&repo, &["tag", "light"]);
+    git.create_tag(&repo, "annotated", "HEAD", "notes").unwrap();
+    let refs = git.references(&repo).unwrap();
+    let find = |name: &str| refs.iter().find(|r| r.name == name).unwrap();
+    for name in ["light", "annotated", "main", "origin/main"] {
+        assert!(find(name).time > 0, "{name}");
+        assert_eq!(find(name).author, "t", "{name}");
+    }
+    assert_eq!(find("annotated").subject, "notes");
+}

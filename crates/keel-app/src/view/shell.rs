@@ -12,16 +12,11 @@ use rust_i18n::t;
 
 use super::Keel;
 use super::repo::{Changed, ListMode, RepoView, Request};
-use super::style::{Tone, canvas, panel, recolor, tone};
+use super::style::{Tone, canvas, panel, recolor, tab_label, tone};
 use crate::config::RepoEntry;
 use crate::model::Row;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Tab {
-    Overview,
-    Settings,
-    Repo(PathBuf),
-}
+pub use crate::config::Tab;
 
 /// Short git state shown behind a repository in the sidebar.
 pub fn badge(row: &Row) -> Vec<(String, Tone)> {
@@ -96,6 +91,8 @@ impl Keel {
     }
 
     fn activated(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        // Saved at once: quitting from the Dock asks nobody.
+        self.save();
         self.refresh_repo_tab(cx);
         cx.notify();
     }
@@ -150,11 +147,15 @@ impl Keel {
                 this.save();
                 cx.notify();
             });
+            // The status bar shows what the tab is doing.
+            let changes = cx.observe(&view, |_, _, cx| cx.notify());
             let requests = cx.subscribe_in(&view, window, |this, view, request, window, cx| {
                 this.requested(view.clone(), request, window, cx);
             });
-            self.repo_tabs
-                .insert(path.clone(), (view, [subscription, list_mode, requests]));
+            self.repo_tabs.insert(
+                path.clone(),
+                (view, [subscription, list_mode, requests, changes]),
+            );
         }
         let view = self.repo_tabs[&path].0.clone();
         let (mode, as_list) = (self.config.pull_mode(), self.config.file_list);
@@ -304,17 +305,116 @@ impl Keel {
                 }
             }))
             .children(self.tabs.iter().enumerate().map(|(index, tab)| {
-                TabItem::new().label(self.tab_title(tab)).suffix(
-                    Button::new(("close", index))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Close)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close_tab(index, window, cx);
-                        })),
+                let title = self.tab_title(tab);
+                TabItem::new().aria_label(title.clone()).child(tab_label(
+                    ("tab-label", index),
+                    title,
+                    index == self.active,
+                    Some(
+                        Button::new(("close", index))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(index, window, cx);
+                            }))
+                            .into_any_element(),
+                    ),
+                    cx,
+                ))
+            }))
+    }
+
+    /// Along the bottom: where the shown repository stands, what is going on,
+    /// and which git does it. A long message opens above it.
+    fn status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let line = match self.tabs.get(self.active) {
+            Some(Tab::Repo(path)) => self
+                .repo_tabs
+                .get(path)
+                .map(|(view, _)| view.read(cx).status_line()),
+            _ => None,
+        };
+        let muted = cx.theme().muted_foreground;
+        let running = match &self.running {
+            Some(running) => Some(format!(
+                "{} {}/{}",
+                t!("running"),
+                running.done,
+                running.total
+            )),
+            None => line
+                .as_ref()
+                .is_some_and(|line| line.busy)
+                .then(|| t!("running").to_string()),
+        };
+        // The window's own trouble first, then what the tab last reported.
+        let message = self
+            .notice
+            .iter()
+            .map(String::as_str)
+            .chain(line.as_ref().map(|line| line.output.trim()))
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let first = message.lines().next().unwrap_or_default().to_owned();
+        let more = message.lines().count().saturating_sub(1);
+        let open = self.message_open && !message.is_empty();
+        let count = |n: u32, arrow: &str, shade: Tone| {
+            let color = if n > 0 { tone(shade, cx) } else { muted };
+            div().text_color(color).child(format!("{arrow}{n}"))
+        };
+        let bar = h_flex()
+            .gap_3()
+            .children(line.as_ref().map(|line| {
+                h_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::BOLD)
+                            .child(line.branch.clone()),
+                    )
+                    .children(line.ahead_behind.map(|(ahead, behind)| {
+                        h_flex()
+                            .gap_1()
+                            .child(count(ahead, "↑", Tone::Good))
+                            .child(count(behind, "↓", Tone::Bad))
+                    }))
+            }))
+            .children(running)
+            .child(
+                div()
+                    .id("status-message")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .cursor_pointer()
+                    .child(match more {
+                        0 => first,
+                        more => format!("{} {first}  (+{more})", if open { "▾" } else { "▸" }),
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.message_open = !this.message_open;
+                        cx.notify();
+                    })),
+            )
+            .child(div().text_color(muted).child(self.footer().join(" · ")));
+        v_flex()
+            .gap_2()
+            .text_sm()
+            .children(open.then(|| {
+                panel(cx).child(
+                    div()
+                        .id("status-full")
+                        .max_h(px(220.))
+                        .overflow_y_scroll()
+                        .child(message),
                 )
             }))
+            .child(panel(cx).py_1().child(bar))
     }
 
     pub(super) fn settings(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -407,13 +507,7 @@ impl Render for Keel {
                     .gap_2()
                     .child(self.tab_bar(cx))
                     .child(v_flex().flex_1().min_h_0().child(content))
-                    .child(
-                        v_flex()
-                            .px_2()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .children(self.footer()),
-                    ),
+                    .child(self.status_bar(cx)),
             )
             .children(self.clone_dialog(cx))
             .children(dialog)

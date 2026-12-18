@@ -1,5 +1,6 @@
 //! Worktrees, submodules, and what one file went through: history and blame.
 
+use crate::view::style::{Lucide, icon};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -107,7 +108,9 @@ impl RepoView {
         self.content = None;
         self.text = None;
         self.content_generation += 1;
-        if let Some((path, area)) = inspect.back {
+        if let Some(path) = self.file.clone() {
+            self.load_chosen(path, cx);
+        } else if let Some((path, area)) = inspect.back {
             self.select(path, area, cx);
         } else if let Some(index) = self.history.opened.as_mut().and_then(|o| o.file.take()) {
             self.open_file(index, cx);
@@ -184,11 +187,17 @@ impl RepoView {
         else {
             return;
         };
-        if *chosen != Some(index) {
-            *chosen = Some(index);
+        // A second click hides the revision again.
+        if *chosen == Some(index) {
+            *chosen = None;
             self.content = None;
             self.text = None;
+            self.content_generation += 1;
+            return cx.notify();
         }
+        *chosen = Some(index);
+        self.content = None;
+        self.text = None;
         let source = Source::Revision {
             base: commit.parents.first().cloned(),
             rev: commit.oid,
@@ -207,6 +216,7 @@ impl RepoView {
             .child(div().flex_1().min_w_0().child(title.to_string()))
             .child(
                 Button::new("close-inspect")
+                    .icon(icon(Lucide::X))
                     .small()
                     .label(t!("close").to_string())
                     .on_click(cx.listener(|this, _, _, cx| this.close_inspect(cx))),
@@ -404,40 +414,43 @@ impl RepoView {
                         .child(tree.path.display().to_string()),
                 )
                 .children((!current && !tree.prunable).then(|| {
-                    small("open-tree", index, t!("open").into()).on_click(cx.listener(
-                        move |_, _, _, cx| {
+                    small("open-tree", index, t!("open").into())
+                        .icon(icon(Lucide::FolderOpen))
+                        .on_click(cx.listener(move |_, _, _, cx| {
                             if let Some(main) = main.clone() {
                                 cx.emit(Request::OpenWorktree {
                                     path: open.clone(),
                                     main,
                                 });
                             }
-                        },
-                    ))
+                        }))
                 }))
                 .children((!tree.main).then(|| {
                     let label = if is_locked { t!("unlock") } else { t!("lock") };
-                    small("lock-tree", index, label.into()).on_click(cx.listener(
-                        move |this, _, _, cx| {
+                    small("lock-tree", index, label.into())
+                        .icon(icon(Lucide::Lock))
+                        .on_click(cx.listener(move |this, _, _, cx| {
                             let path = locked.clone();
                             this.act(
                                 cx,
                                 move |git, repo| git.lock_worktree(repo, &path, !is_locked),
                                 |_, _, _| {},
                             );
-                        },
-                    ))
+                        }))
                 }))
                 .children((!tree.main && !current && !tree.prunable).then(|| {
-                    small("remove-tree", index, t!("delete").into()).on_click(cx.listener(
-                        move |_, _, _, cx| cx.emit(Request::RemoveWorktree(removed.clone())),
-                    ))
+                    small("remove-tree", index, t!("delete").into())
+                        .icon(icon(Lucide::Trash))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(Request::RemoveWorktree(removed.clone()))
+                        }))
                 }))
         });
         let actions = h_flex()
             .gap_2()
             .child(
                 Button::new("new-worktree")
+                    .icon(icon(Lucide::Plus))
                     .small()
                     .label(t!("new_worktree").to_string())
                     .disabled(self.busy)
@@ -447,6 +460,7 @@ impl RepoView {
             )
             .child(
                 Button::new("prune-worktrees")
+                    .icon(icon(Lucide::BrushCleaning))
                     .small()
                     .label(t!("prune_worktrees").to_string())
                     .disabled(self.busy || !list.iter().any(|tree| tree.prunable))
@@ -490,6 +504,7 @@ impl RepoView {
                 )
                 .children((module.state != SubmoduleState::Missing).then(|| {
                     Button::new(("open-module", index))
+                        .icon(icon(Lucide::FolderOpen))
                         .xsmall()
                         .label(t!("open_as_repo").to_string())
                         .on_click(cx.listener(move |_, _, _, cx| {
@@ -504,6 +519,7 @@ impl RepoView {
             .child(
                 h_flex().child(
                     Button::new("update-submodules")
+                        .icon(icon(Lucide::RefreshCw))
                         .small()
                         .label(t!("update_submodules").to_string())
                         .disabled(self.busy || list.is_empty())

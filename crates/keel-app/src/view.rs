@@ -9,7 +9,7 @@ mod tests;
 mod viewer;
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -87,14 +87,37 @@ pub struct Keel {
     /// Passphrases ssh is waiting for.
     prompts: prompt::Prompts,
     notice: Option<String>,
+    /// The status bar's message is shown in full.
+    message_open: bool,
     /// Open tabs and the one shown.
     tabs: Vec<shell::Tab>,
     active: usize,
     /// State of the open repository tabs.
-    repo_tabs: std::collections::HashMap<PathBuf, (Entity<repo::RepoView>, [Subscription; 3])>,
+    repo_tabs: std::collections::HashMap<PathBuf, (Entity<repo::RepoView>, [Subscription; 4])>,
     filter: Entity<InputState>,
     branch: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The tabs of last time and the one that was shown, without the folders that
+/// are gone since.
+fn restore_tabs(config: &Config, there: impl Fn(&Path) -> bool) -> (Vec<shell::Tab>, usize) {
+    let mut tabs: Vec<shell::Tab> = Vec::new();
+    for tab in &config.tabs {
+        let gone = matches!(tab, shell::Tab::Repo(path) if !there(path));
+        if !gone && !tabs.contains(tab) {
+            tabs.push(tab.clone());
+        }
+    }
+    if tabs.is_empty() {
+        tabs.push(shell::Tab::Overview);
+    }
+    let active = config
+        .tabs
+        .get(config.active_tab)
+        .and_then(|shown| tabs.iter().position(|tab| tab == shown))
+        .unwrap_or_default();
+    (tabs, active)
 }
 
 impl Keel {
@@ -155,6 +178,8 @@ impl Keel {
         })
         .detach();
 
+        let (tabs, active) = restore_tabs(&config, |path| path.is_dir());
+
         let mut this = Self {
             setup: None,
             rows: config.repos.iter().cloned().map(Row::new).collect(),
@@ -171,8 +196,9 @@ impl Keel {
             clone: None,
             prompts,
             notice,
-            tabs: vec![shell::Tab::Overview],
-            active: 0,
+            message_open: false,
+            tabs,
+            active,
             repo_tabs: Default::default(),
             filter,
             branch,
@@ -202,6 +228,8 @@ impl Keel {
 
     fn save(&mut self) {
         self.config.repos = self.rows.iter().map(|row| row.entry.clone()).collect();
+        self.config.tabs = self.tabs.clone();
+        self.config.active_tab = self.active;
         if let Some(path) = &self.config_path
             && let Err(error) = self.config.save(path)
         {

@@ -130,3 +130,38 @@ fn makes_a_folder_a_repository_and_keeps_its_files() {
     assert!(git.snapshot(&repo).is_ok());
     assert!(git.init_repository(&f.root.join("missing")).is_err());
 }
+
+#[test]
+fn tells_what_a_release_brought() {
+    let f = Fixture::new("release");
+    let (_, repo) = f.origin_and_clone();
+    let git = f.runner();
+    f.git(&repo, &["tag", "v1.0.0"]);
+    f.write(&repo, "CHANGELOG.md", "## 1.1.0\n- new thing\n");
+    f.git(&repo, &["add", "."]);
+    f.git(&repo, &["commit", "-qm", "second"]);
+    f.git(&repo, &["tag", "-am", "release", "v1.1.0"]);
+
+    let commits = git.release_commits(&repo, "v1.1.0", 10).unwrap();
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].subject, "second");
+    assert!(!git.release_commits(&repo, "v1.0.0", 10).unwrap().is_empty());
+    let entry = git.changelog_entry(&repo, "v1.1.0").unwrap();
+    assert_eq!(entry.text, "- new thing");
+    assert!(git.changelog_entry(&repo, "v1.0.0").is_none());
+    // A folder as origin names no server to ask.
+    assert!(git.hosted_releases(&repo).unwrap().is_empty());
+}
+
+#[test]
+fn lists_the_files_of_the_working_tree() {
+    let f = Fixture::new("files");
+    let (_, repo) = f.origin_and_clone();
+    let git = f.runner();
+    f.write(&repo, ".gitignore", "skipped\n");
+    f.write(&repo, "skipped", "x");
+    f.write(&repo, "new", "x");
+    let files = git.files(&repo).unwrap();
+    let has = |name: &str| files.iter().any(|path| path.as_os_str() == name);
+    assert!(has("new") && has(".gitignore") && !has("skipped"));
+}

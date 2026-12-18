@@ -1,7 +1,10 @@
 //! The floating containers and the colours that say what state something is in.
 
+pub use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::Icon;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use keel_git::Kind;
 
@@ -75,6 +78,42 @@ pub fn recolor(cx: &mut App) {
     });
 }
 
+pub fn icon(name: Lucide) -> Icon {
+    Icon::new(name)
+}
+
+/// What a segmented tab shows. Under the pointer it takes the shape the
+/// selected tab has, so it has to reach to the tab's edges.
+pub fn tab_label(
+    id: (&'static str, usize),
+    label: String,
+    selected: bool,
+    after: Option<AnyElement>,
+    cx: &App,
+) -> Stateful<Div> {
+    let lit = gray(if cx.theme().mode.is_dark() {
+        0.22
+    } else {
+        0.86
+    });
+    // The tab's own padding, and the radius of its selection.
+    let edge = rems(0.75);
+    let radius = (cx.theme().radius_lg - px(2.)).max(px(0.));
+    div()
+        .id(id)
+        .h_full()
+        .flex()
+        .items_center()
+        .gap_1()
+        .mx(rems(-0.75))
+        .pl(edge)
+        .pr(if after.is_some() { rems(0.25) } else { edge })
+        .rounded(radius)
+        .when(!selected, |tab| tab.hover(move |tab| tab.bg(lit)))
+        .child(label)
+        .children(after)
+}
+
 /// A container that floats on the window's background.
 pub fn panel(cx: &App) -> Div {
     v_flex()
@@ -87,6 +126,14 @@ pub fn panel(cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn has_the_icons_it_names_and_those_of_the_components() {
+        use gpui_kit::AssetSource as _;
+        let has = |path: &str| gpui_kit::assets::AllAssets.load(path).unwrap().is_some();
+        assert!(has(&super::Lucide::GitMerge.path()));
+        assert!(has("icons/close.svg"));
+    }
+
     // Not `super::*`: its `test` would shadow the one the macro expands to.
     use super::{canvas, gray, recolor};
     use gpui_kit::component::ActiveTheme as _;

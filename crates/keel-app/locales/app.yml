@@ -689,3 +689,33 @@ clone_needs:
 init_action:
   en: 'Init…'
   de: 'Init…'
+hide_list:
+  en: 'Hide list'
+  de: 'Liste einklappen'
+show_list:
+  en: 'Show list'
+  de: 'Liste ausklappen'
+reload_releases:
+  en: 'Reload releases'
+  de: 'Releases neu laden'
+release_notes:
+  en: 'Release notes'
+  de: 'Release Notes'
+commits:
+  en: 'Commits'
+  de: 'Commits'
+no_release_notes:
+  en: 'No release notes. The commits are in the other tab.'
+  de: 'Keine Release Notes. Die Commits stehen im anderen Reiter.'
+select_tag:
+  en: 'Select a tag.'
+  de: 'Wähle einen Tag aus.'
+page_files:
+  en: 'Files'
+  de: 'Dateien'
+file_missing:
+  en: 'The file is gone.'
+  de: 'Die Datei ist nicht mehr da.'
+select_stash:
+  en: 'Select a stash.'
+  de: 'Wähle einen Stash aus.'

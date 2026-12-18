@@ -1,10 +1,12 @@
+use crate::view::style::{Lucide, icon};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffLinePosition, DiffSide};
-use gpui_kit::component::input::Textarea;
+use gpui_kit::component::input::{Editor, Textarea};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -15,7 +17,7 @@ use super::history::Page;
 use super::tree::{self, List, Node};
 use super::{Confirm, ListMode, RepoView};
 use crate::view::style::{Tone, kind_color, panel, tone};
-use crate::view::viewer::{Content, Picture, hex_row};
+use crate::view::viewer::{Content, Picture, Side, hex_marks, hex_row};
 
 const ROW_HEIGHT: f32 = 28.;
 const LIST_WIDTH: f32 = 340.;
@@ -89,7 +91,7 @@ impl RepoView {
     /// The files of a list, as a tree or one below the other.
     pub(super) fn tree_rows(&self, list: List, paths: &[&Path]) -> Vec<tree::Row> {
         tree::rows(paths, self.as_list, &|path| {
-            self.closed.contains(&(list, path.to_path_buf()))
+            self.closed.contains(&(list, path.to_path_buf())) != (list == List::Files)
         })
     }
 
@@ -134,6 +136,11 @@ impl RepoView {
             .xsmall()
             .ghost()
             .label(label.to_string())
+            .icon(icon(if self.as_list {
+                Lucide::ListTree
+            } else {
+                Lucide::List
+            }))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.as_list = !this.as_list;
                 cx.emit(ListMode(this.as_list));
@@ -173,21 +180,29 @@ impl RepoView {
             }))
             .child(div().flex_1())
             .children(self.busy.then(|| t!("running").to_string()))
-            .child(button("repo-fetch", t!("fetch").into()).on_click(
-                cx.listener(|this, _, _, cx| this.run(Action::Fetch { prune: true }, cx)),
-            ))
             .child(
-                button("repo-pull", t!("pull").into()).on_click(
-                    cx.listener(|this, _, _, cx| this.run(Action::Pull(this.pull_mode), cx)),
-                ),
+                button("repo-fetch", t!("fetch").into())
+                    .icon(icon(Lucide::CloudDownload))
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.run(Action::Fetch { prune: true }, cx)),
+                    ),
+            )
+            .child(
+                button("repo-pull", t!("pull").into())
+                    .icon(icon(Lucide::ArrowDownToLine))
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.run(Action::Pull(this.pull_mode), cx)),
+                    ),
             )
             .child(
                 button("repo-push", t!("push").into())
+                    .icon(icon(Lucide::ArrowUpFromLine))
                     .primary()
                     .on_click(cx.listener(|this, _, _, cx| this.push(false, cx))),
             )
             .child(
                 button("repo-force-push", t!("force_push").into())
+                    .icon(icon(Lucide::CloudUpload))
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.confirm = Some(Confirm::ForcePush);
@@ -196,6 +211,7 @@ impl RepoView {
             )
             .child(
                 Button::new("repo-refresh")
+                    .icon(icon(Lucide::RefreshCw))
                     .small()
                     .label(t!("refresh").to_string())
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
@@ -266,7 +282,7 @@ impl RepoView {
                         Button::new(("discard", index))
                             .xsmall()
                             .ghost()
-                            .label("↺")
+                            .icon(icon(Lucide::Undo2))
                             .tooltip(t!("discard").to_string())
                             .disabled(self.busy)
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -280,7 +296,11 @@ impl RepoView {
                     .children((!conflicted).then(|| {
                         Button::new(("move", index))
                             .xsmall()
-                            .label(if area == Area::Staged { "−" } else { "+" })
+                            .icon(icon(if area == Area::Staged {
+                                Lucide::Minus
+                            } else {
+                                Lucide::Plus
+                            }))
                             .tooltip(if area == Area::Staged {
                                 t!("unstage").to_string()
                             } else {
@@ -337,6 +357,7 @@ impl RepoView {
                     .child(div().flex_1())
                     .child(
                         Button::new("commit")
+                            .icon(icon(Lucide::GitCommitHorizontal))
                             .primary()
                             .label(t!("commit").to_string())
                             .disabled(self.busy || empty || !(staged || self.amend))
@@ -417,6 +438,7 @@ impl RepoView {
             )
             .children(past.then(|| {
                 Button::new("file-history")
+                    .icon(icon(Lucide::RotateCcwClock))
                     .xsmall()
                     .ghost()
                     .label(t!("file_history").to_string())
@@ -426,6 +448,7 @@ impl RepoView {
             }))
             .children(past.then(|| {
                 Button::new("blame")
+                    .icon(icon(Lucide::UserSearch))
                     .xsmall()
                     .ghost()
                     .label("Blame")
@@ -447,6 +470,7 @@ impl RepoView {
                     .gap_2()
                     .child(
                         Button::new("save")
+                            .icon(icon(Lucide::Save))
                             .small()
                             .primary()
                             .label(t!("save").to_string())
@@ -456,6 +480,7 @@ impl RepoView {
                     )
                     .child(
                         Button::new("drop-edits")
+                            .icon(icon(Lucide::Undo2))
                             .small()
                             .ghost()
                             .label(t!("drop_edits").to_string())
@@ -484,6 +509,10 @@ impl RepoView {
                 let lines = lines.clone();
                 Button::new("lines")
                     .small()
+                    .icon(icon(match area {
+                        Area::Staged => Lucide::Minus,
+                        Area::Unstaged => Lucide::Plus,
+                    }))
                     .label(match area {
                         Area::Staged => t!("unstage_lines", n = lines.len()).to_string(),
                         Area::Unstaged => t!("stage_lines", n = lines.len()).to_string(),
@@ -496,6 +525,7 @@ impl RepoView {
             .children(
                 (text && by_line && area == Area::Unstaged && !untracked).then(|| {
                     Button::new("discard-lines")
+                        .icon(icon(Lucide::Undo2))
                         .small()
                         .ghost()
                         .label(t!("discard_lines").to_string())
@@ -655,54 +685,50 @@ impl RepoView {
             .into_any_element()
     }
 
+    /// A hex dump; of a changed file both versions in one, the differences lit.
     fn hex(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(Content::Binary { old, new }) = &self.content else {
             return div().into_any_element();
         };
-        let shown = match (old, new) {
-            (Some(old), _) if self.hex_old => old.clone(),
-            (_, Some(new)) => new.clone(),
-            (Some(old), None) => old.clone(),
+        let size = |bytes: &Arc<Vec<u8>>| file_size(bytes.len());
+        let (summary, old, new) = match (old, new) {
+            (Some(old), Some(new)) => (
+                format!("{} {} → {} {}", t!("old"), size(old), t!("new"), size(new)),
+                old.clone(),
+                new.clone(),
+            ),
+            (Some(one), None) | (None, Some(one)) => (size(one), one.clone(), one.clone()),
             (None, None) => return div().into_any_element(),
         };
-        let both = old.is_some() && new.is_some();
-        let version = |id: &'static str, label: String, old: bool| {
-            let button = Button::new(id).xsmall().label(label);
-            let button = if self.hex_old == old {
-                button.primary()
-            } else {
-                button
-            };
-            button.on_click(cx.listener(move |this, _, _, cx| {
-                this.hex_old = old;
-                cx.notify();
-            }))
-        };
-        let size = |bytes: &Option<std::sync::Arc<Vec<u8>>>| {
-            bytes
-                .as_ref()
-                .map(|bytes| file_size(bytes.len()))
-                .unwrap_or_default()
-        };
-        let rows = shown.len().div_ceil(16);
+        let rows = self.hex_rows.clone();
+        let (removed, added) = (tone(Tone::Bad, cx), tone(Tone::Good, cx));
         v_flex()
             .size_full()
             .gap_2()
+            .child(summary)
             .child(
-                h_flex()
-                    .gap_2()
-                    .children(both.then(|| {
-                        version("hex-old", format!("{} ({})", t!("old"), size(old)), true)
-                    }))
-                    .children(both.then(|| {
-                        version("hex-new", format!("{} ({})", t!("new"), size(new)), false)
-                    }))
-                    .children((!both).then(|| file_size(shown.len()))),
-            )
-            .child(
-                uniform_list("hex", rows, move |range: Range<usize>, _, _| {
+                uniform_list("hex", rows.len(), move |range: Range<usize>, _, _| {
                     range
-                        .map(|row| div().whitespace_nowrap().child(hex_row(&shown, row)))
+                        .filter_map(|index| rows.get(index))
+                        .map(|&(row, side)| {
+                            let (sign, bytes, other, color) = match side {
+                                Side::Same => ("  ", &new, &new, None),
+                                Side::Old => ("- ", &old, &new, Some(removed)),
+                                Side::New => ("+ ", &new, &old, Some(added)),
+                            };
+                            let marks = hex_marks(bytes, other, row).into_iter().map(|at| {
+                                let lit = HighlightStyle {
+                                    background_color: color.map(|color| color.opacity(0.45)),
+                                    ..Default::default()
+                                };
+                                (at.start + sign.len()..at.end + sign.len(), lit)
+                            });
+                            let text = format!("{sign}{}", hex_row(bytes, row));
+                            div()
+                                .whitespace_nowrap()
+                                .when_some(color, |line, color| line.bg(color.opacity(0.12)))
+                                .child(StyledText::new(text).with_highlights(marks))
+                        })
                         .collect()
                 })
                 .flex_1()
@@ -714,7 +740,10 @@ impl RepoView {
 
     pub(super) fn viewer(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.content {
-            None if self.selected.is_some() || self.history.shown_path().is_some() => {
+            None if self.selected.is_some()
+                || self.file.is_some()
+                || self.history.shown_path().is_some() =>
+            {
                 self.note("…".into(), cx)
             }
             None => self.note(t!("pick_file").into(), cx),
@@ -725,6 +754,14 @@ impl RepoView {
             }
             Some(Content::Binary { .. }) => self.hex(cx),
             Some(Content::Text(_)) => self.diff(cx),
+            Some(Content::Source(_)) => match &self.file_view {
+                Some(state) => Editor::new(state)
+                    .readonly(true)
+                    .bordered(false)
+                    .size_full()
+                    .into_any_element(),
+                None => self.note("…".into(), cx),
+            },
         }
     }
 
@@ -831,6 +868,7 @@ impl RepoView {
 impl Render for RepoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_editor(window, cx);
+        self.ensure_file_view(window, cx);
         // After a merge or squash git has a message ready.
         // A rebase keeps its own messages, so there is nothing to edit there.
         if let Some(state) = &self.state {
@@ -868,8 +906,9 @@ impl Render for RepoView {
         let page = match self.history.page {
             Page::Changes => self.changes_page(cx),
             Page::History => self.history_page(cx),
+            Page::Files => self.files_page(cx),
             Page::Branches => floating(self.branches_page(cx), cx),
-            Page::Tags => floating(self.tags_page(cx), cx),
+            Page::Tags => self.tags_page(cx),
             Page::Stashes => self.stashes_page(cx),
             Page::Remotes => floating(self.remotes_page(cx), cx),
             Page::Worktrees => self.worktrees_page(cx),
@@ -890,17 +929,6 @@ impl Render for RepoView {
             .children(self.operation_bar(cx))
             .children(error.map(|error| div().text_color(cx.theme().danger).child(error)))
             .child(div().flex_1().min_h_0().child(page))
-            .children((!self.output.is_empty()).then(|| {
-                panel(cx).child(
-                    div()
-                        .id("repo-output")
-                        .max_h(px(90.))
-                        .overflow_y_scroll()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(self.output.clone()),
-                )
-            }))
             .children(self.merge_dialog(cx))
             .children(self.rebase_dialog(cx))
             .children(self.ask_dialog(cx))

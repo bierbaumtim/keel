@@ -32,6 +32,8 @@ pub enum Content {
         new: Option<Arc<Vec<u8>>>,
     },
     Message(String),
+    /// A file as it is, with nothing to compare it to.
+    Source(String),
 }
 
 fn image_format(path: &Path) -> Option<ImageFormat> {
@@ -91,6 +93,29 @@ pub fn load(
     source: &Source,
 ) -> (Content, Option<Versions>) {
     read(git, repo, change, source).unwrap_or_else(|error| (Content::Message(error), None))
+}
+
+/// Reads a file of the working tree to be looked at. Not on the UI thread.
+pub fn load_file(git: &Git, repo: &Path, path: &Path) -> Content {
+    match git.working_file(repo, path) {
+        Err(error) => Content::Message(error),
+        Ok(None) => Content::Message(rust_i18n::t!("file_missing").into()),
+        Ok(Some(bytes)) => match image_format(path) {
+            Some(format) => Content::Pictures {
+                old: None,
+                new: Some(picture(format, bytes)),
+                patch: None,
+            },
+            None if is_binary(&bytes) => Content::Binary {
+                old: None,
+                new: Some(Arc::new(bytes)),
+            },
+            None if bytes.len() > MAX_PATCH => {
+                Content::Message(rust_i18n::t!("diff_too_large").into())
+            }
+            None => Content::Source(String::from_utf8_lossy(&bytes).into_owned()),
+        },
+    }
 }
 
 fn read(
@@ -192,6 +217,66 @@ fn whole_file(path: &Path, content: &[u8]) -> Vec<u8> {
     patch.into_bytes()
 }
 
+/// Which file a row of the hex comparison shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Same,
+    Old,
+    New,
+}
+
+fn row_of(bytes: &[u8], row: usize) -> &[u8] {
+    let start = (row * 16).min(bytes.len());
+    &bytes[start..(start + 16).min(bytes.len())]
+}
+
+/// The rows of both files compared, a changed one as old then new.
+// shortcut: compares by position, so an insertion shows everything after it as
+// changed; align the bytes if that gets in the way.
+pub fn hex_diff_rows(old: &[u8], new: &[u8]) -> Vec<(usize, Side)> {
+    let mut rows = Vec::new();
+    for row in 0..old.len().max(new.len()).div_ceil(16) {
+        let (before, after) = (row_of(old, row), row_of(new, row));
+        if before == after {
+            rows.push((row, Side::Same));
+            continue;
+        }
+        if !before.is_empty() {
+            rows.push((row, Side::Old));
+        }
+        if !after.is_empty() {
+            rows.push((row, Side::New));
+        }
+    }
+    rows
+}
+
+/// The rows of a dump: compared if there are two versions.
+pub fn hex_rows(old: Option<&Vec<u8>>, new: Option<&Vec<u8>>) -> Vec<(usize, Side)> {
+    match (old, new) {
+        (Some(old), Some(new)) => hex_diff_rows(old, new),
+        (one, other) => {
+            let length = one.or(other).map_or(0, Vec::len);
+            (0..length.div_ceil(16))
+                .map(|row| (row, Side::Same))
+                .collect()
+        }
+    }
+}
+
+/// Where in the text of [`hex_row`] the bytes stand that differ from `other`:
+/// each in the hex column and in the ASCII column.
+pub fn hex_marks(bytes: &[u8], other: &[u8], row: usize) -> Vec<std::ops::Range<usize>> {
+    let (mine, theirs) = (row_of(bytes, row), row_of(other, row));
+    let differs = |i: &usize| mine.get(*i) != theirs.get(*i);
+    let hex = (0..mine.len()).filter(differs).map(|i| {
+        let at = 10 + i * 3 + usize::from(i >= 8);
+        at..at + 2
+    });
+    let ascii = (0..mine.len()).filter(differs).map(|i| 60 + i..61 + i);
+    hex.chain(ascii).collect()
+}
+
 /// One row of a hex dump: offset, bytes, ASCII.
 pub fn hex_row(bytes: &[u8], row: usize) -> String {
     let start = row * 16;
@@ -222,6 +307,26 @@ pub fn hex_row(bytes: &[u8], row: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compares_two_files_row_by_row() {
+        let old: Vec<u8> = (0..40).collect();
+        let mut new = old.clone();
+        new[17] = b'x';
+        new.truncate(33);
+        use Side::*;
+        assert_eq!(
+            hex_diff_rows(&old, &new),
+            [(0, Same), (1, Old), (1, New), (2, Old), (2, New)]
+        );
+        let row = hex_row(&new, 1);
+        let marks = hex_marks(&new, &old, 1);
+        assert_eq!(&row[marks[0].clone()], "78");
+        assert_eq!(&row[marks[1].clone()], "x");
+        // Bytes only one file has are marked there.
+        assert_eq!(hex_marks(&old, &new, 2).len(), 2 * 7);
+        assert_eq!(hex_diff_rows(b"", b"a"), [(0, New)]);
+    }
 
     #[test]
     fn dumps_hex_and_detects_binary() {

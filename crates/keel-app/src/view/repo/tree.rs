@@ -94,6 +94,8 @@ pub enum List {
     Unstaged,
     Revision,
     Merge,
+    /// The explorer, whose folders start closed: the set holds the open ones.
+    Files,
 }
 
 pub type Closed = HashSet<(List, PathBuf)>;

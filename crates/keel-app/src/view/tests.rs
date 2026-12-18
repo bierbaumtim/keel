@@ -244,6 +244,19 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     })
     .unwrap();
     let repo_view = cx.update(|cx| view.read(cx).repo_tabs[&b].0.clone());
+    view.update(cx, |keel, cx| {
+        keel.notice = Some("first\nsecond".into());
+        keel.message_open = true;
+        cx.notify();
+    });
+    frame(cx);
+    let branch = repo_view.clone();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while cx.update(|cx| branch.read(cx).status_line().branch) != "main" {
+        assert!(Instant::now() < deadline, "timed out");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
     repo_view.update(cx, |_, cx| {
         cx.emit(Request::OpenWorktree {
             path: tree.clone(),
@@ -292,6 +305,19 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     })
     .unwrap();
 
+    // The open tabs come back with the next start.
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| {
+            keel.open_tab(Tab::Repo(b.clone()), window, cx)
+        });
+    })
+    .unwrap();
+    let saved = crate::config::Config::load(&config).unwrap();
+    assert_eq!(
+        saved.tabs.get(saved.active_tab),
+        Some(&Tab::Repo(b.clone()))
+    );
+
     view.update(cx, |keel, cx| {
         keel.rows[0].checked = true;
         keel.remove_checked(cx);
@@ -299,4 +325,24 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     frame(cx);
     cx.update(|cx| assert_eq!(view.read(cx).rows.len(), 1));
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn brings_back_the_tabs_whose_folders_are_still_there() {
+    let repo = |name: &str| Tab::Repo(name.into());
+    let restore = |tabs: Vec<Tab>, active_tab: usize| {
+        let config = crate::config::Config {
+            tabs,
+            active_tab,
+            ..Default::default()
+        };
+        super::restore_tabs(&config, |path| path != Path::new("gone"))
+    };
+    let tabs = vec![Tab::Overview, repo("gone"), repo("a"), repo("a")];
+    assert_eq!(
+        restore(tabs.clone(), 2),
+        (vec![Tab::Overview, repo("a")], 1)
+    );
+    assert_eq!(restore(tabs, 1), (vec![Tab::Overview, repo("a")], 0));
+    assert_eq!(restore(Vec::new(), 3), (vec![Tab::Overview], 0));
 }

@@ -31,6 +31,14 @@ impl RepoEntry {
     }
 }
 
+/// A page open in the window.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Tab {
+    Overview,
+    Settings,
+    Repo(PathBuf),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -43,6 +51,9 @@ pub struct Config {
     /// `ff-only`, `merge` or `rebase`.
     pub pull: String,
     pub scan_roots: Vec<PathBuf>,
+    /// The tabs open when the app was left, and the one shown.
+    pub tabs: Vec<Tab>,
+    pub active_tab: usize,
     pub repos: Vec<RepoEntry>,
 }
 
@@ -55,6 +66,8 @@ impl Default for Config {
             file_list: false,
             pull: "ff-only".into(),
             scan_roots: Vec::new(),
+            tabs: Vec::new(),
+            active_tab: 0,
             repos: Vec::new(),
         }
     }
@@ -106,6 +119,8 @@ mod tests {
         let config = Config {
             prune: false,
             pull: "rebase".into(),
+            tabs: vec![Tab::Overview, Tab::Repo("/a b/ü".into())],
+            active_tab: 1,
             repos: vec![RepoEntry {
                 path: "/a b/ü".into(),
                 main: None,
