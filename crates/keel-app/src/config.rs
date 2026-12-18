@@ -85,6 +85,8 @@ pub struct Config {
     /// The same for the servers.
     pub servers_collapsed: bool,
     pub sidebar_hidden: bool,
+    /// The overview shows the servers, not the repositories.
+    pub overview_servers: bool,
     /// `ff-only`, `merge` or `rebase`.
     pub pull: String,
     pub scan_roots: Vec<PathBuf>,
@@ -112,6 +114,7 @@ impl Default for Config {
             repos_collapsed: false,
             servers_collapsed: false,
             sidebar_hidden: false,
+            overview_servers: false,
             pull: "ff-only".into(),
             scan_roots: Vec::new(),
             tabs: Vec::new(),

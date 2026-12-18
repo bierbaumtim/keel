@@ -1,7 +1,7 @@
 //! One server: its processes, its output and the tab that shows them. It
 //! belongs to the app, so closing the tab stops nothing.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::mem;
 use std::ops::Range;
 use std::path::PathBuf;
@@ -87,6 +87,11 @@ pub struct Server {
     /// Ports the output named with `https`.
     secure: BTreeSet<u16>,
     started: Instant,
+    /// Errors and warnings in the output since the start.
+    errors: usize,
+    warnings: usize,
+    /// Build messages counted, as the build repeats them in its summary.
+    diagnostics: HashSet<String>,
     /// Tells the loops of an earlier start to end.
     generation: u64,
     restart: bool,
@@ -109,6 +114,9 @@ impl Server {
             ports: BTreeSet::new(),
             secure: BTreeSet::new(),
             started: Instant::now(),
+            errors: 0,
+            warnings: 0,
+            diagnostics: HashSet::new(),
             generation: 0,
             restart: false,
             turn: 0,
@@ -123,6 +131,16 @@ impl Server {
 
     pub fn ports(&self) -> &BTreeSet<u16> {
         &self.ports
+    }
+
+    /// Since `dotnet run`, while it is running.
+    pub fn uptime(&self) -> Option<Duration> {
+        matches!(self.state, State::Starting | State::Running).then(|| self.started.elapsed())
+    }
+
+    /// Errors and warnings. A hint only: it goes by how lines begin.
+    pub fn issues(&self) -> (usize, usize) {
+        (self.errors, self.warnings)
     }
 
     /// What to ask the system for ports, while there can be any.
@@ -170,6 +188,8 @@ impl Server {
         self.lines.clear();
         self.ports.clear();
         self.secure.clear();
+        (self.errors, self.warnings) = (0, 0);
+        self.diagnostics.clear();
         self.output = Some(channel());
         self.state = State::Waiting;
         cx.notify();
@@ -318,6 +338,10 @@ impl Server {
     }
 
     pub fn restart(&mut self, cx: &mut Context<Self>) {
+        // A bulk restart reaches stopped servers too; they stay stopped.
+        if !self.state.active() {
+            return;
+        }
         if self.task.is_some() {
             self.restart = true;
             self.stop(cx);
@@ -335,6 +359,15 @@ impl Server {
     fn append(&mut self, raw: &str) {
         let line = parse(raw);
         self.secure.extend(secure_ports(&line.text));
+        if let Some((error, build)) = issue(&line.text)
+            && (!build || self.diagnostics.insert(line.text.trim().to_owned()))
+        {
+            if error {
+                self.errors += 1;
+            } else {
+                self.warnings += 1;
+            }
+        }
         // shortcut: once full, a view scrolled up drifts as lines drop off the
         // top; move the offset along if that gets in the way.
         if self.lines.len() == MAX_LINES {
@@ -388,6 +421,22 @@ impl Server {
                 .whitespace_nowrap()
                 .child(StyledText::new(line.text.clone()).with_highlights(marks)),
         )
+    }
+}
+
+/// Whether a line reports an error or a warning, and whether the build said it.
+fn issue(text: &str) -> Option<(bool, bool)> {
+    let start = text.trim_start();
+    if start.starts_with("fail:") || start.starts_with("crit:") {
+        Some((true, false))
+    } else if start.starts_with("warn:") {
+        Some((false, false))
+    } else if text.contains(": error ") {
+        Some((true, true))
+    } else if text.contains(": warning ") {
+        Some((false, true))
+    } else {
+        None
     }
 }
 
@@ -491,5 +540,27 @@ impl Render for Server {
             )
             .child(panel(cx).flex_1().min_h_0().child(console))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui's `test` would shadow the standard one.
+    use super::issue;
+
+    #[test]
+    fn counts_log_levels_and_build_messages() {
+        assert_eq!(issue("fail: Microsoft.X[0]"), Some((true, false)));
+        assert_eq!(issue("warn: Microsoft.X[0]"), Some((false, false)));
+        assert_eq!(
+            issue("a.cs(1,2): error CS1002: ; expected"),
+            Some((true, true))
+        );
+        assert_eq!(
+            issue("a.cs(1,2): warning CS8600: null"),
+            Some((false, true))
+        );
+        assert_eq!(issue("    0 Warning(s)"), None);
+        assert_eq!(issue("info: failed: no"), None);
     }
 }

@@ -887,3 +887,45 @@ restore_tile:
 remove_from_group:
   en: "Remove from group"
   de: "Aus der Gruppe nehmen"
+side_git:
+  en: "Git · %{n} changed"
+  de: "Git · %{n} geändert"
+side_servers:
+  en: "Servers · %{n} running"
+  de: "Server · %{n} laufen"
+overview_git:
+  en: "Overview: Git"
+  de: "Übersicht: Git"
+overview_servers:
+  en: "Overview: Servers"
+  de: "Übersicht: Server"
+figure_running:
+  en: "running"
+  de: "laufen"
+figure_building:
+  en: "building"
+  de: "bauen"
+figure_failed:
+  en: "failed"
+  de: "fehlgeschlagen"
+column_project:
+  en: "Project"
+  de: "Projekt"
+column_state:
+  en: "Status"
+  de: "Status"
+column_ports:
+  en: "Ports"
+  de: "Ports"
+column_uptime:
+  en: "Uptime"
+  de: "Laufzeit"
+column_issues:
+  en: "Errors / warnings"
+  de: "Fehler / Warnungen"
+open_as_group:
+  en: "Open as group"
+  de: "Als Gruppe öffnen"
+no_servers:
+  en: "No projects yet. Add a folder, or drop one here."
+  de: "Noch keine Projekte. Ordner hinzufügen oder hierher ziehen."

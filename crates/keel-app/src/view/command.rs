@@ -37,6 +37,8 @@ pub(super) enum Cmd {
     NewGroup,
     Group(String, ServerAction),
     AddToGroup(String, std::path::PathBuf),
+    /// The overview, with the servers or the repositories.
+    Side(bool),
 }
 
 pub(super) struct Entry {
@@ -151,6 +153,8 @@ impl Keel {
             let label = t!("open_server", name = name).into();
             add(label, None, Cmd::Open(Tab::Server(server.path.clone())));
         }
+        add(t!("overview_git").into(), None, Cmd::Side(false));
+        add(t!("overview_servers").into(), None, Cmd::Side(true));
         add(t!("new_group").into(), None, Cmd::NewGroup);
         for group in &self.config.groups {
             let name = &group.name;
@@ -247,19 +251,27 @@ impl Keel {
             Cmd::AddFolders => {
                 if !self.scanning && self.pending.is_none() {
                     self.open_tab(Tab::Overview, window, cx);
+                    self.show_side(false, cx);
                     self.pick_folders(cx);
                 }
             }
             Cmd::Rescan => {
                 if !self.scanning && self.pending.is_none() {
                     self.open_tab(Tab::Overview, window, cx);
+                    self.show_side(false, cx);
                     self.rescan(cx);
                 }
             }
             Cmd::ToggleRepositories => self.toggle_repositories(cx),
-            // The list of what was found is shown on the overview.
+            // What was found is shown on the servers side of the overview.
             Cmd::Server(path, action) => self.server_action(&path, action, cx),
-            Cmd::NewGroup => self.new_group(window, cx),
+            Cmd::NewGroup => {
+                self.new_group(window, cx);
+            }
+            Cmd::Side(servers) => {
+                self.open_tab(Tab::Overview, window, cx);
+                self.show_side(servers, cx);
+            }
             Cmd::Group(name, action) => self.group_action(&name, action, cx),
             Cmd::AddToGroup(name, path) => self.add_to_group(&name, path, cx),
             Cmd::AddProjects => {
@@ -386,7 +398,11 @@ impl Keel {
                 cx.stop_propagation();
             }
             None if self.tabs.get(self.active) == Some(&Tab::Overview) => {
-                self.overview_key(key, window, cx);
+                if !self.config.overview_servers {
+                    self.overview_key(key, window, cx);
+                } else if self.pending.is_none() {
+                    self.server_overview_key(key, window, cx);
+                }
             }
             None => {}
         }

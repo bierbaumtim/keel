@@ -797,7 +797,7 @@ impl Keel {
     }
 
     /// The repositories a scan found, waiting to be accepted.
-    fn selection(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn selection(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let candidates = self.pending.as_deref().unwrap_or_default();
         let selected = candidates.iter().filter(|c| c.checked).count();
         v_flex()
@@ -896,8 +896,13 @@ impl Keel {
 }
 
 impl Keel {
-    pub(super) fn overview(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let body = if self.pending.is_some() {
+    pub(super) fn git_overview(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        // Projects waiting to be accepted are shown on the other side.
+        let scanned = matches!(
+            self.pending.as_ref().and_then(|all| all.first()),
+            Some(first) if matches!(first.found, Found::Repo(_))
+        );
+        let body = if scanned {
             self.selection(cx).into_any_element()
         } else if self.rows.is_empty() {
             v_flex()

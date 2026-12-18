@@ -2,6 +2,7 @@ mod ansi;
 mod clone;
 mod command;
 mod group;
+mod overview;
 mod prompt;
 mod render;
 mod repo;
@@ -148,6 +149,10 @@ pub struct Keel {
     repo_tabs: std::collections::HashMap<PathBuf, (Entity<repo::RepoView>, [Subscription; 4])>,
     /// Projects that were opened or started, by project file.
     servers: std::collections::HashMap<PathBuf, (Entity<server::Server>, Subscription)>,
+    /// Servers ticked for a bulk action, and the one the keys are on.
+    checked_servers: HashSet<PathBuf>,
+    focused_server: Option<PathBuf>,
+    server_scroll: UniformListScrollHandle,
     /// The server that fills its group's tab for now.
     maximized: Option<PathBuf>,
     /// The group being renamed, and the field for it.
@@ -303,6 +308,9 @@ impl Keel {
             active,
             repo_tabs: Default::default(),
             servers: Default::default(),
+            checked_servers: Default::default(),
+            focused_server: None,
+            server_scroll: UniformListScrollHandle::new(),
             maximized: None,
             renaming: None,
             watching_ports: false,
@@ -645,6 +653,7 @@ impl Keel {
                 this.add(added, cx);
                 if !offered.is_empty() {
                     this.pending = Some(offered);
+                    this.show_side(false, cx);
                 }
                 cx.notify();
             })
@@ -746,6 +755,7 @@ impl Keel {
                     this.notice = Some(t!("no_new_projects").into());
                 } else {
                     this.pending = Some(offered);
+                    this.show_side(true, cx);
                 }
                 cx.notify();
             })
@@ -780,6 +790,7 @@ impl Keel {
             self.close_tab(index, window, cx);
         }
         self.config.servers.retain(|server| server.path != path);
+        self.checked_servers.remove(path);
         for group in &mut self.config.groups {
             group.servers.retain(|server| server != path);
         }

@@ -131,9 +131,12 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
         keel.scan_projects(vec![services.clone()], cx)
     });
     wait(cx, &view, |keel| keel.pending.is_some());
+    // What was found is shown on the side it belongs to.
+    assert!(cx.update(|cx| view.read(cx).config.overview_servers));
     frame(cx);
     view.update(cx, |keel, cx| keel.accept_pending(cx));
     frame(cx);
+    view.update(cx, |keel, cx| keel.show_side(false, cx));
     let saved = crate::config::Config::load(&config).unwrap();
     let names: Vec<String> = saved.servers.iter().map(|s| s.name()).collect();
     assert_eq!(names, ["Api", "Worker"]);
@@ -617,6 +620,7 @@ async fn runs_a_server_and_asks_before_quitting(cx: &mut TestAppContext) {
 # A second project: a service without a port.
 case "$3" in *Worker*) exec sleep 30;; esac
 printf '\033[32minfo\033[0m: listening on https://localhost:{port}\n'
+echo 'warn: something odd'
 /usr/bin/nc -l 127.0.0.1 {port} &
 wait
 "#
@@ -692,7 +696,45 @@ wait
         let server = view.read(cx).servers[&project].0.read(cx);
         assert!(server.text().contains("info: listening"));
         assert_eq!(server.url(port), format!("https://localhost:{port}"));
+        assert_eq!(server.issues(), (0, 1));
+        assert!(server.uptime().is_some());
     });
+
+    // The overview's server side lists it, and the keys tick and open it.
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| {
+            keel.open_tab(crate::config::Tab::Overview, window, cx);
+            keel.show_side(true, cx);
+            keel.server_overview_key("down", window, cx);
+            keel.server_overview_key("space", window, cx);
+            assert!(keel.checked_servers.contains(&project));
+        })
+    })
+    .unwrap();
+    frame(cx);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| {
+            keel.group_servers(window, cx);
+            assert_eq!(
+                keel.config.groups[0].servers,
+                std::slice::from_ref(&project)
+            );
+            let name = keel.config.groups[0].name.clone();
+            keel.delete_group(&name, window, cx);
+            keel.open_tab(crate::config::Tab::Overview, window, cx);
+            keel.server_overview_key("enter", window, cx);
+            assert_eq!(
+                keel.tabs[keel.active],
+                crate::config::Tab::Server(project.clone())
+            );
+        })
+    })
+    .unwrap();
+    assert!(
+        crate::config::Config::load(&root.join("config.toml"))
+            .unwrap()
+            .overview_servers
+    );
 
     cx.update_window(window, |_, _, cx| {
         view.update(cx, |keel, cx| {
@@ -707,6 +749,13 @@ wait
         keel.server_action(&project, ServerAction::Stop, cx)
     });
     until(cx, &|state, ports| state == State::Stopped && ports == 0);
+    view.update(cx, |keel, cx| {
+        keel.server_action(&project, ServerAction::Restart, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(view.read(cx).server_state(&project, cx), State::Stopped);
+    });
     frame(cx);
     view.update(cx, |keel, cx| assert!(keel.may_close(cx)));
 

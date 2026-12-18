@@ -13,6 +13,7 @@ use rust_i18n::t;
 
 use super::Keel;
 use super::server::{Server, State};
+use super::shell::Tab;
 use super::style::{OffIf as _, overlay};
 
 /// Ports are looked for this often while one starts, and every fifth time else.
@@ -114,6 +115,13 @@ impl Keel {
                         .values()
                         .map(|(server, _)| server.clone())
                         .collect();
+                    // The uptimes on the overview move on.
+                    if this.config.overview_servers
+                        && this.tabs.get(this.active) == Some(&Tab::Overview)
+                        && this.running_servers(cx) > 0
+                    {
+                        cx.notify();
+                    }
                     let starting = servers
                         .iter()
                         .any(|server| server.read(cx).state() == State::Starting);

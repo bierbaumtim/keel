@@ -462,7 +462,9 @@ impl Keel {
         let new_group = SidebarMenuItem::new(t!("new_group").to_string())
             .cursor_pointer()
             .icon(IconName::Plus)
-            .on_click(cx.listener(|this, _, window, cx| this.new_group(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.new_group(window, cx);
+            }));
         let groups: Vec<_> = self
             .config
             .groups
@@ -875,8 +877,16 @@ impl Render for Keel {
             .text_color(cx.theme().foreground)
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 if this.pending.is_none() {
+                    // Onto the servers, folders are searched for projects.
+                    let servers = this.config.overview_servers
+                        && this.tabs.get(this.active) == Some(&Tab::Overview);
                     this.open_tab(Tab::Overview, window, cx);
-                    this.add_folders(paths.paths().to_vec(), cx);
+                    if servers {
+                        this.scan_projects(paths.paths().to_vec(), cx);
+                    } else {
+                        this.show_side(false, cx);
+                        this.add_folders(paths.paths().to_vec(), cx);
+                    }
                 }
             }))
             .child(self.title_bar(cx))

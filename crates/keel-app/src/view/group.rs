@@ -37,7 +37,7 @@ impl Keel {
             .find(|group| group.name == name)
     }
 
-    pub(super) fn new_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn new_group(&mut self, window: &mut Window, cx: &mut Context<Self>) -> String {
         let name = (1..)
             .map(|number| t!("group_name", n = number).to_string())
             .find(|name| self.group(name).is_none())
@@ -47,7 +47,8 @@ impl Keel {
             servers: Vec::new(),
         });
         self.config.servers_collapsed = false;
-        self.open_tab(Tab::Group(name), window, cx);
+        self.open_tab(Tab::Group(name.clone()), window, cx);
+        name
     }
 
     pub(super) fn delete_group(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
