@@ -290,7 +290,7 @@ impl Keel {
                     this.open_tab(tab.clone(), window, cx);
                 }))
         };
-        let pages = SidebarMenu::new()
+        let menu = SidebarMenu::new()
             .child(entry(
                 t!("overview").into(),
                 IconName::LayoutDashboard,
@@ -355,13 +355,10 @@ impl Keel {
             .w_full()
             .border_1()
             .rounded_xl()
-            .child(
-                SidebarGroup::new("Keel").child(pages).child(
-                    SidebarMenu::new()
-                        .child(header)
-                        .children(repos.filter(|_| !collapsed)),
-                ),
-            )
+            .child(SidebarGroup::new("Keel").child(
+                // One menu: the group puts no space between two of them.
+                menu.child(header).children(repos.filter(|_| !collapsed)),
+            ))
     }
 
     /// In place of the system's: the window is moved by what has no button.
