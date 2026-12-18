@@ -17,6 +17,7 @@ use rust_i18n::t;
 use super::Keel;
 use super::command::{Cmd, shortcut};
 use super::repo::{Changed, ListMode, RepoView, Request};
+use super::servers::ServerAction;
 use super::style::{Lucide, Panes, Tone, canvas, icon, panel, recolor, split, tab_label, tone};
 use crate::config::RepoEntry;
 use crate::model::Row;
@@ -128,7 +129,12 @@ impl Keel {
             view.read(cx).unsaved().map(|_| (index, view.clone()))
         });
         let Some((index, view)) = unsaved else {
-            return true;
+            if self.running_servers(cx) == 0 {
+                return true;
+            }
+            self.quit_asked = true;
+            cx.notify();
+            return false;
         };
         self.active = index;
         view.update(cx, |view, cx| view.block_close(cx));
@@ -273,6 +279,11 @@ impl Keel {
         match tab {
             Tab::Overview => t!("overview").into(),
             Tab::Settings => t!("settings").into(),
+            Tab::Server(path) => path
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
             Tab::Repo(path) => path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -382,15 +393,66 @@ impl Keel {
             .iter()
             .map(|server| {
                 let (path, view) = (server.path.clone(), view.clone());
+                let state = self.server_state(&path, cx);
+                let port = self
+                    .servers
+                    .get(&path)
+                    .and_then(|(server, _)| server.read(cx).ports().first().copied());
+                let tab = Tab::Server(path.clone());
                 SidebarMenuItem::new(server.name())
+                    .cursor_pointer()
+                    .active(shown == Some(&tab))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_tab(tab.clone(), window, cx);
+                    }))
+                    .suffix({
+                        let (path, view) = (path.clone(), view.clone());
+                        move |_, cx| {
+                            let (action, glyph, label) = if state.active() {
+                                (ServerAction::Stop, Lucide::Square, t!("stop"))
+                            } else {
+                                (ServerAction::Start, Lucide::Play, t!("start"))
+                            };
+                            let (path, view) = (path.clone(), view.clone());
+                            h_flex()
+                                .gap_1()
+                                .text_xs()
+                                .children(port.map(|port| format!(":{port}")))
+                                .children(
+                                    state
+                                        .tone()
+                                        .map(|shade| div().text_color(tone(shade, cx)).child("●")),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "run {}",
+                                        path.display()
+                                    )))
+                                    .cursor_pointer()
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(icon(glyph))
+                                    .accessibility_label(label.to_string())
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            let _ = view.update(cx, |this, cx| {
+                                                this.server_action(&path, action, cx)
+                                            });
+                                        },
+                                    ),
+                                )
+                        }
+                    })
                     // Two projects may have the same name.
                     .id(SharedString::from(path.display().to_string()))
                     .icon(IconName::SquareTerminal)
                     .context_menu(move |menu, _, _| {
                         let (path, view) = (path.clone(), view.clone());
                         menu.item(PopupMenuItem::new(t!("remove").to_string()).on_click(
-                            move |_, _, cx| {
-                                let _ = view.update(cx, |this, cx| this.remove_server(&path, cx));
+                            move |_, window, cx| {
+                                let _ = view
+                                    .update(cx, |this, cx| this.remove_server(&path, window, cx));
                             },
                         ))
                     })
@@ -702,6 +764,15 @@ impl Render for Keel {
                 .into_any_element(),
             Some(Tab::Overview) => self.overview(cx),
             Some(Tab::Settings) => self.settings(cx),
+            Some(Tab::Server(path)) => {
+                let path = path.clone();
+                match self.server(&path, cx) {
+                    Some(server) => server.into_any_element(),
+                    None => div()
+                        .child(t!("loading_env").to_string())
+                        .into_any_element(),
+                }
+            }
             Some(Tab::Repo(path)) => {
                 let path = path.clone();
                 self.repo_content(path, window, cx)
@@ -781,5 +852,6 @@ impl Render for Keel {
             .children(self.palette(cx))
             .children(self.clone_dialog(cx))
             .children(dialog)
+            .children(self.quit_dialog(cx))
     }
 }

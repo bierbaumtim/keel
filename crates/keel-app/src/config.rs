@@ -57,6 +57,8 @@ pub enum Tab {
     Overview,
     Settings,
     Repo(PathBuf),
+    /// A project file.
+    Server(PathBuf),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83,6 +85,8 @@ pub struct Config {
     /// The folders projects were searched in.
     pub server_roots: Vec<PathBuf>,
     pub servers: Vec<ServerEntry>,
+    /// The `dotnet` to use instead of the one on the `PATH`.
+    pub dotnet: Option<String>,
     /// The sizes dragged dividers were left at, the same for every repository.
     pub panes: BTreeMap<String, f32>,
 }
@@ -104,6 +108,7 @@ impl Default for Config {
             repos: Vec::new(),
             server_roots: Vec::new(),
             servers: Vec::new(),
+            dotnet: None,
             panes: BTreeMap::new(),
         }
     }

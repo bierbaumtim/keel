@@ -788,3 +788,66 @@ pull_all:
 toggle_repositories:
   de: "Repository-Liste ein-/ausklappen"
   en: "Show or hide the repository list"
+start:
+  en: "Start"
+  de: "Starten"
+stop:
+  en: "Stop"
+  de: "Stoppen"
+restart:
+  en: "Restart"
+  de: "Neu starten"
+copy_output:
+  en: "Copy output"
+  de: "Ausgabe kopieren"
+clear:
+  en: "Clear"
+  de: "Leeren"
+state_stopped:
+  en: "Stopped"
+  de: "Gestoppt"
+state_building:
+  en: "Building…"
+  de: "Baut …"
+state_starting:
+  en: "Starting…"
+  de: "Startet …"
+state_running:
+  en: "Running"
+  de: "Läuft"
+state_stopping:
+  en: "Stopping…"
+  de: "Stoppt …"
+state_failed:
+  en: "Failed"
+  de: "Fehlgeschlagen"
+state_failed_code:
+  en: "Failed (exit code %{code})"
+  de: "Fehlgeschlagen (Exit-Code %{code})"
+sdk_missing:
+  en: "The .NET SDK could not be run: %{error}"
+  de: "Das .NET SDK lässt sich nicht starten: %{error}"
+sdk_too_old:
+  en: ".NET SDK %{version} is too old, %{min} or later is needed."
+  de: ".NET SDK %{version} ist zu alt, nötig ist mindestens %{min}."
+quit_servers:
+  en: "Servers still running: %{n}. Stop them and quit?"
+  de: "Noch laufende Server: %{n}. Stoppen und beenden?"
+stop_and_quit:
+  en: "Stop and quit"
+  de: "Stoppen und beenden"
+stopping_servers:
+  en: "Stopping the servers…"
+  de: "Server werden gestoppt …"
+start_server:
+  en: "Start %{name}"
+  de: "%{name} starten"
+stop_server:
+  en: "Stop %{name}"
+  de: "%{name} stoppen"
+restart_server:
+  en: "Restart %{name}"
+  de: "%{name} neu starten"
+open_server:
+  en: "Open %{name}"
+  de: "%{name} öffnen"

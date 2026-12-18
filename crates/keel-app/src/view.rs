@@ -1,8 +1,11 @@
+mod ansi;
 mod clone;
 mod command;
 mod prompt;
 mod render;
 mod repo;
+mod server;
+mod servers;
 mod shell;
 mod style;
 #[cfg(test)]
@@ -10,6 +13,7 @@ mod tests;
 mod viewer;
 
 use std::collections::{BTreeMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -39,6 +43,8 @@ const COMMITS: usize = 15;
 pub struct Setup {
     pub git: Git,
     pub env_read: bool,
+    /// The login shell's environment, for programs other than git.
+    pub env: Vec<(OsString, OsString)>,
     pub version: Result<Option<(u32, u32)>, GitError>,
 }
 
@@ -46,11 +52,13 @@ impl Setup {
     pub fn load() -> Self {
         let env = keel_git::login_env();
         let env_read = env.is_some() || cfg!(windows);
-        let git = Git::new(env.unwrap_or_default(), std::env::current_exe().ok());
+        let env = env.unwrap_or_default();
+        let git = Git::new(env.clone(), std::env::current_exe().ok());
         let version = git.version();
         Self {
             git,
             env_read,
+            env,
             version,
         }
     }
@@ -137,6 +145,14 @@ pub struct Keel {
     active: usize,
     /// State of the open repository tabs.
     repo_tabs: std::collections::HashMap<PathBuf, (Entity<repo::RepoView>, [Subscription; 4])>,
+    /// Projects that were opened or started, by project file.
+    servers: std::collections::HashMap<PathBuf, (Entity<server::Server>, Subscription)>,
+    /// The loop that asks for ports is running.
+    watching_ports: bool,
+    /// Asked whether to stop the servers and quit.
+    quit_asked: bool,
+    /// Quits once no server is left.
+    quitting: bool,
     filter: Entity<InputState>,
     branch: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
@@ -147,7 +163,13 @@ pub struct Keel {
 fn restore_tabs(config: &Config, there: impl Fn(&Path) -> bool) -> (Vec<shell::Tab>, usize) {
     let mut tabs: Vec<shell::Tab> = Vec::new();
     for tab in &config.tabs {
-        let gone = matches!(tab, shell::Tab::Repo(path) if !there(path));
+        let gone = match tab {
+            shell::Tab::Repo(path) => !there(path),
+            shell::Tab::Server(path) => {
+                !config.servers.iter().any(|server| &server.path == path) || !there(path)
+            }
+            _ => false,
+        };
         if !gone && !tabs.contains(tab) {
             tabs.push(tab.clone());
         }
@@ -220,6 +242,8 @@ impl Keel {
             }),
             cx.on_app_quit(|this: &mut Self, cx| {
                 this.keep_drafts(cx);
+                // Also when quit from the Dock, which asks nobody.
+                this.stop_servers_now(cx);
                 async {}
             }),
         ];
@@ -244,7 +268,7 @@ impl Keel {
         })
         .detach();
 
-        let (tabs, active) = restore_tabs(&config, |path| path.is_dir());
+        let (tabs, active) = restore_tabs(&config, |path| path.exists());
 
         let mut this = Self {
             setup: None,
@@ -272,6 +296,10 @@ impl Keel {
             tabs,
             active,
             repo_tabs: Default::default(),
+            servers: Default::default(),
+            watching_ports: false,
+            quit_asked: false,
+            quitting: false,
             filter,
             branch,
             _subscriptions: subscriptions,
@@ -735,7 +763,14 @@ impl Keel {
     }
 
     /// Takes a project out of the list; no file is touched.
-    fn remove_server(&mut self, path: &Path, cx: &mut Context<Self>) {
+    fn remove_server(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((server, _)) = self.servers.remove(path) {
+            server.update(cx, |server, cx| server.stop(cx));
+        }
+        let tab = shell::Tab::Server(path.to_owned());
+        if let Some(index) = self.tabs.iter().position(|open| *open == tab) {
+            self.close_tab(index, window, cx);
+        }
         self.config.servers.retain(|server| server.path != path);
         // As with repositories, a folder with nothing left in it is forgotten.
         let servers = &self.config.servers;

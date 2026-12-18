@@ -52,6 +52,34 @@ impl Dotnet {
         }
     }
 
+    /// The major version of the SDK used for `project`, which `global.json`
+    /// may pin. Blocks while `dotnet` answers.
+    pub fn version(&self, project: &Path) -> io::Result<u32> {
+        let mut command = Command::new(&self.program);
+        command
+            .arg("--version")
+            .envs(self.env.iter().map(|(name, value)| (name, value)))
+            .stdin(Stdio::null());
+        if let Some(dir) = project.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            command.current_dir(dir);
+        }
+        #[cfg(windows)]
+        keel_process::isolate(&mut command);
+        let out = command.output()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let major = text
+            .trim()
+            .split('.')
+            .next()
+            .and_then(|part| part.parse().ok());
+        match major {
+            Some(major) if out.status.success() => Ok(major),
+            _ => Err(io::Error::other(
+                String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+            )),
+        }
+    }
+
     /// `output` gets the lines of stdout and stderr as they come.
     pub fn build(&self, project: &Path, output: Sender<String>) -> io::Result<Task> {
         self.start(&["build".as_ref(), project.as_ref()], project, output)

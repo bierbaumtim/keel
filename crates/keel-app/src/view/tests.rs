@@ -90,6 +90,7 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
                     Setup {
                         git,
                         env_read: true,
+                        env: Vec::new(),
                         version,
                     }
                 };
@@ -137,12 +138,15 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     let names: Vec<String> = saved.servers.iter().map(|s| s.name()).collect();
     assert_eq!(names, ["Api", "Worker"]);
     assert_eq!(saved.server_roots.len(), 1);
-    view.update(cx, |keel, cx| {
-        for server in keel.config.servers.clone() {
-            keel.remove_server(&server.path, cx);
-        }
-        assert!(keel.config.server_roots.is_empty());
-    });
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| {
+            for server in keel.config.servers.clone() {
+                keel.remove_server(&server.path, window, cx);
+            }
+            assert!(keel.config.server_roots.is_empty());
+        })
+    })
+    .unwrap();
     assert!(services.join("Api/Api.csproj").exists());
 
     let run = |cx: &mut TestAppContext, action: Action| {
@@ -581,4 +585,127 @@ fn brings_back_the_tabs_whose_folders_are_still_there() {
     );
     assert_eq!(restore(tabs, 1), (vec![Tab::Overview, repo("a")], 0));
     assert_eq!(restore(Vec::new(), 3), (vec![Tab::Overview], 0));
+}
+
+/// A stand-in for the SDK: the "app" is `nc` listening, as a child of its own.
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn runs_a_server_and_asks_before_quitting(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::server::State;
+    use super::servers::ServerAction;
+
+    cx.executor().allow_parking();
+    let root: PathBuf = std::env::temp_dir().join(format!("keel serve {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let project = root.join("Api.csproj");
+    std::fs::write(&project, "").unwrap();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let script = root.join("dotnet");
+    std::fs::write(
+        &script,
+        format!(
+            r#"#!/bin/sh
+[ "$1" = --version ] && {{ echo 8.0.100; exit 0; }}
+[ "$1" = build ] && {{ echo built; exit 0; }}
+printf '\033[32minfo\033[0m: listening on https://localhost:{port}\n'
+/usr/bin/nc -l 127.0.0.1 {port} &
+wait
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = root.join("config.toml");
+    let saved = crate::config::Config {
+        dotnet: Some(script.display().to_string()),
+        server_roots: vec![root.clone()],
+        servers: vec![crate::config::ServerEntry {
+            path: project.clone(),
+            root: root.clone(),
+        }],
+        tabs: vec![crate::config::Tab::Server(project.clone())],
+        ..Default::default()
+    };
+    saved.save(&config).unwrap();
+
+    cx.update(gpui_kit::init);
+    let (window, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let load = || {
+                    let git = Git::new(isolation(), None);
+                    let version = git.version();
+                    Setup {
+                        git,
+                        env_read: true,
+                        env: Vec::new(),
+                        version,
+                    }
+                };
+                cx.new(|cx| Keel::new(Some(config), load, window, cx))
+            })
+        })
+        .await
+        .unwrap();
+    let frame = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    };
+    wait(cx, &view, |keel| keel.setup.is_some());
+    frame(cx);
+    view.update(cx, |keel, cx| {
+        keel.server_action(&project, ServerAction::Start, cx)
+    });
+
+    // The loops sleep on timers, which only pass when the clock is moved.
+    let until = |cx: &mut TestAppContext, wanted: &dyn Fn(State, usize) -> bool| {
+        for _ in 0..600 {
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+            let now = cx.update(|cx| {
+                let keel = view.read(cx);
+                let server = keel.servers[&project].0.read(cx);
+                (server.state(), server.ports().len())
+            });
+            if wanted(now.0, now.1) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!(
+            "server never got there: {}",
+            cx.update(|cx| view.read(cx).servers[&project].0.read(cx).text())
+        );
+    };
+    until(cx, &|state, ports| state == State::Running && ports == 1);
+    frame(cx);
+    cx.update(|cx| {
+        let server = view.read(cx).servers[&project].0.read(cx);
+        assert!(server.text().contains("info: listening"));
+        assert_eq!(server.url(port), format!("https://localhost:{port}"));
+    });
+
+    cx.update_window(window, |_, _, cx| {
+        view.update(cx, |keel, cx| {
+            assert!(!keel.may_close(cx), "a server is running");
+            assert!(keel.quit_asked);
+        })
+    })
+    .unwrap();
+    frame(cx);
+
+    view.update(cx, |keel, cx| {
+        keel.server_action(&project, ServerAction::Stop, cx)
+    });
+    until(cx, &|state, ports| state == State::Stopped && ports == 0);
+    frame(cx);
+    view.update(cx, |keel, cx| assert!(keel.may_close(cx)));
+    std::fs::remove_dir_all(root).unwrap();
 }

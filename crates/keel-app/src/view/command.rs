@@ -8,6 +8,7 @@ use rust_i18n::t;
 
 use super::Keel;
 use super::repo::{RepoView, moved};
+use super::servers::ServerAction;
 use super::style::overlay;
 use crate::config::Tab;
 use crate::model::Line;
@@ -32,6 +33,7 @@ pub(super) enum Cmd {
     ToggleRepositories,
     AddProjects,
     RescanProjects,
+    Server(std::path::PathBuf, ServerAction),
 }
 
 pub(super) struct Entry {
@@ -120,6 +122,21 @@ impl Keel {
         add(t!("add_projects").into(), None, Cmd::AddProjects);
         if !self.config.server_roots.is_empty() {
             add(t!("rescan_projects").into(), None, Cmd::RescanProjects);
+        }
+        for server in &self.config.servers {
+            let name = server.name();
+            let command = |action| Cmd::Server(server.path.clone(), action);
+            if self.server_state(&server.path, cx).active() {
+                let label = t!("stop_server", name = name).into();
+                add(label, None, command(ServerAction::Stop));
+                let label = t!("restart_server", name = name).into();
+                add(label, None, command(ServerAction::Restart));
+            } else {
+                let label = t!("start_server", name = name).into();
+                add(label, None, command(ServerAction::Start));
+            }
+            let label = t!("open_server", name = name).into();
+            add(label, None, Cmd::Open(Tab::Server(server.path.clone())));
         }
         entries
     }
@@ -217,6 +234,7 @@ impl Keel {
             }
             Cmd::ToggleRepositories => self.toggle_repositories(cx),
             // The list of what was found is shown on the overview.
+            Cmd::Server(path, action) => self.server_action(&path, action, cx),
             Cmd::AddProjects => {
                 if !self.scanning && self.pending.is_none() {
                     self.open_tab(Tab::Overview, window, cx);
@@ -250,6 +268,13 @@ impl Keel {
         cx: &mut Context<Self>,
     ) {
         // These dialogs have their own keys and nothing may run behind them.
+        if self.quit_asked {
+            if event.keystroke.key == "escape" && !self.quitting {
+                self.quit_asked = false;
+                cx.notify();
+            }
+            return;
+        }
         if self.clone.is_some() || self.asking() {
             return;
         }
