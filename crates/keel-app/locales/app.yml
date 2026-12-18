@@ -293,6 +293,12 @@ side_by_side:
 as_text:
   en: "As text"
   de: "Als Text"
+preview:
+  en: "Preview"
+  de: "Vorschau"
+sync_scroll:
+  en: "Sync scrolling"
+  de: "Gemeinsam scrollen"
 stage_lines:
   en: "Stage lines (%{n})"
   de: "Zeilen vormerken (%{n})"

@@ -9,6 +9,7 @@ mod graph;
 mod history;
 mod merge;
 mod nav;
+mod preview;
 mod render;
 #[cfg(test)]
 mod tests;
@@ -79,6 +80,8 @@ struct TextDiff {
     /// The path the diff component knows the file by.
     file: SharedString,
     _events: Subscription,
+    /// Of a Markdown file, both versions to show side by side.
+    preview: Option<preview::Preview>,
 }
 
 #[derive(Debug, Clone)]
@@ -158,6 +161,10 @@ pub struct RepoView {
     file_rows: Option<(bool, std::rc::Rc<Vec<tree::Row>>)>,
     /// Markdown is shown as its text, not rendered.
     raw_markdown: bool,
+    /// Diffs of Markdown show the rendered file instead.
+    rendered_diff: bool,
+    /// Whether the two rendered sides scroll together.
+    sync_scroll: bool,
     /// The pending message last put into the commit field.
     prefilled: Option<String>,
     _message_events: Subscription,
@@ -227,6 +234,8 @@ impl RepoView {
             change_rows: None,
             scroll: UniformListScrollHandle::new(),
             raw_markdown: false,
+            rendered_diff: false,
+            sync_scroll: true,
             prefilled: None,
             _message_events: events,
         };
@@ -430,7 +439,7 @@ impl RepoView {
 
     fn show(&mut self, content: Content, cx: &mut Context<Self>) {
         let patch = match &content {
-            Content::Text(patch) => Some(patch.clone()),
+            Content::Text(patch, _) => Some(patch.clone()),
             Content::Pictures { patch, .. } => patch.clone(),
             _ => None,
         };
@@ -458,7 +467,14 @@ impl RepoView {
                         let state = cx.new(|cx| DiffState::new(files, cx).with_mode(mode));
                         // The line actions follow the selection.
                         let events = cx.subscribe(&state, |_, _, _: &DiffEvent, cx| cx.notify());
+                        let preview = match &self.content {
+                            Some(Content::Text(_, Some(rendered))) => {
+                                Some(preview::Preview::new(rendered, &patch, cx))
+                            }
+                            _ => None,
+                        };
                         self.text = Some(TextDiff {
+                            preview,
                             state,
                             patch,
                             file,

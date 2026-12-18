@@ -19,9 +19,14 @@ pub struct Picture {
     pub dimensions: Option<(u32, u32)>,
 }
 
+/// The old and the new text of a Markdown file; an added or deleted one has
+/// only one of them.
+pub type Rendered = [Option<SharedString>; 2];
+
 #[derive(Debug)]
 pub enum Content {
-    Text(Vec<u8>),
+    /// A patch, and of a Markdown file both versions to render.
+    Text(Vec<u8>, Option<Rendered>),
     /// SVG also carries its patch, to be switched to text.
     Pictures {
         old: Option<Picture>,
@@ -68,8 +73,12 @@ fn may_open(url: &str) -> bool {
 /// Rendered Markdown that scrolls on its own. Images from the network are not
 /// loaded: the app has no web client.
 pub fn markdown(id: SharedString, text: SharedString) -> TextView {
-    TextView::markdown(id, text)
-        .selectable(true)
+    document(TextView::markdown(id, text))
+}
+
+/// How every rendered document behaves.
+pub fn document(view: TextView) -> TextView {
+    view.selectable(true)
         .scrollable(true)
         .on_link_click(|url, event, _, cx| {
             // A right click is not a wish to leave.
@@ -224,6 +233,13 @@ fn read(
             None,
         ));
     }
+    let rendered = is_markdown(path).then(|| {
+        [&old, &new].map(|side| {
+            side.as_ref()
+                .filter(|bytes| bytes.len() <= MAX_PATCH)
+                .map(|bytes| String::from_utf8_lossy(bytes).into_owned().into())
+        })
+    });
     let versions = match (source, new) {
         (Source::Work(Area::Unstaged), Some(disk)) => Some(Versions {
             base: old.unwrap_or_default(),
@@ -231,7 +247,7 @@ fn read(
         }),
         _ => None,
     };
-    Ok((Content::Text(patch), versions))
+    Ok((Content::Text(patch, rendered), versions))
 }
 
 /// A file as a patch of unchanged lines.

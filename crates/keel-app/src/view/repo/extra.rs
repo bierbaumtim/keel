@@ -16,7 +16,7 @@ use rust_i18n::t;
 
 use super::history::{Page, Purpose, date};
 use super::render::{LIST_WIDTH, letter};
-use super::{Confirm, RepoView, Source, background};
+use super::{Confirm, Content, RepoView, Source, background};
 use crate::view::style::{Tone, kind_color, panel, split, tone};
 
 /// Commits of one file read at once.
@@ -216,6 +216,10 @@ impl RepoView {
         let head = h_flex()
             .gap_2()
             .child(div().flex_1().min_w_0().child(title.to_string()))
+            .children(
+                matches!(self.content, Some(Content::Text(_, Some(_))))
+                    .then(|| self.preview_toggle(cx).small()),
+            )
             .child(
                 Button::new("close-inspect")
                     .cursor_pointer()

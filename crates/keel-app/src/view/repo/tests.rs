@@ -3,7 +3,8 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::diff::{DiffLineRange, DiffSide};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowOptions};
+use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowOptions, point, px};
+use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent};
 use keel_git::{Area, Git, Line};
 
 use super::super::tests::{git, isolation};
@@ -725,5 +726,76 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
         cx.notify();
     });
     frame(cx);
+    // The diff of a Markdown file carries its text, to be shown rendered.
+    view.update(cx, |view, cx| {
+        view.history.page = Page::Changes;
+        view.select("readme.md".into(), Area::Unstaged, cx);
+    });
+    wait(cx, &view, |view| {
+        matches!(view.content, Some(Content::Text(_, Some(_))))
+    });
+    frame(cx);
+    view.update(cx, |view, cx| {
+        view.rendered_diff = true;
+        cx.notify();
+    });
+    frame(cx);
+    view.update(cx, |view, cx| view.set_split(true, cx));
+    frame(cx);
+    // Two long versions side by side: scrolling one takes the other along.
+    let long = "A paragraph.\n\n".repeat(200);
+    std::fs::write(repo.join("readme.md"), &long).unwrap();
+    git(&repo, &["add", "readme.md"]);
+    git(&repo, &["commit", "-m", "Readme"]);
+    std::fs::write(repo.join("readme.md"), format!("New.\n\n{long}")).unwrap();
+    view.update(cx, |view, cx| {
+        view.selected = None;
+        view.text = None;
+        view.refresh(cx);
+    });
+    wait(cx, &view, |view| {
+        view.changes().iter().any(|change| {
+            change.path == std::path::Path::new("readme.md")
+                && change.unstaged == Some(keel_git::Kind::Modified)
+        })
+    });
+    view.update(cx, |view, cx| {
+        view.select("readme.md".into(), Area::Unstaged, cx)
+    });
+    wait(cx, &view, |view| view.text.is_some());
+    for _ in 0..3 {
+        cx.run_until_parked();
+        frame(cx);
+    }
+    let lists = cx.update(|cx| {
+        let text = view.read(cx).text.as_ref().unwrap();
+        text.preview.as_ref().unwrap().lists(cx).unwrap()
+    });
+    cx.update(|cx| {
+        let text = view.read(cx).text.as_ref().unwrap();
+        assert!(text.preview.as_ref().unwrap().marks_first_new_line(cx));
+    });
+    // The wheel over the old side, with nothing else asking for a new frame.
+    cx.update_window(window, |_, window, cx| {
+        let position = lists[0].viewport_bounds().center();
+        window.dispatch_event(
+            ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(-300.))),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    // Without `refresh`: only what the scroll itself made dirty is drawn again.
+    for _ in 0..3 {
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+    }
+    assert!(lists[0].scroll_px_offset_for_scrollbar().y < px(-100.));
+    assert!(lists[1].scroll_px_offset_for_scrollbar().y < px(-100.));
     std::fs::remove_dir_all(&root).unwrap();
 }

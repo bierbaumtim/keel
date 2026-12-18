@@ -448,7 +448,7 @@ impl RepoView {
             Some(Content::Pictures { patch: Some(_), .. })
         );
         let text = self.text.is_some()
-            && (matches!(self.content, Some(Content::Text(_))) || self.svg_as_text);
+            && (matches!(self.content, Some(Content::Text(..))) || self.svg_as_text);
         let action = match area {
             Area::Staged => Apply::Unstage,
             Area::Unstaged => Apply::Stage,
@@ -458,11 +458,12 @@ impl RepoView {
             .editing()
             .map(|(path, editing)| (path.clone(), editing.dirty));
         let editable = area == Area::Unstaged
-            && matches!(self.content, Some(Content::Text(_)))
+            && matches!(self.content, Some(Content::Text(..)))
             && change.as_ref().is_some_and(|change| self.can_edit(change));
         let edit_path = path.clone();
         // While editing, the diff and what acts on it are not on screen.
-        let text = text && editing.is_none();
+        let preview = editing.is_none() && matches!(self.content, Some(Content::Text(_, Some(_))));
+        let text = text && editing.is_none() && !(preview && self.rendered_diff);
         let by_line = by_line && staging.is_some();
 
         // Only what git already knows has a past.
@@ -563,7 +564,8 @@ impl RepoView {
                     cx.notify();
                 }))
             }))
-            .children(text.then(|| {
+            .children(preview.then(|| self.preview_toggle(cx).small()))
+            .children((text || preview && self.rendered_diff).then(|| {
                 toggle(
                     "split",
                     Lucide::Columns2,
@@ -572,6 +574,19 @@ impl RepoView {
                 )
                 .small()
                 .on_click(cx.listener(|this, _, _, cx| this.set_split(!this.split, cx)))
+            }))
+            .children((preview && self.rendered_diff && self.split).then(|| {
+                toggle(
+                    "sync-scroll",
+                    Lucide::Link,
+                    t!("sync_scroll").into(),
+                    self.sync_scroll,
+                )
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.sync_scroll = !this.sync_scroll;
+                    cx.notify();
+                }))
             }))
             .children((text && by_line).then(|| {
                 let lines = lines.clone();
@@ -609,6 +624,20 @@ impl RepoView {
                         }))
                 }),
             )
+    }
+
+    /// Switches the diff of a Markdown file to the rendered file and back.
+    pub(super) fn preview_toggle(&self, cx: &Context<Self>) -> Button {
+        toggle(
+            "rendered-diff",
+            Lucide::Eye,
+            t!("preview").into(),
+            self.rendered_diff,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.rendered_diff = !this.rendered_diff;
+            cx.notify();
+        }))
     }
 
     fn diff(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -827,7 +856,8 @@ impl RepoView {
                 self.pictures(old.as_ref(), new.as_ref(), cx)
             }
             Some(Content::Binary { .. }) => self.hex(cx),
-            Some(Content::Text(_)) => self.diff(cx),
+            Some(Content::Text(_, Some(sides))) if self.rendered_diff => self.rendered(sides, cx),
+            Some(Content::Text(..)) => self.diff(cx),
             Some(Content::Source(text))
                 if !self.raw_markdown && self.file.as_deref().is_some_and(is_markdown) =>
             {
