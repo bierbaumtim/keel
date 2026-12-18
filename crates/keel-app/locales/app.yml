@@ -305,3 +305,150 @@ confirm_force_push:
 yes_do_it:
   en: "Yes, do it"
   de: "Ja, ausführen"
+page_changes:
+  en: 'Changes (%{n})'
+  de: 'Änderungen (%{n})'
+page_history:
+  en: 'History'
+  de: 'Verlauf'
+page_branches:
+  en: 'Branches'
+  de: 'Branches'
+page_tags:
+  en: 'Tags'
+  de: 'Tags'
+page_stashes:
+  en: 'Stashes (%{n})'
+  de: 'Stashes (%{n})'
+checkout:
+  en: 'Check out (detached)'
+  de: 'Auschecken (detached)'
+branch_here:
+  en: 'Create branch here…'
+  de: 'Hier Branch anlegen…'
+tag_here:
+  en: 'Create tag here…'
+  de: 'Hier Tag anlegen…'
+search_message:
+  en: 'Message'
+  de: 'Text'
+search_author:
+  en: 'Author'
+  de: 'Autor'
+search_path:
+  en: 'Path'
+  de: 'Pfad'
+show_all_refs:
+  en: 'Show all refs (%{n} chosen)'
+  de: 'Alle Refs zeigen (%{n} gewählt)'
+load_more:
+  en: 'Load more'
+  de: 'Mehr laden'
+no_commits:
+  en: 'No commits found.'
+  de: 'Keine Commits gefunden.'
+new_branch:
+  en: 'New branch…'
+  de: 'Neuer Branch…'
+new_from_here:
+  en: 'Branch from…'
+  de: 'Branch davon…'
+rename:
+  en: 'Rename…'
+  de: 'Umbenennen…'
+delete:
+  en: 'Delete'
+  de: 'Löschen'
+graph_hint:
+  en: 'Ticked refs are the only ones shown in the history.'
+  de: 'Angehakte Refs werden als einzige im Verlauf gezeigt.'
+new_tag:
+  en: 'New tag…'
+  de: 'Neuer Tag…'
+new_stash:
+  en: 'Stash changes…'
+  de: 'Änderungen stashen…'
+show:
+  en: 'Show'
+  de: 'Zeigen'
+apply:
+  en: 'Apply'
+  de: 'Anwenden'
+ask_branch:
+  en: 'Name of the new branch'
+  de: 'Name des neuen Branches'
+ask_rename:
+  en: 'New name of the branch'
+  de: 'Neuer Name des Branches'
+ask_upstream:
+  en: 'Upstream branch, e.g. origin/main'
+  de: 'Upstream-Branch, z. B. origin/main'
+ask_tag:
+  en: 'Name of the tag'
+  de: 'Name des Tags'
+ask_stash:
+  en: 'Message (optional)'
+  de: 'Nachricht (optional)'
+tag_message:
+  en: 'Message (empty: lightweight tag)'
+  de: 'Nachricht (leer: einfacher Tag)'
+switch_to_it:
+  en: 'Switch to it'
+  de: 'Gleich dorthin wechseln'
+with_untracked:
+  en: 'Include untracked files'
+  de: 'Neue Dateien mitnehmen'
+confirm_delete_branch:
+  en: 'Delete the branch %{name}?'
+  de: 'Branch %{name} löschen?'
+confirm_force_delete:
+  en: 'Git did not delete %{name} (see the output). Force it with -D? Commits that are not merged anywhere are then lost.'
+  de: 'Git hat %{name} nicht gelöscht (siehe Ausgabe). Mit -D erzwingen? Nicht zusammengeführte Commits gehen dann verloren.'
+confirm_delete_tag:
+  en: 'Delete the tag %{name}? A tag already pushed stays on the remote.'
+  de: 'Tag %{name} löschen? Ein bereits gepushter Tag bleibt auf dem Remote.'
+confirm_drop_stash:
+  en: 'Delete the stash "%{name}"? This cannot be undone.'
+  de: 'Stash „%{name}“ löschen? Das lässt sich nicht rückgängig machen.'
+page_remotes:
+  en: 'Remotes'
+  de: 'Remotes'
+new_remote:
+  en: 'Add remote…'
+  de: 'Remote hinzufügen…'
+change_url:
+  en: 'Change address…'
+  de: 'Adresse ändern…'
+ask_remote_name:
+  en: 'Name of the remote'
+  de: 'Name des Remotes'
+ask_remote_rename:
+  en: 'New name of the remote'
+  de: 'Neuer Name des Remotes'
+ask_remote_url:
+  en: 'Address (URL or path)'
+  de: 'Adresse (URL oder Pfad)'
+revert:
+  en: 'Revert this commit'
+  de: 'Commit rückgängig machen (Revert)'
+reset_soft:
+  en: 'Reset here (soft)…'
+  de: 'Hierher zurücksetzen (soft)…'
+reset_mixed:
+  en: 'Reset here (mixed)…'
+  de: 'Hierher zurücksetzen (mixed)…'
+reset_hard:
+  en: 'Reset here (hard)…'
+  de: 'Hierher zurücksetzen (hard)…'
+confirm_reset_soft:
+  en: 'Move the current branch to "%{subject}"? The changes of the dropped commits stay staged.'
+  de: 'Aktuellen Branch auf „%{subject}“ setzen? Die Änderungen der entfernten Commits bleiben vorgemerkt.'
+confirm_reset_mixed:
+  en: 'Move the current branch to "%{subject}"? Changes stay in the files but are no longer staged.'
+  de: 'Aktuellen Branch auf „%{subject}“ setzen? Die Änderungen bleiben in den Dateien, sind aber nicht mehr vorgemerkt.'
+confirm_reset_hard:
+  en: 'Move the current branch to "%{subject}" and discard all uncommitted changes? Uncommitted work cannot be recovered.'
+  de: 'Aktuellen Branch auf „%{subject}“ setzen und alle nicht committeten Änderungen verwerfen? Nicht Committetes ist danach unwiederbringlich weg.'
+confirm_remove_remote:
+  en: 'Remove the remote %{name}? Its remote-tracking branches and the upstream settings using it are removed too.'
+  de: 'Remote %{name} entfernen? Seine Remote-Tracking-Branches und darauf zeigende Upstream-Einstellungen werden mit entfernt.'

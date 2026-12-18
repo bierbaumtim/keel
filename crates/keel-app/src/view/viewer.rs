@@ -65,20 +65,40 @@ fn picture(format: ImageFormat, bytes: Vec<u8>) -> Picture {
     }
 }
 
-/// Reads what is needed to show `change`. Runs git, so not on the UI thread.
-pub fn load(git: &Git, repo: &Path, change: &Change, area: Area) -> Content {
-    read(git, repo, change, area).unwrap_or_else(Content::Message)
+/// Where the two sides of a changed file come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    Work(Area),
+    /// From `base` (nothing for the first commit) to `rev`.
+    Revision {
+        base: Option<String>,
+        rev: String,
+    },
 }
 
-fn read(git: &Git, repo: &Path, change: &Change, area: Area) -> Result<Content, String> {
+/// Reads what is needed to show `change`. Runs git, so not on the UI thread.
+pub fn load(git: &Git, repo: &Path, change: &Change, source: &Source) -> Content {
+    read(git, repo, change, source).unwrap_or_else(Content::Message)
+}
+
+fn read(git: &Git, repo: &Path, change: &Change, source: &Source) -> Result<Content, String> {
     let path = &change.path;
     let before = change.original.as_deref().unwrap_or(path);
     let (old, new) = if change.submodule {
         (None, None)
     } else {
-        match area {
-            Area::Staged => (git.blob(repo, "HEAD", before)?, git.blob(repo, "", path)?),
-            Area::Unstaged => (
+        match source {
+            Source::Revision { base, rev } => (
+                match base {
+                    Some(base) => git.blob(repo, base, before)?,
+                    None => None,
+                },
+                git.blob(repo, rev, path)?,
+            ),
+            Source::Work(Area::Staged) => {
+                (git.blob(repo, "HEAD", before)?, git.blob(repo, "", path)?)
+            }
+            Source::Work(Area::Unstaged) => (
                 match change.unstaged {
                     Some(Kind::Untracked | Kind::Conflicted) => None,
                     _ => git.blob(repo, "", path)?,
@@ -87,12 +107,17 @@ fn read(git: &Git, repo: &Path, change: &Change, area: Area) -> Result<Content, 
             ),
         }
     };
+    let conflicted =
+        change.unstaged == Some(Kind::Conflicted) && *source == Source::Work(Area::Unstaged);
     let patch = || -> Result<Vec<u8>, String> {
         // There is nothing to compare a conflicted file with yet; show it whole.
-        if change.unstaged == Some(Kind::Conflicted) && area == Area::Unstaged {
+        if conflicted {
             return Ok(Vec::new());
         }
-        git.diff(repo, change, area)
+        match source {
+            Source::Work(area) => git.diff(repo, change, *area),
+            Source::Revision { base, rev } => git.revision_diff(repo, base.as_deref(), rev, change),
+        }
     };
     if let Some(format) = image_format(path) {
         let patch = match format {
@@ -111,7 +136,7 @@ fn read(git: &Git, repo: &Path, change: &Change, area: Area) -> Result<Content, 
             new: new.map(Arc::new),
         });
     }
-    let patch = if change.unstaged == Some(Kind::Conflicted) && area == Area::Unstaged {
+    let patch = if conflicted {
         whole_file(path, new.as_deref().unwrap_or_default())
     } else {
         patch()?

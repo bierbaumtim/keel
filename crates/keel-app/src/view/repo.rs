@@ -1,6 +1,8 @@
 //! The tab of one repository: its changed files, the diff of the selected one,
 //! and committing and pushing.
 
+mod graph;
+mod history;
 mod render;
 #[cfg(test)]
 mod tests;
@@ -11,19 +13,30 @@ use std::thread;
 use gpui_kit::component::diff::{DiffEvent, DiffFile, DiffMode, DiffSide, DiffState};
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
-use keel_git::{Action, Apply, Area, Change, Git, Kind, Line, PullMode, Snapshot, lines_between};
+use keel_git::{
+    Action, Apply, Area, Change, Commit, Git, Kind, Line, PullMode, Reference, Remote, Reset,
+    Search, Snapshot, Stash, lines_between,
+};
 use rust_i18n::t;
 
 use super::render::{action_name, outcome_detail, outcome_name};
-use super::viewer::{self, Content};
+use super::viewer::{self, Content, Source};
 
 /// Something in the repository changed; others may want to read it again.
 pub struct Changed;
+
+/// Commits with their places in the graph.
+type Graphed = (Vec<Commit>, Vec<graph::Row>);
 
 #[derive(Debug)]
 struct State {
     snapshot: Result<Snapshot, String>,
     changes: Result<Vec<Change>, String>,
+    refs: Result<Vec<Reference>, String>,
+    stashes: Result<Vec<Stash>, String>,
+    remotes: Result<Vec<Remote>, String>,
+    /// Only read while the history is shown.
+    commits: Option<Result<Graphed, String>>,
 }
 
 struct TextDiff {
@@ -39,6 +52,15 @@ enum Confirm {
     Discard(Vec<Change>),
     DiscardLines(Vec<u8>, Vec<Line>),
     ForcePush,
+    DeleteBranch(String, bool),
+    DeleteTag(String),
+    DropStash(Stash),
+    Reset {
+        mode: Reset,
+        oid: String,
+        subject: String,
+    },
+    RemoveRemote(String),
 }
 
 pub struct RepoView {
@@ -66,6 +88,7 @@ pub struct RepoView {
     /// Result of the last action.
     output: String,
     confirm: Option<Confirm>,
+    history: history::History,
     _message_events: Subscription,
 }
 
@@ -116,6 +139,7 @@ impl RepoView {
             busy: false,
             output: String::new(),
             confirm: None,
+            history: history::History::new(window, cx),
             _message_events: events,
         };
         this.refresh(cx);
@@ -126,15 +150,39 @@ impl RepoView {
         self.generation += 1;
         let generation = self.generation;
         let (git, path) = (self.git.clone(), self.path.clone());
+        let query = self.history.query(cx);
         background(
             cx,
             move || State {
                 snapshot: git.snapshot(&path),
                 changes: git.changes(&path),
+                refs: git.references(&path),
+                stashes: git.stashes(&path),
+                remotes: git.remotes(&path),
+                commits: query.map(|query| {
+                    let commits = git.log(&path, &query.refs, &query.search, query.limit)?;
+                    // Search results are not connected, so they get no graph.
+                    let rows = if query.search == Search::None {
+                        graph::layout(&commits)
+                    } else {
+                        Vec::new()
+                    };
+                    Ok((commits, rows))
+                }),
             },
             move |this, state, cx| {
                 if this.generation != generation {
                     return;
+                }
+                if let Ok(refs) = &state.refs {
+                    // A deleted branch must not stay selected for the graph.
+                    this.history.retain_shown(refs);
+                }
+                if let Ok(stashes) = &state.stashes
+                    && this.history.retain_opened(stashes)
+                {
+                    this.content = None;
+                    this.text = None;
                 }
                 this.state = Some(state);
                 // The selected file may have moved to the other list or be gone.
@@ -150,6 +198,8 @@ impl RepoView {
                 });
                 match kept {
                     Some((path, area)) => this.select(path, area, cx),
+                    // A commit or stash on display stays as it is.
+                    None if this.history.opened.is_some() => {}
                     None => {
                         this.content = None;
                         this.text = None;
@@ -198,12 +248,16 @@ impl RepoView {
             self.text = None;
         }
         self.selected = selected;
+        self.load(change, Source::Work(area), cx);
+    }
+
+    fn load(&mut self, change: Change, source: Source, cx: &mut Context<Self>) {
         self.content_generation += 1;
         let generation = self.content_generation;
         let (git, repo) = (self.git.clone(), self.path.clone());
         background(
             cx,
-            move || viewer::load(&git, &repo, &change, area),
+            move || viewer::load(&git, &repo, &change, &source),
             move |this, content, cx| {
                 if this.content_generation == generation {
                     this.show(content, cx);
@@ -370,6 +424,23 @@ impl RepoView {
                 self.apply_patch(patch, lines, Apply::Discard, cx)
             }
             Some(Confirm::ForcePush) => self.push(true, cx),
+            Some(Confirm::DeleteBranch(name, force)) => self.delete_branch(name, force, cx),
+            Some(Confirm::DeleteTag(name)) => self.act(
+                cx,
+                move |git, repo| git.delete_tag(repo, &name),
+                |_, _, _| {},
+            ),
+            Some(Confirm::DropStash(stash)) => self.stash("drop", stash, cx),
+            Some(Confirm::Reset { mode, oid, .. }) => self.act(
+                cx,
+                move |git, repo| git.reset(repo, &oid, mode),
+                |_, _, _| {},
+            ),
+            Some(Confirm::RemoveRemote(name)) => self.act(
+                cx,
+                move |git, repo| git.remove_remote(repo, &name),
+                |_, _, _| {},
+            ),
             None => {}
         }
         cx.notify();
@@ -440,6 +511,16 @@ impl RepoView {
             },
             Confirm::DiscardLines(_, lines) => t!("confirm_discard_lines", n = lines.len()),
             Confirm::ForcePush => t!("confirm_force_push"),
+            Confirm::DeleteBranch(name, false) => t!("confirm_delete_branch", name = name),
+            Confirm::DeleteBranch(name, true) => t!("confirm_force_delete", name = name),
+            Confirm::DeleteTag(name) => t!("confirm_delete_tag", name = name),
+            Confirm::DropStash(stash) => t!("confirm_drop_stash", name = stash.message),
+            Confirm::Reset { mode, subject, .. } => match mode {
+                Reset::Soft => t!("confirm_reset_soft", subject = subject),
+                Reset::Mixed => t!("confirm_reset_mixed", subject = subject),
+                Reset::Hard => t!("confirm_reset_hard", subject = subject),
+            },
+            Confirm::RemoveRemote(name) => t!("confirm_remove_remote", name = name),
         }
         .into()
     }

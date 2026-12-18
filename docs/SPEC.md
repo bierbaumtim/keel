@@ -228,7 +228,7 @@ Zielwerte, noch nicht gemessen:
 | M0 | Durchstich: Fenster, Git-Runner, Umgebung, Fetch | Fetch mit bestehender Anmeldung klappt auf macOS **und** Windows |
 | M1 | Repo-Scan, Übersicht, Sammel-Fetch/-Pull/-Branchwechsel | der Multi-Repo-Alltag geht ohne Terminal |
 | M2 | Status, Stagen, Commit, Push, Diff read-only, Bildvorschau und -vergleich, Hex-Viewer | normaler Commit-Ablauf vollständig |
-| M3 | History-Graph, Branches, Tags, Stashes | |
+| M3 | History-Graph, Branches, Tags, Stashes, Reset, Revert, Remote-Verwaltung | |
 | M4 | Editierbarer Diff | |
 | M5 | Merge, Konflikte, interaktiver Rebase, Cherry-Pick | |
 | M6 | Worktrees, Submodule, Blame, Dateihistorie, Clone, Paketierung | lokal installierbare Builds |

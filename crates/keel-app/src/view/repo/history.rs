@@ -1,0 +1,1196 @@
+//! The pages of a repository tab besides the changes: history with its graph,
+//! branches, tags and stashes.
+
+use std::collections::BTreeSet;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use keel_git::{Action, Change, Commit, Head, RefKind, Reference, Remote, Reset, Search, Stash};
+use rust_i18n::t;
+
+use super::render::letter;
+use super::{Confirm, RepoView, Source, background};
+
+const ROW_HEIGHT: f32 = 24.;
+const LANE: f32 = 14.;
+/// Commits loaded at once.
+const PAGE: usize = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    #[default]
+    Changes,
+    History,
+    Branches,
+    Tags,
+    Stashes,
+    Remotes,
+}
+
+const PAGES: [Page; 6] = [
+    Page::Changes,
+    Page::History,
+    Page::Branches,
+    Page::Tags,
+    Page::Stashes,
+    Page::Remotes,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Field {
+    #[default]
+    Message,
+    Author,
+    Path,
+    Hash,
+}
+
+/// What to read for the history.
+pub struct Query {
+    pub refs: Vec<String>,
+    pub search: Search,
+    pub limit: usize,
+}
+
+/// A commit or stash whose files are on display.
+pub struct Opened {
+    pub oid: String,
+    title: String,
+    message: String,
+    /// Each file with the revisions it is compared between.
+    pub files: Vec<(Source, Change)>,
+    pub file: Option<usize>,
+}
+
+/// What a name is being asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Purpose {
+    Branch(String),
+    Rename(String),
+    Upstream(String),
+    Tag(String),
+    Stash,
+    AddRemote,
+    RenameRemote(String),
+    /// New address of the remote.
+    RemoteUrl(String),
+}
+
+pub struct Ask {
+    pub purpose: Purpose,
+    pub name: Entity<InputState>,
+    /// Message of a tag, address of a new remote.
+    pub note: Entity<InputState>,
+    /// Switch to the new branch, or stash untracked files too.
+    option: bool,
+    _enter: Subscription,
+}
+
+pub struct History {
+    pub page: Page,
+    search: Entity<InputState>,
+    field: Field,
+    /// Refs shown in the graph; all if empty.
+    shown: BTreeSet<String>,
+    limit: usize,
+    pub opened: Option<Opened>,
+    pub ask: Option<Ask>,
+    _search_events: Subscription,
+}
+
+impl History {
+    pub fn new(window: &mut Window, cx: &mut Context<RepoView>) -> Self {
+        let search = cx.new(|cx| InputState::new(window, cx));
+        let events = cx.subscribe(&search, |this: &mut RepoView, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.history.limit = PAGE;
+                this.refresh(cx);
+            }
+        });
+        Self {
+            page: Page::default(),
+            search,
+            field: Field::default(),
+            shown: BTreeSet::new(),
+            limit: PAGE,
+            opened: None,
+            ask: None,
+            _search_events: events,
+        }
+    }
+
+    fn search(&self, cx: &App) -> Search {
+        let text = self.search.read(cx).value().trim().to_owned();
+        if text.is_empty() {
+            return Search::None;
+        }
+        match self.field {
+            Field::Message => Search::Message(text),
+            Field::Author => Search::Author(text),
+            Field::Path => Search::Path(text),
+            Field::Hash => Search::Hash(text),
+        }
+    }
+
+    pub fn query(&self, cx: &App) -> Option<Query> {
+        (self.page == Page::History).then(|| Query {
+            refs: self.shown.iter().cloned().collect(),
+            search: self.search(cx),
+            limit: self.limit,
+        })
+    }
+
+    pub fn retain_shown(&mut self, refs: &[Reference]) {
+        self.shown
+            .retain(|full| refs.iter().any(|reference| &reference.full == full));
+    }
+
+    /// Closes a stash that is gone. A commit stays readable without a ref.
+    pub fn retain_opened(&mut self, stashes: &[Stash]) -> bool {
+        let gone = self.page == Page::Stashes
+            && self
+                .opened
+                .as_ref()
+                .is_some_and(|opened| !stashes.iter().any(|stash| stash.oid == opened.oid));
+        if gone {
+            self.opened = None;
+        }
+        gone
+    }
+
+    /// The file of a commit or stash that is shown.
+    pub fn shown_path(&self) -> Option<PathBuf> {
+        let opened = self.opened.as_ref()?;
+        Some(opened.files.get(opened.file?)?.1.path.clone())
+    }
+}
+
+/// `2026-03-09`, in UTC.
+// shortcut: no local time zone, take a date library once times matter.
+fn date(seconds: i64) -> String {
+    let days = seconds.div_euclid(86_400) + 719_468;
+    let era = days.div_euclid(146_097);
+    let day_of_era = days.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year}-{month:02}-{day:02}")
+}
+
+fn age(seconds: i64) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |now| now.as_secs() as i64);
+    let ago = now.saturating_sub(seconds).max(0);
+    match ago {
+        0..3600 => t!("minutes_ago", n = ago / 60).into(),
+        3600..86_400 => t!("hours_ago", n = ago / 3600).into(),
+        _ => date(seconds),
+    }
+}
+
+fn color(column: usize) -> Hsla {
+    const HUES: [f32; 6] = [0.58, 0.08, 0.33, 0.80, 0.98, 0.48];
+    hsla(HUES[column % HUES.len()], 0.65, 0.55, 1.)
+}
+
+/// The graph part of one row.
+fn lanes(row: super::graph::Row, width: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let x = |column: usize| bounds.left() + px(LANE * column as f32 + LANE / 2.);
+            let middle = bounds.top() + bounds.size.height / 2.;
+            for line in &row.lines {
+                let (from, to) = if line.top {
+                    ((x(line.from), bounds.top()), (x(line.to), middle))
+                } else {
+                    ((x(line.from), middle), (x(line.to), bounds.bottom()))
+                };
+                let mut path = PathBuilder::stroke(px(1.5));
+                path.move_to(point(from.0, from.1));
+                path.line_to(point(to.0, to.1));
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, color(line.color));
+                }
+            }
+            let dot = Bounds::centered_at(point(x(row.column), middle), size(px(8.), px(8.)));
+            window.paint_quad(fill(dot, color(row.column)).corner_radii(px(4.)));
+        },
+    )
+    .w(px(width))
+    .h_full()
+    .flex_shrink_0()
+}
+
+impl RepoView {
+    pub(super) fn refs(&self) -> &[Reference] {
+        self.state
+            .as_ref()
+            .and_then(|state| state.refs.as_deref().ok())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn stash_list(&self) -> &[Stash] {
+        self.state
+            .as_ref()
+            .and_then(|state| state.stashes.as_deref().ok())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn commits(&self) -> &[Commit] {
+        match self.state.as_ref().and_then(|state| state.commits.as_ref()) {
+            Some(Ok((commits, _))) => commits,
+            _ => &[],
+        }
+    }
+
+    pub(super) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.history.page == page {
+            return;
+        }
+        self.history.page = page;
+        self.history.opened = None;
+        self.selected = None;
+        self.content = None;
+        self.text = None;
+        // Drops an answer still on its way for the page that was left.
+        self.content_generation += 1;
+        self.refresh(cx);
+        cx.notify();
+    }
+
+    /// Shows the files of a commit, or of a stash.
+    pub(super) fn open_commit(&mut self, oid: String, title: String, cx: &mut Context<Self>) {
+        let stash = self
+            .stash_list()
+            .iter()
+            .find(|stash| stash.oid == oid)
+            .cloned();
+        let parent = match &stash {
+            Some(stash) => stash.parents.first().cloned(),
+            None => self
+                .commits()
+                .iter()
+                .find(|commit| commit.oid == oid)
+                .and_then(|commit| commit.parents.first().cloned()),
+        };
+        self.history.opened = Some(Opened {
+            oid: oid.clone(),
+            title,
+            message: String::new(),
+            files: Vec::new(),
+            file: None,
+        });
+        self.content = None;
+        self.text = None;
+        self.content_generation += 1;
+        let (git, repo) = (self.git.clone(), self.path.clone());
+        let wanted = oid.clone();
+        background(
+            cx,
+            move || {
+                let list = |base: Option<String>, rev: String| -> Result<_, String> {
+                    let changes = git.revision_changes(&repo, base.as_deref(), &rev)?;
+                    let source = Source::Revision { base, rev };
+                    Ok(changes
+                        .into_iter()
+                        .map(|change| (source.clone(), change))
+                        .collect::<Vec<_>>())
+                };
+                let mut files = list(parent, oid.clone())?;
+                // Untracked files of a stash live in a commit of their own.
+                if let Some(untracked) = stash.and_then(|stash| stash.parents.get(2).cloned()) {
+                    files.extend(list(None, untracked)?);
+                }
+                Ok::<_, String>((git.message(&repo, &oid)?, files))
+            },
+            move |this, result, cx| {
+                let Some(opened) = &mut this.history.opened else {
+                    return;
+                };
+                if opened.oid != wanted {
+                    return;
+                }
+                match result {
+                    Ok((message, files)) => {
+                        opened.message = message;
+                        opened.files = files;
+                        if !opened.files.is_empty() {
+                            this.open_file(0, cx);
+                        }
+                    }
+                    Err(error) => opened.message = error,
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    pub(super) fn open_file(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(opened) = &mut self.history.opened else {
+            return;
+        };
+        let Some((source, change)) = opened.files.get(index).cloned() else {
+            return;
+        };
+        if opened.file != Some(index) {
+            opened.file = Some(index);
+            self.svg_as_text = false;
+            self.hex_old = false;
+            self.zoom = None;
+            self.content = None;
+            self.text = None;
+        }
+        self.load(change, source, cx);
+    }
+
+    /// Asks for a name (and more) before doing what `purpose` says.
+    pub(super) fn ask(&mut self, purpose: Purpose, window: &mut Window, cx: &mut Context<Self>) {
+        let name = cx.new(|cx| InputState::new(window, cx));
+        let note = cx.new(|cx| InputState::new(window, cx));
+        // An address is not filled in: it may carry credentials.
+        if let Purpose::Rename(old) | Purpose::RenameRemote(old) = &purpose {
+            let old = old.clone();
+            name.update(cx, |name, cx| name.set_value(old, window, cx));
+        }
+        name.update(cx, |name, cx| name.focus(window, cx));
+        let enter = cx.subscribe(&name, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.answer(cx);
+            }
+        });
+        // Switching to a new branch is usual; stashing new files is git's opt-in.
+        let option = matches!(purpose, Purpose::Branch(_));
+        self.history.ask = Some(Ask {
+            purpose,
+            name,
+            note,
+            option,
+            _enter: enter,
+        });
+        cx.notify();
+    }
+
+    pub(super) fn answer(&mut self, cx: &mut Context<Self>) {
+        let Some(ask) = &self.history.ask else { return };
+        let name = ask.name.read(cx).value().trim().to_owned();
+        let note = ask.note.read(cx).value().trim().to_owned();
+        // Only a stash may go without a name.
+        if name.is_empty() && ask.purpose != Purpose::Stash
+            || note.is_empty() && ask.purpose == Purpose::AddRemote
+        {
+            return;
+        }
+        let option = ask.option;
+        let purpose = ask.purpose.clone();
+        self.history.ask = None;
+        self.act(
+            cx,
+            move |git, repo| match &purpose {
+                Purpose::Branch(start) => git.create_branch(repo, &name, start, option),
+                Purpose::Rename(old) => git.rename_branch(repo, old, &name),
+                Purpose::Upstream(branch) => git.set_upstream(repo, branch, &name),
+                Purpose::Tag(rev) => git.create_tag(repo, &name, rev, &note),
+                Purpose::Stash => git.stash_save(repo, &name, option),
+                Purpose::AddRemote => git.add_remote(repo, &name, &note),
+                Purpose::RenameRemote(old) => git.rename_remote(repo, old, &name),
+                Purpose::RemoteUrl(remote) => git.set_remote_url(repo, remote, &name),
+            },
+            |_, _, _| {},
+        );
+        cx.notify();
+    }
+
+    pub(super) fn delete_branch(&mut self, name: String, force: bool, cx: &mut Context<Self>) {
+        let again = name.clone();
+        self.act(
+            cx,
+            move |git, repo| git.delete_branch(repo, &name, force),
+            // Git refuses unmerged branches; offer to insist.
+            move |this, succeeded, _| {
+                if !succeeded && !force {
+                    this.confirm = Some(Confirm::DeleteBranch(again, true));
+                }
+            },
+        );
+    }
+
+    pub(super) fn stash(&mut self, verb: &'static str, stash: Stash, cx: &mut Context<Self>) {
+        self.act(
+            cx,
+            move |git, repo| git.stash(repo, verb, &stash),
+            |_, _, _| {},
+        );
+    }
+
+    pub(super) fn page_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let selected = PAGES
+            .iter()
+            .position(|page| *page == self.history.page)
+            .unwrap_or_default();
+        let labels = [
+            t!("page_changes", n = self.changes().len()),
+            t!("page_history"),
+            t!("page_branches"),
+            t!("page_tags"),
+            t!("page_stashes", n = self.stash_list().len()),
+            t!("page_remotes"),
+        ];
+        TabBar::new("pages")
+            .underline()
+            .selected_index(selected)
+            .on_click(cx.listener(|this, index: &usize, _, cx| {
+                if let Some(page) = PAGES.get(*index) {
+                    this.show_page(*page, cx);
+                }
+            }))
+            .children(labels.map(|label| Tab::new().label(label.to_string())))
+    }
+
+    /// Labels of the refs pointing at a commit.
+    pub(super) fn label_names(&self, oid: &str) -> Vec<String> {
+        // Without a branch checked out, nothing else would show where one is.
+        let detached = self
+            .state
+            .as_ref()
+            .and_then(|state| state.snapshot.as_ref().ok())
+            .is_some_and(|snapshot| {
+                matches!(&snapshot.status.head, Head::Detached(at) if oid.starts_with(at.as_str()))
+            });
+        let refs = self
+            .refs()
+            .iter()
+            .filter(|reference| reference.oid == oid)
+            .map(|reference| match (reference.kind, reference.head) {
+                (RefKind::Tag, _) => format!("🏷 {}", reference.name),
+                (_, true) => format!("● {}", reference.name),
+                _ => reference.name.clone(),
+            });
+        detached
+            .then(|| "● HEAD".to_owned())
+            .into_iter()
+            .chain(refs)
+            .collect()
+    }
+
+    fn labels(&self, oid: &str, cx: &App) -> Vec<Div> {
+        self.label_names(oid)
+            .into_iter()
+            .map(|name| {
+                div()
+                    .flex_shrink_0()
+                    .px_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .text_xs()
+                    .child(name)
+            })
+            .collect()
+    }
+
+    fn commit_row(&self, index: usize, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some(Ok((commits, rows))) = self.state.as_ref()?.commits.as_ref() else {
+            return None;
+        };
+        let commit = commits.get(index)?.clone();
+        let graph = rows.get(index).cloned();
+        let selected = self
+            .history
+            .opened
+            .as_ref()
+            .is_some_and(|opened| opened.oid == commit.oid);
+        let (oid, title) = (commit.oid.clone(), commit.subject.clone());
+        let (subject, merge) = (commit.subject.clone(), commit.parents.len() > 1);
+        let view = cx.entity().downgrade();
+        let menu_oid = commit.oid.clone();
+        let cell = |width: f32, text: String| {
+            div()
+                .w(px(width))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(text)
+        };
+        Some(
+            h_flex()
+                .id(("commit", index))
+                .h(px(ROW_HEIGHT))
+                .gap_2()
+                .when(selected, |row| row.bg(cx.theme().accent))
+                .children(graph.map(|row| {
+                    // Lanes beyond the width are cut off, not painted over the text.
+                    div()
+                        .h_full()
+                        .flex_shrink_0()
+                        .overflow_hidden()
+                        .child(lanes(row, width))
+                }))
+                .children(self.labels(&commit.oid, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(commit.subject.clone()),
+                )
+                .child(cell(120., commit.author.clone()))
+                .child(cell(100., age(commit.time)))
+                .child(cell(70., commit.oid.chars().take(8).collect()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_commit(oid.clone(), title.clone(), cx);
+                }))
+                .context_menu(move |menu, _, _| {
+                    let item = |label: String, purpose: Option<fn(String) -> Purpose>| {
+                        let (view, oid) = (view.clone(), menu_oid.clone());
+                        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                            let oid = oid.clone();
+                            let _ = view.update(cx, |this, cx| match purpose {
+                                Some(purpose) => this.ask(purpose(oid), window, cx),
+                                None => this.act(
+                                    cx,
+                                    move |git, repo| git.checkout_commit(repo, &oid),
+                                    |_, _, _| {},
+                                ),
+                            });
+                        })
+                    };
+                    let revert = {
+                        let (view, oid) = (view.clone(), menu_oid.clone());
+                        PopupMenuItem::new(t!("revert").to_string()).on_click(move |_, _, cx| {
+                            let oid = oid.clone();
+                            let _ = view.update(cx, |this, cx| {
+                                this.act(
+                                    cx,
+                                    move |git, repo| git.revert(repo, &oid, merge),
+                                    |_, _, _| {},
+                                )
+                            });
+                        })
+                    };
+                    let reset = |label: String, mode: Reset| {
+                        let (view, oid) = (view.clone(), menu_oid.clone());
+                        let subject = subject.clone();
+                        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                            let confirm = Confirm::Reset {
+                                mode,
+                                oid: oid.clone(),
+                                subject: subject.clone(),
+                            };
+                            let _ = view.update(cx, |this, cx| {
+                                this.confirm = Some(confirm);
+                                cx.notify();
+                            });
+                        })
+                    };
+                    menu.item(item(t!("checkout").into(), None))
+                        .item(item(t!("branch_here").into(), Some(Purpose::Branch)))
+                        .item(item(t!("tag_here").into(), Some(Purpose::Tag)))
+                        .separator()
+                        .item(revert)
+                        .separator()
+                        .item(reset(t!("reset_soft").into(), Reset::Soft))
+                        .item(reset(t!("reset_mixed").into(), Reset::Mixed))
+                        .item(reset(t!("reset_hard").into(), Reset::Hard))
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// Message, files and the diff of the opened commit or stash.
+    fn opened(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let opened = self.history.opened.as_ref()?;
+        let message = if opened.message.is_empty() {
+            opened.title.clone()
+        } else {
+            opened.message.clone()
+        };
+        let files = opened
+            .files
+            .iter()
+            .enumerate()
+            .map(|(index, (_, change))| {
+                h_flex()
+                    .id(("revision-file", index))
+                    .gap_2()
+                    .px_1()
+                    .when(opened.file == Some(index), |row| row.bg(cx.theme().accent))
+                    .child(div().w(px(14.)).child(letter(change.staged)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(change.path.display().to_string()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_file(index, cx)))
+            })
+            .collect::<Vec<_>>();
+        Some(
+            h_flex()
+                .size_full()
+                .items_start()
+                .gap_2()
+                .child(
+                    v_flex()
+                        .w(px(340.))
+                        .h_full()
+                        .flex_shrink_0()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("commit-message")
+                                .max_h(px(90.))
+                                .overflow_y_scroll()
+                                .text_sm()
+                                .child(message),
+                        )
+                        .child(
+                            v_flex()
+                                .id("revision-files")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .children(files),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .gap_2()
+                        .child(self.viewer_bar(cx))
+                        .child(div().flex_1().min_h_0().child(self.viewer(cx))),
+                ),
+        )
+    }
+
+    pub(super) fn history_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let field = |id: &'static str, label: String, value: Field| {
+            let button = Button::new(id).xsmall().label(label);
+            let button = if self.history.field == value {
+                button.primary()
+            } else {
+                button
+            };
+            button.on_click(cx.listener(move |this, _, _, cx| {
+                this.history.field = value;
+                this.refresh(cx);
+                cx.notify();
+            }))
+        };
+        let bar = h_flex()
+            .gap_1()
+            .child(div().w(px(260.)).child(Input::new(&self.history.search)))
+            .child(field(
+                "by-message",
+                t!("search_message").into(),
+                Field::Message,
+            ))
+            .child(field(
+                "by-author",
+                t!("search_author").into(),
+                Field::Author,
+            ))
+            .child(field("by-path", t!("search_path").into(), Field::Path))
+            .child(field("by-hash", "Hash".into(), Field::Hash))
+            .child(div().flex_1())
+            .children((!self.history.shown.is_empty()).then(|| {
+                Button::new("all-refs")
+                    .xsmall()
+                    .label(t!("show_all_refs", n = self.history.shown.len()).to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.history.shown.clear();
+                        this.refresh(cx);
+                    }))
+            }))
+            .children((self.commits().len() >= self.history.limit).then(|| {
+                Button::new("more")
+                    .xsmall()
+                    .label(t!("load_more").to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.history.limit += PAGE;
+                        this.refresh(cx);
+                    }))
+            }));
+
+        let commits = self.state.as_ref().and_then(|state| state.commits.as_ref());
+        let list = match commits {
+            None => self.note("…".into(), cx),
+            Some(Err(error)) => self.note(error.clone(), cx),
+            Some(Ok((commits, _))) if commits.is_empty() => self.note(t!("no_commits").into(), cx),
+            Some(Ok((commits, rows))) => {
+                let columns = rows
+                    .iter()
+                    .flat_map(|row| row.lines.iter().map(|line| line.from.max(line.to)))
+                    .max()
+                    .unwrap_or_default()
+                    + 1;
+                // A very wide history must not push the text out of view.
+                let width = LANE * columns.min(16) as f32;
+                uniform_list(
+                    "commits",
+                    commits.len(),
+                    cx.processor(move |this, range: Range<usize>, _, cx| {
+                        range
+                            .filter_map(|index| this.commit_row(index, width, cx))
+                            .collect()
+                    }),
+                )
+                .size_full()
+                .into_any_element()
+            }
+        };
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(bar)
+            .child(div().flex_1().min_h_0().overflow_hidden().child(list))
+            .children(self.opened(cx).map(|detail| {
+                div()
+                    .h(relative(0.55))
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .child(detail)
+            }))
+            .into_any_element()
+    }
+
+    fn small(&self, id: impl Into<ElementId>, label: String) -> Button {
+        Button::new(id).xsmall().label(label).disabled(self.busy)
+    }
+
+    pub(super) fn branches_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self
+            .refs()
+            .iter()
+            .filter(|reference| reference.kind != RefKind::Tag)
+            .enumerate()
+            .map(|(index, reference)| {
+                let local = reference.kind == RefKind::Branch;
+                let track = match reference.track.as_str() {
+                    ">" => "↑",
+                    "<" => "↓",
+                    "<>" => "↕",
+                    _ => "",
+                };
+                let upstream = reference
+                    .upstream
+                    .as_ref()
+                    .map(|upstream| format!("→ {upstream} {track}"))
+                    .unwrap_or_default();
+                // `origin/x` is switched to as `x`, which then tracks it.
+                let target = if local {
+                    reference.name.clone()
+                } else {
+                    reference
+                        .name
+                        .split_once('/')
+                        .map_or(reference.name.clone(), |(_, name)| name.to_owned())
+                };
+                let full = reference.full.clone();
+                let (rename, up, delete, start) = (
+                    reference.name.clone(),
+                    reference.name.clone(),
+                    reference.name.clone(),
+                    reference.full.clone(),
+                );
+                h_flex()
+                    .gap_2()
+                    .py_1()
+                    .child(
+                        Checkbox::new(("in-graph", index))
+                            .checked(self.history.shown.contains(&reference.full))
+                            .on_click(cx.listener(move |this, checked, _, cx| {
+                                if *checked {
+                                    this.history.shown.insert(full.clone());
+                                } else {
+                                    this.history.shown.remove(&full);
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .when(reference.head, |name| name.font_weight(FontWeight::BOLD))
+                            .child(reference.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{upstream}  {}", reference.subject)),
+                    )
+                    .children((!reference.head).then(|| {
+                        self.small(("switch", index), t!("switch").into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.run(Action::Switch(target.clone()), cx);
+                            }))
+                    }))
+                    .child(
+                        self.small(("branch-from", index), t!("new_from_here").into())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.ask(Purpose::Branch(start.clone()), window, cx);
+                            })),
+                    )
+                    .children(local.then(|| {
+                        self.small(("rename", index), t!("rename").into())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.ask(Purpose::Rename(rename.clone()), window, cx);
+                            }))
+                    }))
+                    .children(local.then(|| {
+                        self.small(("upstream", index), "Upstream".into())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.ask(Purpose::Upstream(up.clone()), window, cx);
+                            }))
+                    }))
+                    .children((local && !reference.head).then(|| {
+                        self.small(("delete", index), t!("delete").into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirm = Some(Confirm::DeleteBranch(delete.clone(), false));
+                                cx.notify();
+                            }))
+                    }))
+            })
+            .collect::<Vec<_>>();
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        self.small("new-branch", t!("new_branch").into())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.ask(Purpose::Branch("HEAD".into()), window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t!("graph_hint").to_string()),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("branches")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn tags_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self
+            .refs()
+            .iter()
+            .filter(|reference| reference.kind == RefKind::Tag)
+            .enumerate()
+            .map(|(index, tag)| {
+                let (push, delete) = (tag.name.clone(), tag.name.clone());
+                h_flex()
+                    .gap_2()
+                    .py_1()
+                    .child(tag.name.clone())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(tag.subject.clone()),
+                    )
+                    .child(self.small(("push-tag", index), t!("push").into()).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            let name = push.clone();
+                            this.act(cx, move |git, repo| git.push_tag(repo, &name), |_, _, _| {});
+                        }),
+                    ))
+                    .child(
+                        self.small(("delete-tag", index), t!("delete").into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirm = Some(Confirm::DeleteTag(delete.clone()));
+                                cx.notify();
+                            })),
+                    )
+            })
+            .collect::<Vec<_>>();
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(
+                h_flex().child(
+                    self.small("new-tag", t!("new_tag").into())
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.ask(Purpose::Tag("HEAD".into()), window, cx);
+                        })),
+                ),
+            )
+            .child(
+                v_flex()
+                    .id("tags")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn stashes_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rows =
+            self.stash_list()
+                .iter()
+                .enumerate()
+                .map(|(index, stash)| {
+                    let button = |id: &'static str, label: String, verb: &'static str| {
+                        let stash = stash.clone();
+                        self.small((id, index), label).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                this.stash(verb, stash.clone(), cx);
+                            },
+                        ))
+                    };
+                    let (oid, title, dropped) =
+                        (stash.oid.clone(), stash.message.clone(), stash.clone());
+                    h_flex()
+                        .gap_2()
+                        .py_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(stash.message.clone()),
+                        )
+                        .child(age(stash.time))
+                        .child(self.small(("show", index), t!("show").into()).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_commit(oid.clone(), title.clone(), cx);
+                            }),
+                        ))
+                        .child(button("apply", t!("apply").into(), "apply"))
+                        .child(button("pop", "Pop".into(), "pop"))
+                        .child(self.small(("drop", index), t!("delete").into()).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.confirm = Some(Confirm::DropStash(dropped.clone()));
+                                cx.notify();
+                            }),
+                        ))
+                })
+                .collect::<Vec<_>>();
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(h_flex().child(
+                self.small("new-stash", t!("new_stash").into()).on_click(
+                    cx.listener(|this, _, window, cx| this.ask(Purpose::Stash, window, cx)),
+                ),
+            ))
+            .child(
+                v_flex()
+                    .id("stashes")
+                    .max_h(relative(0.4))
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .child(div().flex_1().min_h_0().children(self.opened(cx)))
+            .into_any_element()
+    }
+
+    pub(super) fn remotes(&self) -> &[Remote] {
+        self.state
+            .as_ref()
+            .and_then(|state| state.remotes.as_deref().ok())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn remotes_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self
+            .remotes()
+            .iter()
+            .enumerate()
+            .map(|(index, remote)| {
+                let address = match &remote.push_url {
+                    Some(push) => format!("{}  ·  Push: {push}", remote.url),
+                    None => remote.url.clone(),
+                };
+                let (rename, url, removed) = (
+                    remote.name.clone(),
+                    remote.name.clone(),
+                    remote.name.clone(),
+                );
+                h_flex()
+                    .gap_2()
+                    .py_1()
+                    .child(remote.name.clone())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(address),
+                    )
+                    .child(
+                        self.small(("rename-remote", index), t!("rename").into())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.ask(Purpose::RenameRemote(rename.clone()), window, cx);
+                            })),
+                    )
+                    .child(
+                        self.small(("remote-url", index), t!("change_url").into())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.ask(Purpose::RemoteUrl(url.clone()), window, cx);
+                            })),
+                    )
+                    .child(
+                        self.small(("remove-remote", index), t!("delete").into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirm = Some(Confirm::RemoveRemote(removed.clone()));
+                                cx.notify();
+                            })),
+                    )
+            })
+            .collect::<Vec<_>>();
+        v_flex()
+            .size_full()
+            .gap_2()
+            .child(
+                h_flex().child(self.small("new-remote", t!("new_remote").into()).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.ask(Purpose::AddRemote, window, cx);
+                    }),
+                )),
+            )
+            .child(
+                v_flex()
+                    .id("remotes")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(rows),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn ask_dialog(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let ask = self.history.ask.as_ref()?;
+        let (title, option) = match &ask.purpose {
+            Purpose::Branch(_) => (t!("ask_branch"), Some(t!("switch_to_it"))),
+            Purpose::Rename(_) => (t!("ask_rename"), None),
+            Purpose::Upstream(_) => (t!("ask_upstream"), None),
+            Purpose::Tag(_) => (t!("ask_tag"), None),
+            Purpose::Stash => (t!("ask_stash"), Some(t!("with_untracked"))),
+            Purpose::AddRemote => (t!("ask_remote_name"), None),
+            Purpose::RenameRemote(_) => (t!("ask_remote_rename"), None),
+            Purpose::RemoteUrl(_) => (t!("ask_remote_url"), None),
+        };
+        let panel = v_flex()
+            .w(px(460.))
+            .p_4()
+            .gap_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().background)
+            .shadow_lg()
+            .child(title.to_string())
+            .child(Input::new(&ask.name))
+            .children(
+                match ask.purpose {
+                    Purpose::Tag(_) => Some(t!("tag_message")),
+                    Purpose::AddRemote => Some(t!("ask_remote_url")),
+                    _ => None,
+                }
+                .map(|label| {
+                    v_flex()
+                        .gap_1()
+                        .child(label.to_string())
+                        .child(Input::new(&ask.note))
+                }),
+            )
+            .children(option.map(|label| {
+                Checkbox::new("ask-option")
+                    .label(label.to_string())
+                    .checked(ask.option)
+                    .on_click(cx.listener(|this, checked, _, cx| {
+                        if let Some(ask) = &mut this.history.ask {
+                            ask.option = *checked;
+                        }
+                        cx.notify();
+                    }))
+            }))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .justify_end()
+                    .child(
+                        Button::new("ask-no")
+                            .label(t!("cancel").to_string())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.history.ask = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("ask-yes")
+                            .primary()
+                            .label("OK")
+                            .on_click(cx.listener(|this, _, _, cx| this.answer(cx))),
+                    ),
+            );
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .occlude()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(cx.theme().background.opacity(0.8))
+                .child(panel),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn formats_dates() {
+        assert_eq!(super::date(0), "1970-01-01");
+        assert_eq!(super::date(951_782_400), "2000-02-29");
+        assert_eq!(super::date(1_798_675_199), "2026-12-30");
+    }
+}

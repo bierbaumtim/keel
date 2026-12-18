@@ -3,6 +3,7 @@
 mod actions;
 mod askpass;
 mod env;
+mod history;
 mod patch;
 mod pool;
 mod process;
@@ -13,6 +14,7 @@ mod work;
 
 pub use actions::{Action, Outcome, PullMode, Skip};
 pub use askpass::{Asker, Question, askpass_program};
+pub use history::{Commit, RefKind, Reference, Remote, Reset, Search, Stash};
 pub use patch::{Hunk, Line, hunks, lines_between};
 pub use pool::run_pool;
 pub use scan::{Found, MAX_DEPTH, normalize, scan};

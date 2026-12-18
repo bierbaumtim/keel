@@ -50,7 +50,7 @@ pub enum Outcome {
 
 /// Given as `-c`, this also reaches the merge, rebase and reset processes git
 /// starts itself; submodules only move on explicit request.
-const NO_RECURSE: [&str; 2] = ["-c", "submodule.recurse=false"];
+pub(crate) const NO_RECURSE: [&str; 2] = ["-c", "submodule.recurse=false"];
 
 /// Ends an action early with its outcome.
 struct Stop(Outcome);

@@ -7,6 +7,7 @@ use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowOptions};
 use keel_git::{Area, Git, Line};
 
 use super::super::tests::{git, isolation};
+use super::history::{Page, Purpose};
 use super::{Content, RepoView};
 
 /// A transparent 1×1 PNG.
@@ -118,5 +119,96 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
         head.unwrap().unwrap(),
         b"fn a() {}\nfn b() {}\nfn a2() {}\n"
     );
+    // History: the graph, and the files of a commit.
+    view.update(cx, |view, cx| view.show_page(Page::History, cx));
+    wait(cx, &view, |view| view.commits().len() == 2);
+    frame(cx);
+    view.update(cx, |view, cx| {
+        let newest = view.commits()[0].oid.clone();
+        view.open_commit(newest, "two".into(), cx);
+    });
+    wait(cx, &view, |view| view.text.is_some());
+    frame(cx);
+
+    // A new branch through the dialog, then the list of branches.
+    view.update(cx, |view, cx| view.show_page(Page::Branches, cx));
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.ask(Purpose::Branch("HEAD".into()), window, cx);
+            let name = view.history.ask.as_ref().unwrap().name.clone();
+            name.update(cx, |name, cx| name.set_value("topic", window, cx));
+        });
+        window.render_frame(cx);
+        view.update(cx, |view, cx| view.answer(cx));
+    })
+    .unwrap();
+    wait(cx, &view, |view| {
+        !view.busy && view.refs().iter().any(|r| r.name == "topic" && r.head)
+    });
+    frame(cx);
+
+    // A stash and its contents.
+    view.update(cx, |view, cx| view.show_page(Page::Stashes, cx));
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |view, cx| {
+            view.ask(Purpose::Stash, window, cx);
+            view.answer(cx);
+        });
+    })
+    .unwrap();
+    wait(cx, &view, |view| !view.busy && view.stash_list().len() == 1);
+    view.update(cx, |view, cx| {
+        let stash = view.stash_list()[0].oid.clone();
+        view.open_commit(stash, "stash".into(), cx);
+    });
+    wait(cx, &view, |view| view.content.is_some());
+    frame(cx);
+    // Dropping the stash on display closes it.
+    view.update(cx, |view, cx| {
+        let stash = view.stash_list()[0].clone();
+        view.stash("drop", stash, cx);
+    });
+    wait(cx, &view, |view| !view.busy && view.stash_list().is_empty());
+    wait(cx, &view, |view| view.history.opened.is_none());
+
+    // A detached HEAD is labelled in the history.
+    view.update(cx, |view, cx| view.show_page(Page::History, cx));
+    wait(cx, &view, |view| view.commits().len() == 2);
+    let oldest = cx.update(|cx| view.read(cx).commits()[1].oid.clone());
+    git(&repo, &["checkout", "-q", "--detach", &oldest]);
+    view.update(cx, |view, cx| view.refresh(cx));
+    wait(cx, &view, |view| {
+        view.label_names(&oldest).first().map(String::as_str) == Some("● HEAD")
+    });
+    frame(cx);
+    // A new remote through the dialog, and the question before a hard reset.
+    view.update(cx, |view, cx| view.show_page(Page::Remotes, cx));
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |view, cx| view.ask(Purpose::AddRemote, window, cx));
+        window.render_frame(cx);
+        view.update(cx, |view, cx| {
+            let ask = view.history.ask.as_ref().unwrap();
+            let (name, url) = (ask.name.clone(), ask.note.clone());
+            name.update(cx, |name, cx| name.set_value("up", window, cx));
+            url.update(cx, |url, cx| url.set_value("../elsewhere", window, cx));
+            view.answer(cx);
+        });
+    })
+    .unwrap();
+    wait(cx, &view, |view| !view.busy && view.remotes().len() == 1);
+    frame(cx);
+    view.update(cx, |view, _| {
+        view.confirm = Some(super::Confirm::Reset {
+            mode: keel_git::Reset::Hard,
+            oid: oldest.clone(),
+            subject: "one".into(),
+        });
+    });
+    frame(cx);
+    view.update(cx, |view, cx| view.confirmed(cx));
+    wait(cx, &view, |view| !view.busy && view.confirm.is_none());
+    view.update(cx, |view, cx| view.show_page(Page::Tags, cx));
+    wait(cx, &view, |view| view.history.opened.is_none());
+    frame(cx);
     std::fs::remove_dir_all(&repo).unwrap();
 }

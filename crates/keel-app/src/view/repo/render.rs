@@ -10,6 +10,7 @@ use gpui_kit::*;
 use keel_git::{Action, Apply, Area, Change, Head, Kind, Line, hunks};
 use rust_i18n::t;
 
+use super::history::Page;
 use super::{Confirm, RepoView};
 use crate::view::viewer::{Content, Picture, hex_row};
 
@@ -23,7 +24,7 @@ enum Entry {
     File(Area, Change),
 }
 
-fn letter(kind: Option<Kind>) -> &'static str {
+pub(super) fn letter(kind: Option<Kind>) -> &'static str {
     match kind {
         Some(Kind::Added) => "A",
         Some(Kind::Modified) => "M",
@@ -242,11 +243,18 @@ impl RepoView {
     }
 
     /// Actions for the diff, above it.
-    fn viewer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let Some((path, area)) = self.selected.clone() else {
+    pub(super) fn viewer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let staging = self.selected.clone();
+        let shown = staging
+            .as_ref()
+            .map(|(path, _)| path.clone())
+            .or_else(|| self.history.shown_path());
+        let Some(path) = shown else {
             return div();
         };
-        let change = self.change(&path, area);
+        // Files of a commit or stash can only be looked at.
+        let area = staging.as_ref().map_or(Area::Staged, |(_, area)| *area);
+        let change = staging.as_ref().and_then(|_| self.change(&path, area));
         // A renamed or conflicted file cannot be split up line by line.
         let by_line = change.as_ref().is_some_and(|change| {
             change.original.is_none() && change.unstaged != Some(Kind::Conflicted)
@@ -265,6 +273,8 @@ impl RepoView {
             Area::Staged => Apply::Unstage,
             Area::Unstaged => Apply::Stage,
         };
+
+        let by_line = by_line && staging.is_some();
 
         h_flex()
             .gap_2()
@@ -326,11 +336,14 @@ impl RepoView {
         let Some(text) = &self.text else {
             return self.note(t!("no_difference").into(), cx);
         };
-        let Some((path, area)) = self.selected.clone() else {
-            return div().into_any_element();
-        };
-        let by_hunk = self.change(&path, area).is_some_and(|change| {
-            change.original.is_none() && change.unstaged != Some(Kind::Conflicted)
+        let area = self
+            .selected
+            .as_ref()
+            .map_or(Area::Staged, |(_, area)| *area);
+        let by_hunk = self.selected.as_ref().is_some_and(|(path, area)| {
+            self.change(path, *area).is_some_and(|change| {
+                change.original.is_none() && change.unstaged != Some(Kind::Conflicted)
+            })
         });
         let hunks = if by_hunk {
             hunks(&text.patch)
@@ -385,7 +398,7 @@ impl RepoView {
             .into_any_element()
     }
 
-    fn note(&self, text: String, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn note(&self, text: String, cx: &mut Context<Self>) -> AnyElement {
         div()
             .p_3()
             .text_color(cx.theme().muted_foreground)
@@ -520,9 +533,11 @@ impl RepoView {
             .into_any_element()
     }
 
-    fn viewer(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn viewer(&self, cx: &mut Context<Self>) -> AnyElement {
         match &self.content {
-            None if self.selected.is_some() => self.note("…".into(), cx),
+            None if self.selected.is_some() || self.history.shown_path().is_some() => {
+                self.note("…".into(), cx)
+            }
             None => self.note(t!("pick_file").into(), cx),
             Some(Content::Message(message)) => self.note(message.clone(), cx),
             Some(Content::Pictures { .. }) if self.svg_as_text => self.diff(cx),
@@ -581,16 +596,8 @@ impl RepoView {
     }
 }
 
-impl Render for RepoView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let error = self.state.as_ref().and_then(|state| {
-            state
-                .snapshot
-                .as_ref()
-                .err()
-                .or(state.changes.as_ref().err())
-                .cloned()
-        });
+impl RepoView {
+    fn changes_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let entries = self.entries();
         let list = uniform_list(
             "files",
@@ -604,38 +611,62 @@ impl Render for RepoView {
             }),
         )
         .flex_1();
+        h_flex()
+            .size_full()
+            .items_start()
+            .gap_2()
+            .child(
+                v_flex()
+                    .w(px(LIST_WIDTH))
+                    .h_full()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .child(list)
+                    .child(self.commit_panel(cx)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .gap_2()
+                    .child(self.viewer_bar(cx))
+                    .child(div().flex_1().min_h_0().child(self.viewer(cx))),
+            )
+            .into_any_element()
+    }
+}
+
+impl Render for RepoView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let error = self.state.as_ref().and_then(|state| {
+            state
+                .snapshot
+                .as_ref()
+                .err()
+                .or(state.changes.as_ref().err())
+                .or(state.refs.as_ref().err())
+                .or(state.stashes.as_ref().err())
+                .or(state.remotes.as_ref().err())
+                .cloned()
+        });
+        let page = match self.history.page {
+            Page::Changes => self.changes_page(cx),
+            Page::History => self.history_page(cx),
+            Page::Branches => self.branches_page(cx),
+            Page::Tags => self.tags_page(cx),
+            Page::Stashes => self.stashes_page(cx),
+            Page::Remotes => self.remotes_page(cx),
+        };
 
         v_flex()
             .relative()
             .size_full()
             .gap_2()
             .child(self.top_bar(cx))
+            .child(self.page_bar(cx))
             .children(error.map(|error| div().text_color(cx.theme().danger).child(error)))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_start()
-                    .gap_2()
-                    .child(
-                        v_flex()
-                            .w(px(LIST_WIDTH))
-                            .h_full()
-                            .flex_shrink_0()
-                            .gap_2()
-                            .child(list)
-                            .child(self.commit_panel(cx)),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .gap_2()
-                            .child(self.viewer_bar(cx))
-                            .child(div().flex_1().min_h_0().child(self.viewer(cx))),
-                    ),
-            )
+            .child(div().flex_1().min_h_0().child(page))
             .children((!self.output.is_empty()).then(|| {
                 div()
                     .id("repo-output")
@@ -645,6 +676,7 @@ impl Render for RepoView {
                     .text_color(cx.theme().muted_foreground)
                     .child(self.output.clone())
             }))
+            .children(self.ask_dialog(cx))
             .children(self.confirm_dialog(cx))
     }
 }

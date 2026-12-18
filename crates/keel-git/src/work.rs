@@ -115,8 +115,32 @@ fn parse_changes(output: &[u8]) -> Vec<Change> {
     changes
 }
 
+/// `diff-tree --name-status -z`: a letter, then one or two paths.
+pub(crate) fn parse_name_status(output: &[u8]) -> Vec<Change> {
+    let mut fields = output.split(|&byte| byte == 0);
+    let mut changes = Vec::new();
+    while let (Some(status), Some(first)) = (fields.next(), fields.next()) {
+        let kind = status.first().copied().and_then(kind);
+        let (path, original) = match kind {
+            Some(Kind::Renamed | Kind::Copied) => match fields.next() {
+                Some(second) => (os_path(second), Some(os_path(first))),
+                None => break,
+            },
+            _ => (os_path(first), None),
+        };
+        changes.push(Change {
+            path,
+            original,
+            staged: kind,
+            unstaged: None,
+            submodule: false,
+        });
+    }
+    changes
+}
+
 /// Arguments that make `diff` output independent of the user's settings.
-const DIFF: [&str; 8] = [
+pub(crate) const DIFF: [&str; 8] = [
     "-c",
     "core.quotepath=false",
     "-c",
@@ -289,20 +313,25 @@ impl Git {
             let crate::Head::Branch(_) = status.head else {
                 return Err("detached HEAD".into());
             };
-            let output = self.checked(repo, &args(&["remote"]))?;
-            let remotes = String::from_utf8_lossy(&output.stdout).into_owned();
-            let remotes: Vec<&str> = remotes.lines().collect();
-            remote = match remotes.as_slice() {
-                [only] => (*only).to_owned(),
-                many if many.contains(&"origin") => "origin".to_owned(),
-                _ => return Err("no remote to push to, or several without `origin`".into()),
-            };
+            remote = self.default_remote(repo)?;
             command.extend(["-u", &remote, "HEAD"]);
         }
         let output = self
             .remote_with(repo, &command, None)
             .map_err(|error| error.to_string())?;
         said(output)
+    }
+
+    /// The only remote, or `origin`.
+    pub(crate) fn default_remote(&self, repo: &Path) -> Result<String> {
+        let output = self.checked(repo, &args(&["remote"]))?;
+        let remotes = String::from_utf8_lossy(&output.stdout).into_owned();
+        let remotes: Vec<&str> = remotes.lines().collect();
+        match remotes.as_slice() {
+            [only] => Ok((*only).to_owned()),
+            many if many.contains(&"origin") => Ok("origin".to_owned()),
+            _ => Err("no remote to push to, or several without `origin`".into()),
+        }
     }
 
     /// Contents of `path` at `revision` (`HEAD`, or empty for the index), with
@@ -356,12 +385,17 @@ impl Git {
         fs::read(full).map(Some).map_err(|error| error.to_string())
     }
 
-    fn run(&self, repo: &Path, args: &[OsString], input: Option<Vec<u8>>) -> Result<GitOutput> {
+    pub(crate) fn run(
+        &self,
+        repo: &Path,
+        args: &[OsString],
+        input: Option<Vec<u8>>,
+    ) -> Result<GitOutput> {
         self.local_with(repo, args, input)
             .map_err(|error| error.to_string())
     }
 
-    fn checked(&self, repo: &Path, args: &[OsString]) -> Result<GitOutput> {
+    pub(crate) fn checked(&self, repo: &Path, args: &[OsString]) -> Result<GitOutput> {
         let output = self.run(repo, args, None)?;
         if output.success {
             Ok(output)
@@ -371,12 +405,12 @@ impl Git {
     }
 }
 
-fn args(list: &[&str]) -> Vec<OsString> {
+pub(crate) fn args(list: &[&str]) -> Vec<OsString> {
     list.iter().map(OsString::from).collect()
 }
 
 /// Git's output as one text, for showing it.
-fn said(output: GitOutput) -> Result<String> {
+pub(crate) fn said(output: GitOutput) -> Result<String> {
     let text = format!(
         "{}{}",
         output.stderr,
