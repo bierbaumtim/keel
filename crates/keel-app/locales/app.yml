@@ -1,0 +1,49 @@
+_version: 2
+choose_repo:
+  en: Choose repository
+  de: Repository wählen
+no_repo:
+  en: No repository selected
+  de: Kein Repository gewählt
+fetch:
+  en: Fetch
+  de: Fetch
+loading_env:
+  en: Reading shell environment…
+  de: Shell-Umgebung wird gelesen …
+env_failed:
+  en: The shell environment could not be read. Logins that depend on it may fail.
+  de: Die Shell-Umgebung konnte nicht gelesen werden. Anmeldungen, die davon abhängen, können scheitern.
+git_ready:
+  en: "git %{version}"
+  de: "git %{version}"
+git_too_old:
+  en: "git %{version} is too old, %{min} or newer is required."
+  de: "git %{version} ist zu alt, benötigt wird %{min} oder neuer."
+git_missing:
+  en: "git is not usable: %{error}"
+  de: "git ist nicht nutzbar: %{error}"
+fetching:
+  en: Fetching…
+  de: Fetch läuft …
+fetch_ok:
+  en: Fetch succeeded.
+  de: Fetch erfolgreich.
+fetch_failed:
+  en: Fetch failed.
+  de: Fetch fehlgeschlagen.
+fetch_timeout:
+  en: Fetch was cancelled after the timeout.
+  de: Fetch wurde nach Zeitüberschreitung abgebrochen.
+prompt_passphrase:
+  en: SSH asked for a key passphrase. Entering it in Keel is not built yet; add the key to your SSH agent.
+  de: SSH hat nach der Passphrase des Keys gefragt. Die Eingabe in Keel ist noch nicht gebaut; füge den Key deinem SSH-Agent hinzu.
+prompt_host_key:
+  en: The host key is not confirmed yet. Connect once in a terminal.
+  de: Der Host-Key ist noch nicht bestätigt. Verbinde dich einmal im Terminal.
+prompt_password:
+  en: A user name or password was requested. Sign in once with git in a terminal.
+  de: Es wurde nach Benutzername oder Passwort gefragt. Melde dich einmal mit git im Terminal an.
+language:
+  en: Deutsch
+  de: English

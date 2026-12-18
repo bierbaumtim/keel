@@ -1,0 +1,15 @@
+[package]
+name = "keel-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "keel"
+path = "src/main.rs"
+
+[dependencies]
+keel-git = { path = "../keel-git" }
+gpui-kit = "=1.0.0"
+rust-i18n = "4.2"
+sys-locale = "0.3"
