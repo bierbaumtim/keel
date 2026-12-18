@@ -1,4 +1,4 @@
-use keel_git::{Apply, Area, Change, Kind, Line};
+use keel_git::{Apply, Area, Change, Kind, Line, Saved};
 
 mod common;
 use common::Fixture;
@@ -143,4 +143,51 @@ fn pushes_with_upstream_and_only_forces_with_lease() {
     f.git(&origin, &["switch", "-q", "main"]);
     git.commit(&repo, "again", true, false).unwrap();
     assert!(git.push(&repo, true).is_err());
+}
+
+#[test]
+fn saves_a_file_unless_it_changed_underneath() {
+    let f = Fixture::new("save");
+    let (_, repo) = f.origin_and_clone();
+    let git = f.runner();
+    let path = std::path::Path::new("file");
+    let read = std::fs::read(repo.join(path)).unwrap();
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        let permissions = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(repo.join(path), permissions).unwrap();
+        || {
+            std::fs::metadata(repo.join(path))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777
+        }
+    };
+    let entries = std::fs::read_dir(&repo).unwrap().count();
+
+    let saved = git.save_file(&repo, path, &read, b"mine\r\n", false);
+    assert_eq!(saved.unwrap(), Saved::Written);
+    #[cfg(unix)]
+    assert_eq!(mode(), 0o755);
+    f.write(&repo, "file", "theirs");
+    let saved = git.save_file(&repo, path, b"mine\r\n", b"again", false);
+    assert_eq!(saved.unwrap(), Saved::ChangedOnDisk);
+    assert_eq!(std::fs::read(repo.join(path)).unwrap(), b"theirs");
+    git.save_file(&repo, path, b"mine\r\n", b"again", true)
+        .unwrap();
+    assert_eq!(std::fs::read(repo.join(path)).unwrap(), b"again");
+    assert_eq!(
+        std::fs::read_dir(&repo).unwrap().count(),
+        entries,
+        "no leftovers"
+    );
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("/etc/hosts", repo.join("link")).unwrap();
+        let link = std::path::Path::new("link");
+        assert!(git.save_file(&repo, link, b"", b"x", true).is_err());
+    }
 }

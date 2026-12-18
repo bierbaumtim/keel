@@ -8,7 +8,7 @@ use keel_git::{Area, Git, Line};
 
 use super::super::tests::{git, isolation};
 use super::history::{Page, Purpose};
-use super::{Content, RepoView};
+use super::{Confirm, Content, RepoView};
 
 /// A transparent 1×1 PNG.
 const PIXEL: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\nIDATx\x9cc\0\x01\0\0\x05\0\x01\r\n-\xb4\0\0\0\0IEND\xaeB`\x82";
@@ -198,7 +198,7 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
     wait(cx, &view, |view| !view.busy && view.remotes().len() == 1);
     frame(cx);
     view.update(cx, |view, _| {
-        view.confirm = Some(super::Confirm::Reset {
+        view.confirm = Some(Confirm::Reset {
             mode: keel_git::Reset::Hard,
             oid: oldest.clone(),
             subject: "one".into(),
@@ -210,5 +210,140 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
     view.update(cx, |view, cx| view.show_page(Page::Tags, cx));
     wait(cx, &view, |view| view.history.opened.is_none());
     frame(cx);
+    std::fs::remove_dir_all(&repo).unwrap();
+}
+
+#[gpui_kit::test]
+async fn edits_a_file_and_guards_unsaved_text(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo: PathBuf = std::env::temp_dir().join(format!("keel edit {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("a.rs"), "one\r\ntwo\r\n").unwrap();
+    std::fs::write(repo.join("b.rs"), "b\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+    std::fs::write(repo.join("a.rs"), "one\r\nnew\r\ntwo\r\n").unwrap();
+    std::fs::write(repo.join("b.rs"), "b2\n").unwrap();
+
+    cx.update(gpui_kit::init);
+    let path = repo.clone();
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let filled = slot.clone();
+    let (window, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                let view =
+                    cx.new(|cx| RepoView::new(Git::new(isolation(), None), path, window, cx));
+                *filled.borrow_mut() = Some(view.clone());
+                view
+            })
+        })
+        .await
+        .unwrap();
+    let view = slot.borrow().clone().unwrap();
+    let frame = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let file = PathBuf::from("a.rs");
+    wait(cx, &view, |view| view.changes().len() == 2);
+    view.update(cx, |view, cx| view.select(file.clone(), Area::Unstaged, cx));
+    wait(cx, &view, |view| view.content.is_some());
+    view.update(cx, |view, cx| view.set_editing(file.clone(), true, cx));
+    frame(cx);
+
+    let type_text = |cx: &mut TestAppContext, text: &'static str| {
+        cx.update_window(window, |_, window, cx| {
+            let editor = view.read(cx).editors[&file].editor.clone();
+            editor.update(cx, |state, cx| state.replace_all(text, window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    cx.update(|cx| {
+        let editing = &view.read(cx).editors[&file];
+        assert_eq!(editing.editor.read(cx).value(), "one\nnew\ntwo\n");
+        assert_eq!(editing.base_editor.read(cx).value(), "one\ntwo\n");
+        assert!(!editing.dirty);
+    });
+    type_text(cx, "one\nmine\ntwo\n");
+    cx.update(|cx| assert_eq!(view.read(cx).unsaved(), Some(file.clone())));
+    cx.executor().advance_clock(Duration::from_millis(200));
+    frame(cx);
+
+    // Looking at another file keeps the text.
+    view.update(cx, |view, cx| {
+        view.select("b.rs".into(), Area::Unstaged, cx)
+    });
+    wait(cx, &view, |view| view.content.is_some());
+    frame(cx);
+    view.update(cx, |view, cx| view.block_close(cx));
+    wait(cx, &view, |view| view.content.is_some());
+    frame(cx);
+
+    // Changed underneath: asked first, then written with the old line endings.
+    std::fs::write(repo.join("a.rs"), "theirs\r\n").unwrap();
+    view.update(cx, |view, cx| view.save_edit(file.clone(), false, cx));
+    cx.update(|cx| assert!(matches!(view.read(cx).confirm, Some(Confirm::Overwrite(_)))));
+    assert_eq!(std::fs::read(repo.join("a.rs")).unwrap(), b"theirs\r\n");
+    view.update(cx, |view, cx| view.confirmed(cx));
+    assert_eq!(
+        std::fs::read(repo.join("a.rs")).unwrap(),
+        b"one\r\nmine\r\ntwo\r\n"
+    );
+    cx.update(|cx| assert_eq!(view.read(cx).unsaved(), None));
+
+    // Without unsaved text the editor follows the file.
+    std::fs::write(repo.join("a.rs"), "outside\r\n").unwrap();
+    view.update(cx, |view, cx| view.refresh(cx));
+    for _ in 0..500 {
+        frame(cx);
+        let value = cx.update(|cx| {
+            view.read(cx)
+                .editors
+                .get(&file)
+                .map(|editing| editing.editor.read(cx).value())
+        });
+        if value.as_deref() == Some("outside\n") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.update(|cx| {
+        let value = view.read(cx).editors[&file].editor.read(cx).value();
+        assert_eq!(value, "outside\n");
+    });
+
+    // Tabs, trailing blanks and a missing final newline survive a save.
+    std::fs::write(repo.join("b.rs"), "a\tb  \n\n\tlast ").unwrap();
+    let file = PathBuf::from("b.rs");
+    view.update(cx, |view, cx| view.refresh(cx));
+    view.update(cx, |view, cx| view.select(file.clone(), Area::Unstaged, cx));
+    view.update(cx, |view, cx| view.set_editing(file.clone(), true, cx));
+    wait(cx, &view, |view| {
+        view.versions.as_ref().is_some_and(|(of, _)| *of == file)
+    });
+    frame(cx);
+    cx.update(|cx| {
+        let editor = view.read(cx).editors[&file].editor.read(cx);
+        assert_eq!(editor.value(), "a\tb  \n\n\tlast ");
+        assert_eq!(editor.language_name(), "rs");
+    });
+    cx.update_window(window, |_, window, cx| {
+        let editor = view.read(cx).editors[&file].editor.clone();
+        editor.update(cx, |state, cx| {
+            state.replace_all("a\tc  \n\n\tlast ", window, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    view.update(cx, |view, cx| view.save_edit(file.clone(), false, cx));
+    assert_eq!(
+        std::fs::read(repo.join("b.rs")).unwrap(),
+        b"a\tc  \n\n\tlast "
+    );
     std::fs::remove_dir_all(&repo).unwrap();
 }

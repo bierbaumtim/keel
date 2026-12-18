@@ -176,6 +176,11 @@ impl Keel {
         };
         this.arrange(cx);
         this.apply_theme(window, cx);
+        let view = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            view.update(cx, |this, cx| this.may_close(cx))
+                .unwrap_or(true)
+        });
         this
     }
 

@@ -1,12 +1,15 @@
 //! The tab of one repository: its changed files, the diff of the selected one,
 //! and committing and pushing.
 
+mod align;
+mod edit;
 mod graph;
 mod history;
 mod render;
 #[cfg(test)]
 mod tests;
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::thread;
 
@@ -20,7 +23,7 @@ use keel_git::{
 use rust_i18n::t;
 
 use super::render::{action_name, outcome_detail, outcome_name};
-use super::viewer::{self, Content, Source};
+use super::viewer::{self, Content, Source, Versions};
 
 /// Something in the repository changed; others may want to read it again.
 pub struct Changed;
@@ -61,6 +64,9 @@ enum Confirm {
         subject: String,
     },
     RemoveRemote(String),
+    /// The file changed on disk while it was edited.
+    Overwrite(PathBuf),
+    DropEdits(PathBuf),
 }
 
 pub struct RepoView {
@@ -71,6 +77,8 @@ pub struct RepoView {
     state: Option<State>,
     selected: Option<(PathBuf, Area)>,
     content: Option<Content>,
+    /// Of the selected file, read along with its content.
+    versions: Option<(PathBuf, Versions)>,
     text: Option<TextDiff>,
     /// Outdated answers of slow reads are dropped.
     generation: u64,
@@ -89,6 +97,9 @@ pub struct RepoView {
     output: String,
     confirm: Option<Confirm>,
     history: history::History,
+    /// Files switched to editing.
+    edit_files: HashSet<PathBuf>,
+    editors: HashMap<PathBuf, edit::Editing>,
     _message_events: Subscription,
 }
 
@@ -126,6 +137,7 @@ impl RepoView {
             state: None,
             selected: None,
             content: None,
+            versions: None,
             text: None,
             generation: 0,
             content_generation: 0,
@@ -140,6 +152,8 @@ impl RepoView {
             output: String::new(),
             confirm: None,
             history: history::History::new(window, cx),
+            edit_files: HashSet::new(),
+            editors: HashMap::new(),
             _message_events: events,
         };
         this.refresh(cx);
@@ -205,6 +219,7 @@ impl RepoView {
                         this.text = None;
                     }
                 }
+                this.sync_editors();
                 cx.notify();
             },
         );
@@ -219,14 +234,30 @@ impl RepoView {
 
     /// The changes listed under `area`.
     fn listed(&self, area: Area) -> Vec<Change> {
-        self.changes()
+        let mut listed: Vec<Change> = self
+            .changes()
             .iter()
             .filter(|change| match area {
                 Area::Staged => change.staged.is_some(),
                 Area::Unstaged => change.unstaged.is_some(),
             })
             .cloned()
-            .collect()
+            .collect();
+        if area == Area::Unstaged {
+            // An open editor must stay reachable, whatever git says.
+            for path in self.editors.keys() {
+                if !listed.iter().any(|change| &change.path == path) {
+                    listed.push(Change {
+                        path: path.clone(),
+                        original: None,
+                        staged: None,
+                        unstaged: Some(Kind::Modified),
+                        submodule: false,
+                    });
+                }
+            }
+        }
+        listed
     }
 
     fn change(&self, path: &PathBuf, area: Area) -> Option<Change> {
@@ -245,6 +276,7 @@ impl RepoView {
             self.hex_old = false;
             self.zoom = None;
             self.content = None;
+            self.versions = None;
             self.text = None;
         }
         self.selected = selected;
@@ -258,8 +290,9 @@ impl RepoView {
         background(
             cx,
             move || viewer::load(&git, &repo, &change, &source),
-            move |this, content, cx| {
+            move |this, (content, versions), cx| {
                 if this.content_generation == generation {
+                    this.follow(versions);
                     this.show(content, cx);
                 }
             },
@@ -436,6 +469,12 @@ impl RepoView {
                 move |git, repo| git.reset(repo, &oid, mode),
                 |_, _, _| {},
             ),
+            Some(Confirm::Overwrite(path)) => self.save_edit(path, true, cx),
+            Some(Confirm::DropEdits(path)) => {
+                self.editors.remove(&path);
+                self.edit_files.remove(&path);
+                self.refresh(cx);
+            }
             Some(Confirm::RemoveRemote(name)) => self.act(
                 cx,
                 move |git, repo| git.remove_remote(repo, &name),
@@ -521,6 +560,12 @@ impl RepoView {
                 Reset::Hard => t!("confirm_reset_hard", subject = subject),
             },
             Confirm::RemoveRemote(name) => t!("confirm_remove_remote", name = name),
+            Confirm::Overwrite(path) => {
+                t!("confirm_overwrite", file = path.display().to_string())
+            }
+            Confirm::DropEdits(path) => {
+                t!("confirm_drop_edits", file = path.display().to_string())
+            }
         }
         .into()
     }

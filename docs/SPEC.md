@@ -195,7 +195,7 @@ Die Konfiguration eines Repos kann Git dazu bringen, Programme auszuführen (z. 
 Aus der Bibliothek kommen Tabellen, virtuelle Listen, Dock-Layout, Editor und Diff. `gpui` wird nicht zusätzlich eingebunden, um Versionskonflikte zu vermeiden.
 
 - Die `Diff`-Komponente zeigt Git-Patches an und löst Konflikte, ist aber **read-only** und berechnet selbst keine Diffs.
-- Der editierbare Diff wird aus zwei `Editor`-Instanzen gebaut (Zeilenmarkierungen, Leerzeilen zum Ausrichten, gekoppeltes Scrollen). Die Bibliothek enthält dafür ein Beispiel. Die Ausrichtung beim Tippen wird verzögert per `git diff --no-index` neu berechnet.
+- Der editierbare Diff wird aus zwei `Editor`-Instanzen gebaut (Zeilenmarkierungen, Leerzeilen zum Ausrichten, gekoppeltes Scrollen). Die Bibliothek enthält dafür ein Beispiel. Die Ausrichtung beim Tippen wird verzögert mit der Bibliothek `similar` neu berechnet (ohne Temp-Dateien).
 - Der History-Graph (Lane-Berechnung und Zeichnen) ist Eigenbau.
 
 ### 4.2 Aufbau

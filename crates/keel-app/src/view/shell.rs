@@ -71,6 +71,17 @@ impl Keel {
         if index >= self.tabs.len() {
             return;
         }
+        if let Tab::Repo(path) = &self.tabs[index]
+            && let Some((view, _)) = self.repo_tabs.get(path)
+            && view.read(cx).unsaved().is_some()
+        {
+            // Unsaved text would be gone with the tab.
+            let view = view.clone();
+            self.active = index;
+            view.update(cx, |view, cx| view.block_close(cx));
+            cx.notify();
+            return;
+        }
         let closed = self.tabs.remove(index);
         if let Tab::Repo(path) = closed {
             self.repo_tabs.remove(&path);
@@ -84,6 +95,22 @@ impl Keel {
     fn activated(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.refresh_repo_tab(cx);
         cx.notify();
+    }
+
+    /// Whether the window may close; shows the first tab that says no.
+    pub(super) fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let unsaved = self.tabs.iter().enumerate().find_map(|(index, tab)| {
+            let Tab::Repo(path) = tab else { return None };
+            let (view, _) = self.repo_tabs.get(path)?;
+            view.read(cx).unsaved().map(|_| (index, view.clone()))
+        });
+        let Some((index, view)) = unsaved else {
+            return true;
+        };
+        self.active = index;
+        view.update(cx, |view, cx| view.block_close(cx));
+        cx.notify();
+        false
     }
 
     pub(super) fn refresh_repo_tab(&mut self, cx: &mut Context<Self>) {

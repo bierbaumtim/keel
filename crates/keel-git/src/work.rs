@@ -3,6 +3,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::patch;
@@ -46,6 +47,13 @@ pub enum Apply {
     Stage,
     Unstage,
     Discard,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Saved {
+    Written,
+    /// The file is no longer what was read; nothing was written.
+    ChangedOnDisk,
 }
 
 /// Contents beyond this are not loaded.
@@ -383,6 +391,47 @@ impl Git {
             return Err(format!("file is too large to show ({} bytes)", meta.len()));
         }
         fs::read(full).map(Some).map_err(|error| error.to_string())
+    }
+
+    /// Replaces a file in the working tree. `read` is what it held when it was
+    /// loaded; if it holds something else now, only `overwrite` writes.
+    pub fn save_file(
+        &self,
+        repo: &Path,
+        path: &Path,
+        read: &[u8],
+        content: &[u8],
+        overwrite: bool,
+    ) -> Result<Saved> {
+        let full = repo.join(path);
+        let meta = fs::symlink_metadata(&full).ok();
+        // Writing would follow the link, possibly out of the repository.
+        if meta.as_ref().is_some_and(|meta| !meta.is_file()) {
+            return Err("not a regular file".into());
+        }
+        if !overwrite && fs::read(&full).ok().as_deref() != Some(read) {
+            return Ok(Saved::ChangedOnDisk);
+        }
+        // Written beside the file and moved over it: never a half written file.
+        let name = full.file_name().ok_or("not a file")?.to_string_lossy();
+        let temporary = full.with_file_name(format!(".{name}.keel-{}", std::process::id()));
+        let write = || -> std::io::Result<()> {
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)?;
+            file.write_all(content)?;
+            file.sync_all()?;
+            if let Some(meta) = &meta {
+                fs::set_permissions(&temporary, meta.permissions())?;
+            }
+            fs::rename(&temporary, &full)
+        };
+        write().map_err(|error| {
+            let _ = fs::remove_file(&temporary);
+            error.to_string()
+        })?;
+        Ok(Saved::Written)
     }
 
     pub(crate) fn run(

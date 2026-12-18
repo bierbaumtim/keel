@@ -76,12 +76,29 @@ pub enum Source {
     },
 }
 
-/// Reads what is needed to show `change`. Runs git, so not on the UI thread.
-pub fn load(git: &Git, repo: &Path, change: &Change, source: &Source) -> Content {
-    read(git, repo, change, source).unwrap_or_else(Content::Message)
+/// The staged version and the file, for editing without reading them again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Versions {
+    pub base: Vec<u8>,
+    pub disk: Vec<u8>,
 }
 
-fn read(git: &Git, repo: &Path, change: &Change, source: &Source) -> Result<Content, String> {
+/// Reads what is needed to show `change`. Runs git, so not on the UI thread.
+pub fn load(
+    git: &Git,
+    repo: &Path,
+    change: &Change,
+    source: &Source,
+) -> (Content, Option<Versions>) {
+    read(git, repo, change, source).unwrap_or_else(|error| (Content::Message(error), None))
+}
+
+fn read(
+    git: &Git,
+    repo: &Path,
+    change: &Change,
+    source: &Source,
+) -> Result<(Content, Option<Versions>), String> {
     let path = &change.path;
     let before = change.original.as_deref().unwrap_or(path);
     let (old, new) = if change.submodule {
@@ -124,28 +141,39 @@ fn read(git: &Git, repo: &Path, change: &Change, source: &Source) -> Result<Cont
             ImageFormat::Svg => Some(patch()?),
             _ => None,
         };
-        return Ok(Content::Pictures {
+        let pictures = Content::Pictures {
             old: old.map(|bytes| picture(format, bytes)),
             new: new.map(|bytes| picture(format, bytes)),
             patch,
-        });
+        };
+        return Ok((pictures, None));
     }
     if old.iter().chain(&new).any(|bytes| is_binary(bytes)) {
-        return Ok(Content::Binary {
+        let binary = Content::Binary {
             old: old.map(Arc::new),
             new: new.map(Arc::new),
-        });
+        };
+        return Ok((binary, None));
     }
     let patch = if conflicted {
         whole_file(path, new.as_deref().unwrap_or_default())
     } else {
         patch()?
     };
-    Ok(if patch.len() > MAX_PATCH {
-        Content::Message(rust_i18n::t!("diff_too_large").into())
-    } else {
-        Content::Text(patch)
-    })
+    if patch.len() > MAX_PATCH {
+        return Ok((
+            Content::Message(rust_i18n::t!("diff_too_large").into()),
+            None,
+        ));
+    }
+    let versions = match (source, new) {
+        (Source::Work(Area::Unstaged), Some(disk)) => Some(Versions {
+            base: old.unwrap_or_default(),
+            disk,
+        }),
+        _ => None,
+    };
+    Ok((Content::Text(patch), versions))
 }
 
 /// A file as a patch of unchanged lines.

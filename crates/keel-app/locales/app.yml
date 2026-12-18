@@ -452,3 +452,33 @@ confirm_reset_hard:
 confirm_remove_remote:
   en: 'Remove the remote %{name}? Its remote-tracking branches and the upstream settings using it are removed too.'
   de: 'Remote %{name} entfernen? Seine Remote-Tracking-Branches und darauf zeigende Upstream-Einstellungen werden mit entfernt.'
+edit:
+  en: 'Edit'
+  de: 'Bearbeiten'
+save:
+  en: 'Save'
+  de: 'Speichern'
+drop_edits:
+  en: 'Discard edits'
+  de: 'Eingaben verwerfen'
+version_index:
+  en: 'Staged version (read-only)'
+  de: 'Vorgemerkter Stand (nur lesen)'
+version_file:
+  en: 'File'
+  de: 'Datei'
+not_editable:
+  en: 'This file cannot be edited here: it is not UTF-8, too large, mixes line endings or is not a regular file.'
+  de: 'Diese Datei lässt sich hier nicht bearbeiten: kein UTF-8, zu groß, gemischte Zeilenenden oder keine normale Datei.'
+file_gone:
+  en: 'The file no longer exists.'
+  de: 'Die Datei gibt es nicht mehr.'
+unsaved_close:
+  en: '%{file} has unsaved edits. Save or discard them before closing.'
+  de: '%{file} hat ungespeicherte Änderungen. Bitte vor dem Schließen speichern oder verwerfen.'
+confirm_overwrite:
+  en: '%{file} was changed outside the app. Overwrite it with your version?'
+  de: '%{file} wurde außerhalb der App geändert. Mit deinem Stand überschreiben?'
+confirm_drop_edits:
+  en: 'Discard your unsaved edits to %{file}?'
+  de: 'Deine ungespeicherten Änderungen an %{file} verwerfen?'

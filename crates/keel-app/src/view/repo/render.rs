@@ -154,7 +154,11 @@ impl RepoView {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .child(change.path.display().to_string()),
+                            .child(if self.editors.get(&change.path).is_some_and(|e| e.dirty) {
+                                format!("● {}", change.path.display())
+                            } else {
+                                change.path.display().to_string()
+                            }),
                     )
                     .children(
                         (area == Area::Unstaged && kind != Some(Kind::Conflicted)).then(|| {
@@ -274,6 +278,15 @@ impl RepoView {
             Area::Unstaged => Apply::Stage,
         };
 
+        let editing = self
+            .editing()
+            .map(|(path, editing)| (path.clone(), editing.dirty));
+        let editable = area == Area::Unstaged
+            && matches!(self.content, Some(Content::Text(_)))
+            && change.as_ref().is_some_and(|change| self.can_edit(change));
+        let edit_path = path.clone();
+        // While editing, the diff and what acts on it are not on screen.
+        let text = text && editing.is_none();
         let by_line = by_line && staging.is_some();
 
         h_flex()
@@ -286,6 +299,38 @@ impl RepoView {
                     .whitespace_nowrap()
                     .child(path.display().to_string()),
             )
+            .children((editable || editing.is_some()).then(|| {
+                Checkbox::new("edit")
+                    .label(t!("edit").to_string())
+                    .checked(editing.is_some())
+                    .on_click(cx.listener(move |this, checked, _, cx| {
+                        this.set_editing(edit_path.clone(), *checked, cx);
+                    }))
+            }))
+            .children(editing.iter().filter(|(_, dirty)| *dirty).map(|(path, _)| {
+                let (save, drop) = (path.clone(), path.clone());
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("save")
+                            .small()
+                            .primary()
+                            .label(t!("save").to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.save_edit(save.clone(), false, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("drop-edits")
+                            .small()
+                            .ghost()
+                            .label(t!("drop_edits").to_string())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.confirm = Some(Confirm::DropEdits(drop.clone()));
+                                cx.notify();
+                            })),
+                    )
+            }))
             .children(svg.then(|| {
                 Checkbox::new("svg-text")
                     .label(t!("as_text").to_string())
@@ -597,7 +642,7 @@ impl RepoView {
 }
 
 impl RepoView {
-    fn changes_page(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn changes_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let entries = self.entries();
         let list = uniform_list(
             "files",
@@ -631,14 +676,20 @@ impl RepoView {
                     .h_full()
                     .gap_2()
                     .child(self.viewer_bar(cx))
-                    .child(div().flex_1().min_h_0().child(self.viewer(cx))),
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .child(self.editor_view(cx).unwrap_or_else(|| self.viewer(cx))),
+                    ),
             )
             .into_any_element()
     }
 }
 
 impl Render for RepoView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_editor(window, cx);
         let error = self.state.as_ref().and_then(|state| {
             state
                 .snapshot
