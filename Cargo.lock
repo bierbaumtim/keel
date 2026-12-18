@@ -4038,8 +4038,15 @@ name = "keel-git"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
- "libc",
+ "keel-process",
  "serde_json",
+]
+
+[[package]]
+name = "keel-process"
+version = "0.1.0"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

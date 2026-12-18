@@ -1,5 +1,5 @@
 use std::io::{self, Read, Write};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -30,24 +30,7 @@ pub(crate) fn run(
         })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // A new session, not just a new process group: without a controlling terminal
-    // the interactive shell is not stopped by job control, and ssh cannot prompt
-    // on the terminal behind the app's back.
-    #[cfg(unix)]
-    // SAFETY: setsid is async-signal-safe and touches no memory.
-    unsafe {
-        std::os::unix::process::CommandExt::pre_exec(&mut command, || {
-            if libc::setsid() == -1 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
-    }
+    keel_process::isolate(&mut command);
 
     let mut child = command.spawn()?;
     if let (Some(mut stdin), Some(input)) = (child.stdin.take(), input) {
@@ -69,7 +52,7 @@ pub(crate) fn run(
         }
         checked = Instant::now();
         if Instant::now() >= deadline || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-            stop(&mut child)?;
+            keel_process::stop(&mut child)?;
             break None;
         }
         thread::sleep(Duration::from_millis(10));
@@ -101,36 +84,4 @@ fn drain(mut pipe: impl Read + Send + 'static, done: mpsc::Sender<()>) -> Arc<Mu
         let _ = done.send(());
     });
     buffer
-}
-
-/// Stops the process tree. On unix git first gets the chance to remove its lock
-/// files (SIGTERM) before it is killed.
-fn stop(child: &mut Child) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        signal_group(child.id(), "-TERM");
-        let grace = Instant::now() + Duration::from_secs(2);
-        while child.try_wait()?.is_none() && Instant::now() < grace {
-            thread::sleep(Duration::from_millis(10));
-        }
-        signal_group(child.id(), "-KILL");
-    }
-    #[cfg(windows)]
-    {
-        let mut taskkill = Command::new("taskkill");
-        taskkill.args(["/T", "/F", "/PID", &child.id().to_string()]);
-        std::os::windows::process::CommandExt::creation_flags(&mut taskkill, 0x0800_0000);
-        let _ = taskkill.status();
-    }
-    let _ = child.kill();
-    child.wait()?;
-    Ok(())
-}
-
-#[cfg(unix)]
-fn signal_group(pid: u32, signal: &str) {
-    let _ = Command::new("/bin/kill")
-        .args([signal, "--", &format!("-{pid}")])
-        .stderr(Stdio::null())
-        .status();
 }
