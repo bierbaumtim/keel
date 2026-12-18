@@ -17,7 +17,10 @@ use std::thread;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
-use keel_git::{Action, Git, GitError, MIN_VERSION, Outcome, Snapshot, normalize, run_pool, scan};
+use keel_git::{
+    Action, Change, Commit, Git, GitError, MIN_VERSION, Outcome, Search, Snapshot, normalize,
+    run_pool, scan,
+};
 use rust_i18n::t;
 
 use crate::config::{Config, Draft, RepoEntry, load_drafts};
@@ -28,6 +31,9 @@ const DRAFTS: &str = "drafts.toml";
 
 /// Repositories worked on at the same time.
 const WORKERS: usize = 8;
+
+/// Commits listed in the detail panel.
+const COMMITS: usize = 15;
 
 /// Result of looking for git at startup.
 pub struct Setup {
@@ -52,6 +58,13 @@ impl Setup {
     fn usable(&self) -> bool {
         matches!(&self.version, Ok(Some(version)) if *version >= MIN_VERSION)
     }
+}
+
+/// What the detail panel reads of the focused repository only.
+struct Details {
+    path: PathBuf,
+    changes: Vec<Change>,
+    commits: Vec<Commit>,
 }
 
 /// A repository found by a scan that the user has not accepted yet.
@@ -82,6 +95,8 @@ pub struct Keel {
     grouped: bool,
     /// The repository shown in the detail panel.
     focused: Option<PathBuf>,
+    /// Files and commits of that repository, once read.
+    details: Option<Details>,
     overview_scroll: UniformListScrollHandle,
     pending: Option<Vec<Candidate>>,
     running: Option<Running>,
@@ -226,6 +241,7 @@ impl Keel {
             sort: (Column::Name, false),
             grouped: false,
             focused: None,
+            details: None,
             overview_scroll: UniformListScrollHandle::new(),
             pending: None,
             running: None,
@@ -339,6 +355,9 @@ impl Keel {
                     if let Some(row) = this.row_mut(&path) {
                         row.snapshot = Some(snapshot);
                     }
+                    if this.focused.as_ref() == Some(&path) {
+                        this.load_details(cx);
+                    }
                     if again {
                         this.refresh(vec![path], cx);
                     }
@@ -346,6 +365,41 @@ impl Keel {
                 })?;
             }
             gpui_kit::private::anyhow::Ok(())
+        })
+        .detach();
+    }
+
+    /// Shows the repository in the detail panel.
+    fn focus_repo(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.focused = Some(path);
+        self.load_details(cx);
+        cx.notify();
+    }
+
+    fn load_details(&mut self, cx: &mut Context<Self>) {
+        let (Some(git), Some(path)) = (self.git().cloned(), self.focused.clone()) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let details = cx
+                .background_spawn(async move {
+                    // An unreadable repository says why through its snapshot.
+                    Details {
+                        changes: git.changes(&path).unwrap_or_default(),
+                        commits: git
+                            .log(&path, &["HEAD".into()], &Search::None, COMMITS)
+                            .unwrap_or_default(),
+                        path,
+                    }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                // Another repository may have been focused since.
+                if this.focused.as_ref() == Some(&details.path) {
+                    this.details = Some(details);
+                    cx.notify();
+                }
+            })
         })
         .detach();
     }

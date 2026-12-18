@@ -336,7 +336,7 @@ impl Keel {
                     return;
                 };
                 let index = shown[next];
-                self.focused = Some(self.rows[index].entry.path.clone());
+                self.focus_repo(self.rows[index].entry.path.clone(), cx);
                 if let Some(line) = self.lines.iter().position(|l| *l == Line::Repo(index)) {
                     self.overview_scroll
                         .scroll_to_item(line, ScrollStrategy::Nearest);

@@ -10,10 +10,11 @@ use gpui_kit::component::resizable::{
     ResizablePanelGroup, h_resizable, resizable_panel, v_resizable,
 };
 use gpui_kit::component::theme::Theme;
-use gpui_kit::component::{ActiveTheme as _, Disableable, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable, Sizable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use keel_git::Kind;
+use rust_i18n::t;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -145,6 +146,21 @@ pub fn toggle(id: &'static str, glyph: Lucide, label: String, on: bool) -> Butto
         .tooltip(label)
         .selected(on);
     if on { button.primary() } else { button.ghost() }
+}
+
+/// Opens the folder in Finder, or in the system's file manager elsewhere.
+pub fn open_folder(id: &'static str, path: std::path::PathBuf) -> Button {
+    let label = if cfg!(target_os = "macos") {
+        t!("open_in_finder")
+    } else {
+        t!("open_folder")
+    };
+    Button::new(id)
+        .cursor_pointer()
+        .small()
+        .icon(icon(Lucide::FolderOpen))
+        .label(label.to_string())
+        .on_click(move |_, _, cx| cx.open_with_system(&path))
 }
 
 /// Lights up the list row under the pointer. The selected one keeps its colour.

@@ -27,8 +27,29 @@ rescan:
   en: "Rescan"
   de: "Neu scannen"
 remove:
-  en: "Remove (%{n})"
-  de: "Entfernen (%{n})"
+  en: "Remove"
+  de: "Entfernen"
+scope_checked:
+  en: "%{n} selected"
+  de: "%{n} ausgewählt"
+scope_shown:
+  en: "All %{n} shown"
+  de: "Alle %{n} angezeigten"
+open_in_finder:
+  en: "Open in Finder"
+  de: "Im Finder öffnen"
+open_folder:
+  en: "Open folder"
+  de: "Ordner öffnen"
+recent_commits:
+  en: "Recent commits"
+  de: "Letzte Commits"
+clean:
+  en: "No changes"
+  de: "Keine Änderungen"
+more:
+  en: "%{n} more"
+  de: "%{n} weitere"
 refresh:
   en: "Refresh"
   de: "Aktualisieren"

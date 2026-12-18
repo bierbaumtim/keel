@@ -144,7 +144,7 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     // The detail panel, the suggestions and the grouped list render, too.
     cx.update_window(window, |_, window, cx| {
         view.update(cx, |keel, cx| {
-            keel.focused = Some(keel.rows[1].entry.path.clone());
+            keel.focus_repo(keel.rows[1].entry.path.clone(), cx);
             keel.grouped = true;
             keel.branch
                 .update(cx, |input, cx| input.set_value("only", window, cx));
@@ -153,6 +153,13 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
         window.render_frame(cx);
     })
     .unwrap();
+
+    wait(cx, &view, |keel| {
+        keel.details.as_ref().is_some_and(|details| {
+            Some(&details.path) == keel.focused.as_ref() && !details.commits.is_empty()
+        })
+    });
+    frame(cx);
 
     // A passphrase question from a git thread opens the dialog and gets the answer.
     let ask = |cx: &mut TestAppContext| {

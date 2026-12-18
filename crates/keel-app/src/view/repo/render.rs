@@ -1,8 +1,8 @@
 use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
-use crate::view::style::split;
 use crate::view::style::toggle;
 use crate::view::style::{Lucide, icon, overlay};
+use crate::view::style::{open_folder, split};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -241,6 +241,7 @@ impl RepoView {
                         cx.notify();
                     })),
             )
+            .child(open_folder("repo-open-folder", self.path.clone()))
             .child(
                 Button::new("repo-refresh")
                     .cursor_pointer()

@@ -1,7 +1,7 @@
 use super::style::OffIf as _;
 use crate::view::style::{Lucide, icon};
 use std::ops::Range;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -13,8 +13,9 @@ use gpui_kit::*;
 use keel_git::{Action, MIN_VERSION, Operation, Outcome, Prompt, PullMode, Skip};
 use rust_i18n::t;
 
+use super::shell::Tab;
 use super::style::RowHover as _;
-use super::style::{Panes, Tone, panel, tone};
+use super::style::{Panes, Tone, kind_color, open_folder, panel, tone};
 use super::{Keel, Setup};
 use crate::model::{Column, Job, Line, Row};
 
@@ -24,6 +25,8 @@ const SYNC_WIDTH: f32 = 90.;
 const CHANGES_WIDTH: f32 = 190.;
 const FETCHED_WIDTH: f32 = 110.;
 const ROW_HEIGHT: f32 = 30.;
+/// Changed files listed in the detail panel.
+const FILES: usize = 100;
 
 fn cell(width: f32) -> Div {
     div()
@@ -135,7 +138,6 @@ fn changes(row: &Row) -> Vec<(String, Tone)> {
 
 impl Keel {
     fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let checked = self.rows.iter().filter(|row| row.checked).count();
         h_flex()
             .gap_2()
             .child(
@@ -168,6 +170,7 @@ impl Keel {
             .child(
                 Button::new("rescan")
                     .cursor_pointer()
+                    .ghost()
                     .icon(icon(Lucide::FolderSync))
                     .label(t!("rescan").to_string())
                     .off_if(
@@ -178,21 +181,15 @@ impl Keel {
                     .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
             )
             .child(
-                Button::new("remove")
-                    .cursor_pointer()
-                    .icon(icon(Lucide::Trash))
-                    .label(t!("remove", n = checked).to_string())
-                    .off_if(checked == 0 || self.running.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.remove_checked(window, cx))),
-            )
-            .child(
                 Button::new("refresh")
                     .cursor_pointer()
+                    .ghost()
                     .icon(icon(Lucide::RefreshCw))
                     .label(t!("refresh").to_string())
                     .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx))),
             )
-            .child(div().w(px(70.)).child(t!("filter").to_string()))
+            .child(div().flex_1())
+            .child(div().child(t!("filter").to_string()))
             .child(div().w(px(220.)).child(Input::new(&self.filter)))
             .child(
                 Checkbox::new("group")
@@ -208,6 +205,12 @@ impl Keel {
 
     fn bulk_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.targets().len();
+        let checked = self.rows.iter().filter(|row| row.checked).count();
+        let scope = if checked > 0 {
+            t!("scope_checked", n = checked)
+        } else {
+            t!("scope_shown", n = count)
+        };
         let idle = self.running.is_none() && self.git().is_some() && count > 0;
         let branch = self.branch.read(cx).value();
         let mode = match self.config.pull_mode() {
@@ -218,10 +221,18 @@ impl Keel {
         h_flex()
             .gap_2()
             .child(
+                div()
+                    .min_w(px(130.))
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(scope.to_string()),
+            )
+            .child(
                 Button::new("fetch")
                     .cursor_pointer()
                     .icon(icon(Lucide::CloudDownload))
-                    .label(format!("{} ({count})", t!("fetch")))
+                    .label(t!("fetch").to_string())
                     .off_if(!idle)
                     .on_click(cx.listener(|this, _, _, cx| {
                         let prune = this.config.prune;
@@ -243,7 +254,7 @@ impl Keel {
                 Button::new("pull")
                     .cursor_pointer()
                     .icon(icon(Lucide::ArrowDownToLine))
-                    .label(format!("{} ({count})", t!("pull")))
+                    .label(t!("pull").to_string())
                     .off_if(!idle)
                     .on_click(cx.listener(|this, _, _, cx| {
                         let mode = this.config.pull_mode();
@@ -271,7 +282,7 @@ impl Keel {
                 Button::new("switch")
                     .cursor_pointer()
                     .icon(icon(Lucide::GitBranch))
-                    .label(format!("{} ({count})", t!("switch")))
+                    .label(t!("switch").to_string())
                     .off_if(!idle || branch.is_empty())
                     .on_click(cx.listener(|this, _, _, cx| {
                         let branch = this.branch.read(cx).value().trim().to_owned();
@@ -282,12 +293,20 @@ impl Keel {
                 Button::new("submodules")
                     .cursor_pointer()
                     .icon(icon(Lucide::Package))
-                    .label(format!("{} ({count})", t!("update_submodules")))
+                    .label(t!("update_submodules").to_string())
                     .off_if(!idle)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.run(Action::UpdateSubmodules, this.targets(), true, cx);
                     })),
             )
+            .children((checked > 0).then(|| {
+                Button::new("remove")
+                    .cursor_pointer()
+                    .icon(icon(Lucide::Trash))
+                    .label(t!("remove").to_string())
+                    .off_if(self.running.is_some())
+                    .on_click(cx.listener(|this, _, window, cx| this.remove_checked(window, cx)))
+            }))
             .children(self.running.as_ref().map(|running| {
                 h_flex()
                     .gap_2()
@@ -533,10 +552,35 @@ impl Keel {
                     .child(result),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.focused = Some(path.clone());
-                cx.notify();
+                if this.focused.as_ref() == Some(&path) {
+                    this.focused = None;
+                    cx.notify();
+                } else {
+                    this.focus_repo(path.clone(), cx);
+                }
             }))
             .into_any_element()
+    }
+
+    /// A button of the detail panel that runs `action` on its repository alone.
+    fn repo_button(
+        &self,
+        id: &'static str,
+        glyph: Lucide,
+        label: String,
+        action: Action,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        Button::new(id)
+            .small()
+            .icon(icon(glyph))
+            .label(label)
+            .off_if(self.running.is_some() || self.git().is_none())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                // Alone, the credential manager may ask.
+                this.run(action.clone(), vec![index], false, cx);
+            }))
     }
 
     fn detail(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
@@ -546,53 +590,209 @@ impl Keel {
             .iter()
             .position(|row| &row.entry.path == focused)?;
         let row = &self.rows[index];
-        let mut text = String::new();
-        if let Some(Err(error)) = &row.snapshot {
-            text.push_str(error);
-            text.push('\n');
+        let path = row.entry.path.clone();
+        let prune = self.config.prune;
+        let mode = self.config.pull_mode();
+        let mut actions = h_flex()
+            .gap_2()
+            .child(
+                Button::new("open")
+                    .cursor_pointer()
+                    .small()
+                    .primary()
+                    .icon(icon(Lucide::FolderGit2))
+                    .label(t!("open").to_string())
+                    .on_click(cx.listener({
+                        let path = path.clone();
+                        move |this, _, window, cx| {
+                            this.open_tab(Tab::Repo(path.clone()), window, cx);
+                        }
+                    })),
+            )
+            .child(self.repo_button(
+                "repo-fetch",
+                Lucide::CloudDownload,
+                t!("fetch").into(),
+                Action::Fetch { prune },
+                index,
+                cx,
+            ))
+            .child(self.repo_button(
+                "repo-pull",
+                Lucide::ArrowDownToLine,
+                t!("pull").into(),
+                Action::Pull(mode),
+                index,
+                cx,
+            ));
+        actions = actions.child(open_folder("open-folder", path.clone()));
+        let info = row.info();
+        if info.is_some_and(|info| info.submodules_missing + info.submodules_changed > 0) {
+            actions = actions.child(self.repo_button(
+                "repo-submodules",
+                Lucide::Package,
+                t!("update_submodules").into(),
+                Action::UpdateSubmodules,
+                index,
+                cx,
+            ));
         }
-        let mut retry = None;
+
+        let muted = cx.theme().muted_foreground;
+        let mut facts = h_flex().gap_3().flex_wrap().text_sm();
+        if let Some(info) = info {
+            let upstream = info.status.upstream.clone();
+            let upstream = upstream.unwrap_or_else(|| t!("skip_no_upstream").into());
+            facts = facts.child(format!("{} → {upstream}", row.branch()));
+            if let Some((ahead, behind)) = info.status.ahead_behind {
+                facts = facts.child(format!("↑{ahead} ↓{behind}"));
+            }
+            facts = facts.children(
+                changes(row)
+                    .into_iter()
+                    .map(|(text, shade)| div().text_color(tone(shade, cx)).child(text)),
+            );
+            if let Some(fetched) = info.last_fetch {
+                let text = format!("{}: {}", t!("last_fetch"), age(fetched));
+                facts = facts.child(div().text_color(muted).child(text));
+            }
+        }
+
+        // What went wrong, or what the last action said.
+        let mut report = String::new();
+        let mut failed = false;
+        if let Some(Err(error)) = &row.snapshot {
+            report = format!("{error}\n");
+            failed = true;
+        }
         if let Job::Finished(action, outcome) = &row.job {
-            text.push_str(&format!(
+            report.push_str(&format!(
                 "{}: {}\n{}",
                 action_name(action),
                 outcome_name(outcome),
                 outcome_detail(outcome)
             ));
             if !matches!(outcome, Outcome::Done(_)) {
-                retry = Some(action.clone());
+                failed = true;
+                actions = actions.child(self.repo_button(
+                    "retry",
+                    Lucide::RotateCw,
+                    t!("retry").into(),
+                    action.clone(),
+                    index,
+                    cx,
+                ));
             }
         }
+
+        let details = self.details.as_ref().filter(|details| details.path == path);
+        let section = |id: &'static str, title: String, lines: Vec<Div>| {
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .min_h_0()
+                .gap_1()
+                .child(div().text_color(muted).child(title))
+                .child(
+                    v_flex()
+                        .id(id)
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .children(lines),
+                )
+        };
+        let line = || h_flex().gap_2().flex_shrink_0();
+        let cut = || {
+            div()
+                .min_w_0()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .text_ellipsis()
+        };
+        let lists = details.map(|details| {
+            let mut files: Vec<Div> = details
+                .changes
+                .iter()
+                .take(FILES)
+                .map(|change| {
+                    let kind = change.unstaged.or(change.staged);
+                    line().child(
+                        cut()
+                            .text_color(kind_color(kind, cx))
+                            .child(change.path.display().to_string()),
+                    )
+                })
+                .collect();
+            if details.changes.len() > FILES {
+                let more = t!("more", n = details.changes.len() - FILES);
+                files.push(line().text_color(muted).child(more.to_string()));
+            }
+            if details.changes.is_empty() {
+                files.push(line().text_color(muted).child(t!("clean").to_string()));
+            }
+            let commits = details
+                .commits
+                .iter()
+                .map(|commit| {
+                    let when = UNIX_EPOCH + Duration::from_secs(commit.time.max(0) as u64);
+                    line()
+                        .child(cut().flex_1().child(commit.subject.clone()))
+                        .child(div().flex_shrink_0().text_color(muted).child(format!(
+                            "{} · {}",
+                            commit.author,
+                            age(when)
+                        )))
+                })
+                .collect();
+            h_flex()
+                .flex_1()
+                .min_h_0()
+                .items_stretch()
+                .gap_4()
+                .text_sm()
+                .child(section("detail-files", t!("changes").into(), files))
+                .child(section(
+                    "detail-commits",
+                    t!("recent_commits").into(),
+                    commits,
+                ))
+        });
+
         Some(
             panel(cx)
                 .size_full()
-                .gap_1()
+                .gap_2()
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(row.entry.path.display().to_string())
-                        .children(retry.map(|action| {
-                            Button::new("retry")
-                                .cursor_pointer()
-                                .icon(icon(Lucide::RotateCw))
-                                .small()
-                                .label(t!("retry").to_string())
-                                .off_if(self.running.is_some())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    // Alone, the credential manager may ask.
-                                    this.run(action.clone(), vec![index], false, cx);
-                                }))
-                        })),
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(row.entry.name()),
+                        )
+                        .child(
+                            cut()
+                                .flex_1()
+                                .text_sm()
+                                .text_color(muted)
+                                .child(path.display().to_string()),
+                        )
+                        .child(actions),
                 )
-                .child(
+                .child(facts)
+                .children((!report.is_empty()).then(|| {
+                    let color = if failed { cx.theme().danger } else { muted };
                     div()
                         .id("detail")
-                        .flex_1()
+                        .flex_shrink_0()
+                        .max_h(px(80.))
                         .overflow_y_scroll()
                         .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(text),
-                ),
+                        .text_color(color)
+                        .child(report)
+                }))
+                .children(lists),
         )
     }
 
@@ -732,7 +932,7 @@ impl Keel {
                 let height = cx
                     .try_global::<Panes>()
                     .and_then(|panes| panes.0.get("overview").copied())
-                    .unwrap_or(180.);
+                    .unwrap_or(260.);
                 v_resizable("overview")
                     .child(resizable_panel().child(v_flex().size_full().pb_1().child(list)))
                     .child(
