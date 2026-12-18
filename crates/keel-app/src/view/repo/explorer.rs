@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -13,9 +12,12 @@ use gpui_kit::*;
 use keel_git::Kind;
 use rust_i18n::t;
 
+use super::render::LIST_WIDTH;
 use super::tree::{List, Node};
 use super::{Content, RepoView, background, viewer};
-use crate::view::style::{Lucide, icon, panel};
+use crate::view::style::RowHover as _;
+use crate::view::style::toggle;
+use crate::view::style::{Lucide, icon, panel, split};
 
 const ROW: f32 = 24.;
 
@@ -112,16 +114,21 @@ impl RepoView {
                     .child(path.display().to_string()),
             )
             .children(viewer::is_markdown(path).then(|| {
-                Checkbox::new("raw-markdown")
-                    .label(t!("as_text").to_string())
-                    .checked(self.raw_markdown)
-                    .on_click(cx.listener(|this, checked, _, cx| {
-                        this.raw_markdown = *checked;
-                        cx.notify();
-                    }))
+                toggle(
+                    "raw-markdown",
+                    Lucide::Code,
+                    t!("as_text").into(),
+                    self.raw_markdown,
+                )
+                .xsmall()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.raw_markdown = !this.raw_markdown;
+                    cx.notify();
+                }))
             }))
             .children((!new).then(|| {
                 Button::new("explorer-history")
+                    .cursor_pointer()
                     .xsmall()
                     .ghost()
                     .icon(icon(Lucide::RotateCcwClock))
@@ -132,6 +139,7 @@ impl RepoView {
             }))
             .children((!new).then(|| {
                 Button::new("explorer-blame")
+                    .cursor_pointer()
                     .xsmall()
                     .ghost()
                     .icon(icon(Lucide::UserSearch))
@@ -170,10 +178,13 @@ impl RepoView {
                             let chosen = this.file.as_ref() == Some(&path);
                             h_flex()
                                 .id(("explorer-file", position))
+                                .cursor_pointer()
+                                .w_full()
                                 .h(px(ROW))
                                 .pl(super::render::indent(row.depth))
                                 .rounded_md()
                                 .when(chosen, |row| row.bg(cx.theme().accent))
+                                .row_hover(chosen, cx)
                                 .child(
                                     div()
                                         .min_w_0()
@@ -199,20 +210,19 @@ impl RepoView {
                 .child(div().flex_1().min_h_0().child(self.viewer(cx))),
             None => panel(cx).child(self.note(t!("pick_file").into(), cx)),
         };
-        h_flex()
+        let tree = panel(cx)
             .size_full()
-            .items_start()
             .gap_2()
-            .child(
-                panel(cx)
-                    .w(px(340.))
-                    .h_full()
-                    .flex_shrink_0()
-                    .gap_2()
-                    .child(h_flex().justify_end().child(self.view_toggle(cx)))
-                    .child(list),
-            )
-            .child(detail.flex_1().min_w_0().h_full())
-            .into_any_element()
+            .child(h_flex().justify_end().child(self.view_toggle(cx)))
+            .child(list);
+        split(
+            "files",
+            Axis::Horizontal,
+            LIST_WIDTH,
+            Some(tree.into_any_element()),
+            detail.size_full(),
+            cx,
+        )
+        .into_any_element()
     }
 }

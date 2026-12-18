@@ -171,18 +171,21 @@ impl Keel {
                     .gap_2()
                     .child(
                         Button::new("passphrase-ok")
+                            .cursor_pointer()
                             .primary()
                             .label("OK")
                             .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                     )
                     .child(
                         Button::new("passphrase-skip")
+                            .cursor_pointer()
                             .label(t!("skip").to_string())
                             .on_click(cx.listener(|this, _, _, cx| this.answer(None, cx))),
                     )
                     .child(div().flex_1())
                     .child(
                         Button::new("passphrase-abort")
+                            .cursor_pointer()
                             .label(t!("cancel_all").to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.cancel();

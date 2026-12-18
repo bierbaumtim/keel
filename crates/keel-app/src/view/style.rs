@@ -1,9 +1,16 @@
 //! The floating containers and the colours that say what state something is in.
 
 pub use gpui_kit::assets::IconName as Lucide;
+use std::collections::BTreeMap;
+
 use gpui_kit::component::Icon;
+use gpui_kit::component::Selectable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::resizable::{
+    ResizablePanelGroup, h_resizable, resizable_panel, v_resizable,
+};
 use gpui_kit::component::theme::Theme;
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use keel_git::Kind;
@@ -114,6 +121,45 @@ pub fn tab_label(
         .children(after)
 }
 
+/// Disables a button and gives it the cursor to match: the hand only over what
+/// can be clicked, as the library keeps the arrow on everything.
+pub trait OffIf: Disableable + Styled + Sized {
+    fn off_if(self, disabled: bool) -> Self {
+        let button = self.disabled(disabled);
+        if disabled {
+            button.cursor_default()
+        } else {
+            button.cursor_pointer()
+        }
+    }
+}
+
+impl<T: Disableable + Styled> OffIf for T {}
+
+/// An icon button that stays lit while its way of viewing is on.
+pub fn toggle(id: &'static str, glyph: Lucide, label: String, on: bool) -> Button {
+    let button = Button::new(id)
+        .cursor_pointer()
+        .icon(icon(glyph))
+        .accessibility_label(label.clone())
+        .tooltip(label)
+        .selected(on);
+    if on { button.primary() } else { button.ghost() }
+}
+
+/// Lights up the list row under the pointer. The selected one keeps its colour.
+pub trait RowHover: InteractiveElement + Sized {
+    fn row_hover(self, selected: bool, cx: &App) -> Self {
+        if selected {
+            return self;
+        }
+        let shade = cx.theme().accent.opacity(0.5);
+        self.hover(move |row| row.bg(shade))
+    }
+}
+
+impl<T: InteractiveElement> RowHover for T {}
+
 /// A container that floats on the window's background.
 pub fn panel(cx: &App) -> Div {
     v_flex()
@@ -122,6 +168,64 @@ pub fn panel(cx: &App) -> Div {
         .border_1()
         .border_color(cx.theme().border)
         .bg(cx.theme().background)
+}
+
+/// The sizes dragged dividers were left at, by the divider's id, so that a page
+/// drawn again looks as it was left.
+#[derive(Default)]
+pub struct Panes(pub BTreeMap<String, f32>);
+
+impl Global for Panes {}
+
+/// Two panes and a divider to drag; `axis` is the direction they are laid out
+/// in. The first keeps the size it was given when the window changes. Without
+/// a first pane the second has all the room.
+pub fn split(
+    id: &'static str,
+    axis: Axis,
+    default: f32,
+    first: Option<AnyElement>,
+    second: impl IntoElement,
+    cx: &App,
+) -> ResizablePanelGroup {
+    let size = cx
+        .try_global::<Panes>()
+        .and_then(|panes| panes.0.get(id).copied())
+        .unwrap_or(default);
+    let shown = first.is_some();
+    let across = axis == Axis::Horizontal;
+    let pane = || v_flex().size_full().min_w_0().min_h_0();
+    let group = if across {
+        h_resizable(id)
+    } else {
+        v_resizable(id)
+    };
+    group
+        .child(
+            resizable_panel()
+                .size(px(size))
+                .size_range(px(160.)..px(900.))
+                .fixed()
+                .visible(shown)
+                .child(
+                    pane()
+                        .map(|pane| if across { pane.pr_1() } else { pane.pb_1() })
+                        .children(first),
+                ),
+        )
+        .child(
+            resizable_panel().child(
+                pane()
+                    .when(shown, |pane| if across { pane.pl_1() } else { pane.pt_1() })
+                    .child(second),
+            ),
+        )
+        .on_resize(move |state, _, cx| {
+            if let Some(size) = state.read(cx).sizes().first() {
+                let size = f32::from(*size);
+                cx.default_global::<Panes>().0.insert(id.into(), size);
+            }
+        })
 }
 
 /// A dialog in the middle of a dimmed window.

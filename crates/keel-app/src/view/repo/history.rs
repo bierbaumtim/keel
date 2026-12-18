@@ -1,6 +1,8 @@
 //! The pages of a repository tab besides the changes: history with its graph,
 //! branches, tags and stashes.
 
+use crate::view::style::OffIf as _;
+use crate::view::style::RowHover as _;
 use crate::view::style::{Lucide, icon, overlay};
 use crate::view::viewer::markdown;
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,7 +15,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use keel_git::{
@@ -22,10 +24,10 @@ use keel_git::{
 };
 use rust_i18n::t;
 
-use super::render::{indent, letter};
+use super::render::{LIST_WIDTH, indent, letter};
 use super::tree::{List, Node};
 use super::{Confirm, RepoView, Source, background};
-use crate::view::style::{Tone, kind_color, panel, tab_label, tone};
+use crate::view::style::{Tone, kind_color, panel, split, tab_label, tone};
 
 mod ask;
 mod branches;
@@ -113,6 +115,8 @@ pub struct History {
     pub opened: Option<Opened>,
     /// The list above an opened commit is folded away.
     folded: bool,
+    /// The opened commit shows its message and not its files.
+    pub(in crate::view::repo) show_message: bool,
     /// Release notes of the hosting service by tag, once asked.
     pub hosted: Option<Result<BTreeMap<String, ReleaseText>, String>>,
     /// The tag shown beside the list.
@@ -140,6 +144,7 @@ impl History {
             limit: PAGE,
             opened: None,
             folded: false,
+            show_message: false,
             hosted: None,
             tag: None,
             release_tab: 0,
@@ -347,7 +352,7 @@ impl RepoView {
         };
         Some(
             Button::new("fold")
-                .xsmall()
+                .cursor_pointer()
                 .label(label.to_string())
                 .icon(icon(if self.history.folded {
                     Lucide::ChevronsDown
@@ -491,13 +496,16 @@ impl RepoView {
             }))
             .children(labels.into_iter().enumerate().map(|(index, label)| {
                 let label = label.to_string();
-                Tab::new().aria_label(label.clone()).child(tab_label(
-                    ("page-label", index),
-                    label,
-                    index == selected,
-                    None,
-                    cx,
-                ))
+                Tab::new()
+                    .cursor_pointer()
+                    .aria_label(label.clone())
+                    .child(tab_label(
+                        ("page-label", index),
+                        label,
+                        index == selected,
+                        None,
+                        cx,
+                    ))
             }))
     }
 
@@ -567,12 +575,15 @@ impl RepoView {
         Some(
             h_flex()
                 .id(("commit", index))
+                .cursor_pointer()
+                .w_full()
                 .tooltip(hover)
                 .h(px(ROW_HEIGHT))
                 .gap_3()
                 .px_1()
                 .rounded_md()
                 .when(selected, |row| row.bg(cx.theme().accent))
+                .row_hover(selected, cx)
                 .children(graph.map(|row| {
                     // Lanes beyond the width are cut off, not painted over the text.
                     div()
@@ -717,12 +728,15 @@ impl RepoView {
         Some(
             h_flex()
                 .id(("revision-file", index))
+                .cursor_pointer()
+                .w_full()
                 .h(px(28.))
                 .gap_2()
                 .pr_1()
                 .pl(indent(row.depth))
                 .rounded_md()
                 .when(opened.file == Some(index), |row| row.bg(cx.theme().accent))
+                .row_hover(opened.file == Some(index), cx)
                 .text_color(kind_color(kind, cx))
                 .child(div().w(px(14.)).child(letter(kind)))
                 .child(
@@ -763,44 +777,63 @@ impl RepoView {
         )
         .flex_1()
         .min_h_0();
-        Some(
-            h_flex()
-                .size_full()
-                .items_start()
-                .gap_2()
+        let tabs = TabBar::new("commit-tabs")
+            .segmented()
+            .selected_index(usize::from(!self.history.show_message))
+            .on_click(cx.listener(|this, index: &usize, _, cx| {
+                this.history.show_message = *index == 0;
+                cx.notify();
+            }))
+            .child(
+                Tab::new()
+                    .cursor_pointer()
+                    .label(t!("commit_message").to_string()),
+            )
+            .child(
+                Tab::new()
+                    .cursor_pointer()
+                    .label(t!("page_files").to_string()),
+            );
+        let commit = panel(cx).size_full().gap_2();
+        let commit = if self.history.show_message {
+            // By commit, so that each starts at its top.
+            let id = format!("commit-message-{}", opened.oid);
+            commit.child(h_flex().child(tabs)).child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .text_sm()
+                    .child(markdown(id.into(), message.into()).size_full()),
+            )
+        } else {
+            commit
                 .child(
-                    panel(cx)
-                        .w(px(340.))
-                        .h_full()
-                        .flex_shrink_0()
-                        .gap_2()
-                        .child(
-                            div()
-                                .id("commit-message")
-                                .max_h(px(90.))
-                                .overflow_y_scroll()
-                                .text_sm()
-                                .child(message),
-                        )
-                        .child(h_flex().justify_end().child(self.view_toggle(cx)))
-                        .child(files),
+                    h_flex()
+                        .justify_between()
+                        .child(tabs)
+                        .child(self.view_toggle(cx)),
                 )
-                .child(
-                    panel(cx)
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .gap_2()
-                        .child(self.viewer_bar(cx))
-                        .child(div().flex_1().min_h_0().child(self.viewer(cx))),
-                ),
-        )
+                .child(files)
+        };
+        let diff = panel(cx)
+            .size_full()
+            .gap_2()
+            .child(self.viewer_bar(cx))
+            .child(div().flex_1().min_h_0().child(self.viewer(cx)));
+        Some(div().size_full().child(split(
+            "revision",
+            Axis::Horizontal,
+            LIST_WIDTH,
+            Some(commit.into_any_element()),
+            diff,
+            cx,
+        )))
     }
 
     pub(super) fn history_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let fold = self.fold_button(cx);
         let field = |id: &'static str, label: String, value: Field| {
-            let button = Button::new(id).xsmall().label(label);
+            let button = Button::new(id).cursor_pointer().xsmall().label(label);
             let button = if self.history.field == value {
                 button.primary()
             } else {
@@ -830,8 +863,8 @@ impl RepoView {
             .child(div().flex_1())
             .children((!self.history.shown.is_empty()).then(|| {
                 Button::new("all-refs")
+                    .cursor_pointer()
                     .icon(icon(Lucide::Eye))
-                    .xsmall()
                     .label(t!("show_all_refs", n = self.history.shown.len()).to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.history.shown.clear();
@@ -840,8 +873,8 @@ impl RepoView {
             }))
             .children((self.commits().len() >= self.history.limit).then(|| {
                 Button::new("more")
+                    .cursor_pointer()
                     .icon(icon(Lucide::ChevronsDown))
-                    .xsmall()
                     .label(t!("load_more").to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.history.limit += PAGE;
@@ -850,7 +883,6 @@ impl RepoView {
             }))
             .children(fold);
 
-        let folded = self.folded();
         let commits = self.state.as_ref().and_then(|state| state.commits.as_ref());
         let list = match commits {
             None => self.note("…".into(), cx),
@@ -879,28 +911,55 @@ impl RepoView {
                 .into_any_element()
             }
         };
+        let list = panel(cx)
+            .size_full()
+            .child(div().flex_1().min_h_0().overflow_hidden().child(list));
+        let body = self.above_opened("history-height", list.into_any_element(), cx);
         v_flex()
             .size_full()
             .gap_2()
             .child(panel(cx).child(bar))
-            .children((!folded).then(|| {
-                panel(cx)
-                    .flex_1()
-                    .min_h_0()
-                    .child(div().flex_1().min_h_0().overflow_hidden().child(list))
-            }))
-            .children(self.opened(cx).map(|detail| {
-                match folded {
-                    true => div().flex_1().min_h_0(),
-                    false => div().h(relative(0.55)),
-                }
-                .child(detail)
-            }))
+            .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
 
+    /// `list` above the opened commit, with a divider to drag between them.
+    fn above_opened(
+        &self,
+        id: &'static str,
+        list: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match self.opened(cx) {
+            None => list,
+            Some(detail) if self.folded() => detail.into_any_element(),
+            Some(detail) => {
+                split(id, Axis::Vertical, 280., Some(list), detail, cx).into_any_element()
+            }
+        }
+    }
+
+    fn xsmall(&self, id: impl Into<ElementId>, label: String) -> Button {
+        Button::new(id)
+            .cursor_pointer()
+            .xsmall()
+            .label(label)
+            .off_if(self.busy)
+    }
+
     fn small(&self, id: impl Into<ElementId>, label: String) -> Button {
-        Button::new(id).xsmall().label(label).disabled(self.busy)
+        Button::new(id)
+            .cursor_pointer()
+            .small()
+            .label(label)
+            .off_if(self.busy)
+    }
+
+    fn button(&self, id: impl Into<ElementId>, label: String) -> Button {
+        Button::new(id)
+            .cursor_pointer()
+            .label(label)
+            .off_if(self.busy)
     }
 }
 

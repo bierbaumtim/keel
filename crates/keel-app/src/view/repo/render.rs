@@ -1,3 +1,7 @@
+use crate::view::style::OffIf as _;
+use crate::view::style::RowHover as _;
+use crate::view::style::split;
+use crate::view::style::toggle;
 use crate::view::style::{Lucide, icon, overlay};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -8,7 +12,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffLinePosition, DiffSide};
 use gpui_kit::component::input::{Editor, Enter, Textarea};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::tag::Tag;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use keel_git::{Action, Apply, Area, Change, Kind, Line, Operation, hunks};
@@ -21,7 +26,7 @@ use crate::view::style::{Tone, kind_color, panel, tone};
 use crate::view::viewer::{Content, Picture, Side, hex_marks, hex_row, is_markdown, markdown};
 
 const ROW_HEIGHT: f32 = 28.;
-const LIST_WIDTH: f32 = 340.;
+pub(super) const LIST_WIDTH: f32 = 340.;
 
 /// A row of the file list.
 #[derive(Clone)]
@@ -119,7 +124,11 @@ impl RepoView {
     ) -> Stateful<Div> {
         h_flex()
             .id(id)
+            .cursor_pointer()
+            .w_full()
             .h(px(ROW_HEIGHT))
+            .rounded_md()
+            .row_hover(false, cx)
             .gap_2()
             .pl(indent(depth))
             .text_color(cx.theme().muted_foreground)
@@ -152,6 +161,7 @@ impl RepoView {
             t!("view_list")
         };
         Button::new("view-toggle")
+            .cursor_pointer()
             .xsmall()
             .ghost()
             .label(label.to_string())
@@ -178,8 +188,13 @@ impl RepoView {
             .and_then(|status| status.ahead_behind)
             .unwrap_or_default();
         let button = |id: &'static str, label: String| {
-            Button::new(id).small().label(label).disabled(self.busy)
+            Button::new(id)
+                .cursor_pointer()
+                .small()
+                .label(label)
+                .off_if(self.busy)
         };
+        let count = |n: u32| (n > 0).then(|| Tag::secondary().xsmall().child(n.to_string()));
         h_flex()
             .gap_2()
             .child(div().font_weight(FontWeight::BOLD).child(branch))
@@ -205,6 +220,7 @@ impl RepoView {
             .child(
                 button("repo-pull", t!("pull").into())
                     .icon(icon(Lucide::ArrowDownToLine))
+                    .children(count(behind))
                     .on_click(
                         cx.listener(|this, _, _, cx| this.run(Action::Pull(this.pull_mode), cx)),
                     ),
@@ -212,6 +228,7 @@ impl RepoView {
             .child(
                 button("repo-push", t!("push").into())
                     .icon(icon(Lucide::ArrowUpFromLine))
+                    .children(count(ahead))
                     .primary()
                     .on_click(cx.listener(|this, _, _, cx| this.push(false, cx))),
             )
@@ -226,6 +243,7 @@ impl RepoView {
             )
             .child(
                 Button::new("repo-refresh")
+                    .cursor_pointer()
                     .icon(icon(Lucide::RefreshCw))
                     .small()
                     .label(t!("refresh").to_string())
@@ -234,7 +252,7 @@ impl RepoView {
     }
 
     fn entry(&self, index: usize, entry: Entry, cx: &mut Context<Self>) -> AnyElement {
-        let row = h_flex().h(px(ROW_HEIGHT)).gap_2().pr_1();
+        let row = h_flex().w_full().h(px(ROW_HEIGHT)).gap_2().pr_1();
         match entry {
             Entry::Title(area, count) => {
                 let (title, all) = match area {
@@ -246,10 +264,11 @@ impl RepoView {
                     .child(div().flex_1().text_sm().child(title.to_string()))
                     .child(
                         Button::new(("all", index))
+                            .cursor_pointer()
                             .xsmall()
                             .ghost()
                             .label(all.to_string())
-                            .disabled(self.busy || count == 0)
+                            .off_if(self.busy || count == 0)
                             .on_click(cx.listener(move |this, _, _, cx| match area {
                                 Area::Staged => this.unstage(this.listed(area), cx),
                                 Area::Unstaged => this.stage_all(cx),
@@ -279,9 +298,11 @@ impl RepoView {
                     (change.path.clone(), change.clone(), change.clone());
                 let conflicted = kind == Some(Kind::Conflicted);
                 row.id(("file", index))
+                    .cursor_pointer()
                     .pl(indent(depth))
                     .rounded_md()
                     .when(selected, |row| row.bg(cx.theme().accent))
+                    .row_hover(selected, cx)
                     .text_color(kind_color(kind, cx))
                     .child(div().w(px(14.)).child(letter(kind)))
                     .child(
@@ -295,11 +316,12 @@ impl RepoView {
                     )
                     .children((area == Area::Unstaged && !conflicted).then(|| {
                         Button::new(("discard", index))
+                            .cursor_pointer()
                             .xsmall()
                             .ghost()
                             .icon(icon(Lucide::Undo2))
                             .tooltip(t!("discard").to_string())
-                            .disabled(self.busy)
+                            .off_if(self.busy)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.confirm = Some(Confirm::Discard(vec![discarded.clone()]));
@@ -310,6 +332,7 @@ impl RepoView {
                     // would commit the markers.
                     .children((!conflicted).then(|| {
                         Button::new(("move", index))
+                            .cursor_pointer()
                             .xsmall()
                             .icon(icon(if area == Area::Staged {
                                 Lucide::Minus
@@ -321,7 +344,7 @@ impl RepoView {
                             } else {
                                 t!("stage").to_string()
                             })
-                            .disabled(self.busy)
+                            .off_if(self.busy)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 let changes = vec![moved.clone()];
@@ -368,6 +391,7 @@ impl RepoView {
                     .gap_3()
                     .child(
                         Checkbox::new("amend")
+                            .cursor_pointer()
                             .label("Amend")
                             .checked(self.amend)
                             .on_click(cx.listener(|this, checked, window, cx| {
@@ -376,6 +400,7 @@ impl RepoView {
                     )
                     .child(
                         Checkbox::new("signoff")
+                            .cursor_pointer()
                             .label("Sign-off")
                             .checked(self.signoff)
                             .on_click(cx.listener(|this, checked, _, cx| {
@@ -386,10 +411,11 @@ impl RepoView {
                     .child(div().flex_1())
                     .child(
                         Button::new("commit")
+                            .cursor_pointer()
                             .icon(icon(Lucide::GitCommitHorizontal))
                             .primary()
                             .label(t!("commit").to_string())
-                            .disabled(!may_commit)
+                            .off_if(!may_commit)
                             .on_click(cx.listener(|this, _, window, cx| this.commit(window, cx))),
                     ),
             )
@@ -467,6 +493,7 @@ impl RepoView {
             )
             .children(past.then(|| {
                 Button::new("file-history")
+                    .cursor_pointer()
                     .icon(icon(Lucide::RotateCcwClock))
                     .xsmall()
                     .ghost()
@@ -477,6 +504,7 @@ impl RepoView {
             }))
             .children(past.then(|| {
                 Button::new("blame")
+                    .cursor_pointer()
                     .icon(icon(Lucide::UserSearch))
                     .xsmall()
                     .ghost()
@@ -486,11 +514,11 @@ impl RepoView {
                     }))
             }))
             .children((editable || editing.is_some()).then(|| {
-                Checkbox::new("edit")
-                    .label(t!("edit").to_string())
-                    .checked(editing.is_some())
-                    .on_click(cx.listener(move |this, checked, _, cx| {
-                        this.set_editing(edit_path.clone(), *checked, cx);
+                let on = editing.is_some();
+                toggle("edit", Lucide::Pencil, t!("edit").into(), editing.is_some())
+                    .xsmall()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_editing(edit_path.clone(), !on, cx);
                     }))
             }))
             .children(editing.iter().filter(|(_, dirty)| *dirty).map(|(path, _)| {
@@ -499,6 +527,7 @@ impl RepoView {
                     .gap_2()
                     .child(
                         Button::new("save")
+                            .cursor_pointer()
                             .icon(icon(Lucide::Save))
                             .small()
                             .primary()
@@ -509,6 +538,7 @@ impl RepoView {
                     )
                     .child(
                         Button::new("drop-edits")
+                            .cursor_pointer()
                             .icon(icon(Lucide::Undo2))
                             .small()
                             .ghost()
@@ -520,23 +550,32 @@ impl RepoView {
                     )
             }))
             .children(svg.then(|| {
-                Checkbox::new("svg-text")
-                    .label(t!("as_text").to_string())
-                    .checked(self.svg_as_text)
-                    .on_click(cx.listener(|this, checked, _, cx| {
-                        this.svg_as_text = *checked;
-                        cx.notify();
-                    }))
+                toggle(
+                    "svg-text",
+                    Lucide::Code,
+                    t!("as_text").into(),
+                    self.svg_as_text,
+                )
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.svg_as_text = !this.svg_as_text;
+                    cx.notify();
+                }))
             }))
             .children(text.then(|| {
-                Checkbox::new("split")
-                    .label(t!("side_by_side").to_string())
-                    .checked(self.split)
-                    .on_click(cx.listener(|this, checked, _, cx| this.set_split(*checked, cx)))
+                toggle(
+                    "split",
+                    Lucide::Columns2,
+                    t!("side_by_side").into(),
+                    self.split,
+                )
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| this.set_split(!this.split, cx)))
             }))
             .children((text && by_line).then(|| {
                 let lines = lines.clone();
                 Button::new("lines")
+                    .cursor_pointer()
                     .small()
                     .icon(icon(match area {
                         Area::Staged => Lucide::Minus,
@@ -546,7 +585,7 @@ impl RepoView {
                         Area::Staged => t!("unstage_lines", n = lines.len()).to_string(),
                         Area::Unstaged => t!("stage_lines", n = lines.len()).to_string(),
                     })
-                    .disabled(self.busy || lines.is_empty())
+                    .off_if(self.busy || lines.is_empty())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.apply_lines(lines.clone(), action, cx);
                     }))
@@ -554,11 +593,12 @@ impl RepoView {
             .children(
                 (text && by_line && area == Area::Unstaged && !untracked).then(|| {
                     Button::new("discard-lines")
+                        .cursor_pointer()
                         .icon(icon(Lucide::Undo2))
                         .small()
                         .ghost()
                         .label(t!("discard_lines").to_string())
-                        .disabled(self.busy || lines.is_empty())
+                        .off_if(self.busy || lines.is_empty())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(diff) = &this.text {
                                 this.confirm =
@@ -614,12 +654,13 @@ impl RepoView {
                 let view = view.clone();
                 h_flex().justify_end().px_2().children(lines.map(|lines| {
                     Button::new(annotation.id().clone())
+                        .cursor_pointer()
                         .xsmall()
                         .label(match area {
                             Area::Staged => t!("unstage_hunk").to_string(),
                             Area::Unstaged => t!("stage_hunk").to_string(),
                         })
-                        .disabled(busy)
+                        .off_if(busy)
                         .on_click(move |_, _, cx| {
                             let lines = lines.clone();
                             let _ = view.update(cx, |this, cx| {
@@ -682,7 +723,10 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let zoom = |id: &'static str, label: &str, value: Option<f32>| {
-            let button = Button::new(id).xsmall().label(label.to_owned());
+            let button = Button::new(id)
+                .cursor_pointer()
+                .xsmall()
+                .label(label.to_owned());
             let button = if self.zoom == value {
                 button.primary()
             } else {
@@ -820,6 +864,7 @@ impl RepoView {
                     .justify_end()
                     .child(
                         Button::new("confirm-no")
+                            .cursor_pointer()
                             .label(t!("cancel").to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.confirm = None;
@@ -828,8 +873,9 @@ impl RepoView {
                     )
                     .child(
                         Button::new("confirm-yes")
+                            .cursor_pointer()
                             .danger()
-                            .disabled(self.busy)
+                            .off_if(self.busy)
                             .label(t!("yes_do_it").to_string())
                             .on_click(cx.listener(|this, _, _, cx| this.confirmed(cx))),
                     ),
@@ -853,41 +899,37 @@ impl RepoView {
         )
         .track_scroll(&self.scroll)
         .flex_1();
-        h_flex()
+        let files = v_flex()
             .size_full()
-            .items_start()
             .gap_2()
-            .child(
-                v_flex()
-                    .w(px(LIST_WIDTH))
-                    .h_full()
-                    .flex_shrink_0()
-                    .gap_2()
-                    .child(
-                        panel(cx)
-                            .flex_1()
-                            .min_h_0()
-                            .child(h_flex().justify_end().child(self.view_toggle(cx)))
-                            .child(list),
-                    )
-                    .child(panel(cx).child(self.commit_panel(cx))),
-            )
             .child(
                 panel(cx)
                     .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .gap_2()
-                    .child(self.viewer_bar(cx))
-                    .child(
-                        div().flex_1().min_h_0().child(
-                            self.editor_view(cx)
-                                .or_else(|| self.conflict_view(cx))
-                                .unwrap_or_else(|| self.viewer(cx)),
-                        ),
-                    ),
+                    .min_h_0()
+                    .child(h_flex().justify_end().child(self.view_toggle(cx)))
+                    .child(list),
             )
-            .into_any_element()
+            .child(panel(cx).child(self.commit_panel(cx)));
+        let detail = panel(cx)
+            .size_full()
+            .gap_2()
+            .child(self.viewer_bar(cx))
+            .child(
+                div().flex_1().min_h_0().child(
+                    self.editor_view(cx)
+                        .or_else(|| self.conflict_view(cx))
+                        .unwrap_or_else(|| self.viewer(cx)),
+                ),
+            );
+        split(
+            "changes",
+            Axis::Horizontal,
+            LIST_WIDTH,
+            Some(files.into_any_element()),
+            detail,
+            cx,
+        )
+        .into_any_element()
     }
 }
 

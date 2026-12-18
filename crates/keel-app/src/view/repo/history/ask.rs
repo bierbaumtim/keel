@@ -144,6 +144,7 @@ impl RepoView {
             )
             .children(option.map(|label| {
                 Checkbox::new("ask-option")
+                    .cursor_pointer()
                     .label(label.to_string())
                     .checked(ask.option)
                     .on_click(cx.listener(|this, checked, _, cx| {
@@ -159,6 +160,7 @@ impl RepoView {
                     .justify_end()
                     .child(
                         Button::new("ask-no")
+                            .cursor_pointer()
                             .label(t!("cancel").to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.history.ask = None;
@@ -167,8 +169,9 @@ impl RepoView {
                     )
                     .child(
                         Button::new("ask-yes")
+                            .cursor_pointer()
                             .primary()
-                            .disabled(self.busy)
+                            .off_if(self.busy)
                             .label("OK")
                             .on_click(cx.listener(|this, _, _, cx| this.answer(cx))),
                     ),

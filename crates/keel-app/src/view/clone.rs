@@ -1,5 +1,6 @@
 //! Adding a repository that is not there yet: by cloning or `git init`.
 
+use super::style::OffIf as _;
 use crate::view::style::{Lucide, icon, overlay};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -8,7 +9,7 @@ use std::thread;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 use rust_i18n::t;
 
@@ -224,9 +225,10 @@ impl Keel {
             .child(
                 h_flex().child(
                     Button::new("clone-pick")
+                        .cursor_pointer()
                         .icon(icon(Lucide::FolderOpen))
                         .label(t!("choose_folder").to_string())
-                        .disabled(running)
+                        .off_if(running)
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.pick_clone_folder(window, cx);
                         })),
@@ -249,15 +251,17 @@ impl Keel {
                     .children(running.then(|| t!("running").to_string()))
                     .child(
                         Button::new("clone-cancel")
+                            .cursor_pointer()
                             .label(t!("cancel").to_string())
                             .on_click(cx.listener(|this, _, _, cx| this.cancel_clone(cx))),
                     )
                     .child(
                         Button::new("clone-run")
+                            .cursor_pointer()
                             .icon(icon(Lucide::Download))
                             .primary()
                             .label("Clone")
-                            .disabled(running || self.git().is_none())
+                            .off_if(running || self.git().is_none())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.run_clone(window, cx);
                             })),

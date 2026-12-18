@@ -26,6 +26,17 @@ impl RepoView {
     }
 
     #[cfg(test)]
+    pub(in crate::view) fn show_message(&mut self, cx: &mut Context<Self>) {
+        self.history.show_message = true;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(in crate::view) fn has_opened(&self) -> bool {
+        self.history.opened.is_some()
+    }
+
+    #[cfg(test)]
     pub(in crate::view) fn change_count(&self) -> usize {
         self.changes().len()
     }

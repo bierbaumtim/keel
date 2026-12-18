@@ -57,10 +57,15 @@ impl RepoView {
             reference.full.clone(),
         );
         h_flex()
+            .w_full()
             .h(px(32.))
+            .px_1()
+            .rounded_md()
+            .row_hover(false, cx)
             .gap_2()
             .child(
                 Checkbox::new(("in-graph", index))
+                    .cursor_pointer()
                     .checked(self.history.shown.contains(&reference.full))
                     .on_click(cx.listener(move |this, checked, _, cx| {
                         if *checked {
@@ -94,7 +99,7 @@ impl RepoView {
             )
             .children((!reference.head).then(|| {
                 let (full, name) = (reference.full.clone(), reference.name.clone());
-                self.small(("merge", index), "Merge…".into())
+                self.xsmall(("merge", index), "Merge…".into())
                     .icon(icon(Lucide::GitMerge))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_merge(full.clone(), name.clone(), cx);
@@ -102,7 +107,7 @@ impl RepoView {
             }))
             .children((!reference.head).then(|| {
                 let (full, name) = (reference.full.clone(), reference.name.clone());
-                self.small(("rebase", index), "Rebase".into())
+                self.xsmall(("rebase", index), "Rebase".into())
                     .icon(icon(Lucide::GitCompareArrows))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.confirm = Some(Confirm::Rebase(full.clone(), name.clone()));
@@ -110,35 +115,35 @@ impl RepoView {
                     }))
             }))
             .children((!reference.head).then(|| {
-                self.small(("switch", index), t!("switch").into())
+                self.xsmall(("switch", index), t!("switch").into())
                     .icon(icon(Lucide::GitBranch))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.run(Action::Switch(target.clone()), cx);
                     }))
             }))
             .child(
-                self.small(("branch-from", index), t!("new_from_here").into())
+                self.xsmall(("branch-from", index), t!("new_from_here").into())
                     .icon(icon(Lucide::GitBranchPlus))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.ask(Purpose::Branch(start.clone()), window, cx);
                     })),
             )
             .children(local.then(|| {
-                self.small(("rename", index), t!("rename").into())
+                self.xsmall(("rename", index), t!("rename").into())
                     .icon(icon(Lucide::Pencil))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.ask(Purpose::Rename(rename.clone()), window, cx);
                     }))
             }))
             .children(local.then(|| {
-                self.small(("upstream", index), "Upstream".into())
+                self.xsmall(("upstream", index), "Upstream".into())
                     .icon(icon(Lucide::Link))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.ask(Purpose::Upstream(up.clone()), window, cx);
                     }))
             }))
             .children((local && !reference.head).then(|| {
-                self.small(("delete", index), t!("delete").into())
+                self.xsmall(("delete", index), t!("delete").into())
                     .icon(icon(Lucide::Trash))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.confirm = Some(Confirm::DeleteBranch(delete.clone(), false));
@@ -176,7 +181,7 @@ impl RepoView {
                 h_flex()
                     .gap_2()
                     .child(
-                        self.small("new-branch", t!("new_branch").into())
+                        self.xsmall("new-branch", t!("new_branch").into())
                             .icon(icon(Lucide::GitBranchPlus))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.ask(Purpose::Branch("HEAD".into()), window, cx);
@@ -218,6 +223,9 @@ impl RepoView {
                 h_flex()
                     .gap_2()
                     .py_1()
+                    .px_1()
+                    .rounded_md()
+                    .row_hover(false, cx)
                     .child(remote.name.clone())
                     .child(
                         div()
@@ -229,21 +237,21 @@ impl RepoView {
                             .child(address),
                     )
                     .child(
-                        self.small(("rename-remote", index), t!("rename").into())
+                        self.xsmall(("rename-remote", index), t!("rename").into())
                             .icon(icon(Lucide::Pencil))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.ask(Purpose::RenameRemote(rename.clone()), window, cx);
                             })),
                     )
                     .child(
-                        self.small(("remote-url", index), t!("change_url").into())
+                        self.xsmall(("remote-url", index), t!("change_url").into())
                             .icon(icon(Lucide::Link))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.ask(Purpose::RemoteUrl(url.clone()), window, cx);
                             })),
                     )
                     .child(
-                        self.small(("remove-remote", index), t!("delete").into())
+                        self.xsmall(("remove-remote", index), t!("delete").into())
                             .icon(icon(Lucide::Trash))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.confirm = Some(Confirm::RemoveRemote(removed.clone()));
@@ -257,7 +265,7 @@ impl RepoView {
             .gap_2()
             .child(
                 h_flex().child(
-                    self.small("new-remote", t!("new_remote").into())
+                    self.xsmall("new-remote", t!("new_remote").into())
                         .icon(icon(Lucide::Plus))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.ask(Purpose::AddRemote, window, cx);

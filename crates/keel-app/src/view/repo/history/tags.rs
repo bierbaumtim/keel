@@ -72,30 +72,9 @@ impl RepoView {
     ) -> Div {
         let muted = cx.theme().muted_foreground;
         let (push, delete) = (tag.name.clone(), tag.name.clone());
-        let header = h_flex()
-            .gap_2()
-            .child(div().font_weight(FontWeight::BOLD).child(tag.name.clone()))
-            .child(div().flex_1())
-            .child(
-                self.small("push-tag", t!("push").into())
-                    .icon(icon(Lucide::ArrowUpFromLine))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let name = push.clone();
-                        this.act(cx, move |git, repo| git.push_tag(repo, &name), |_, _, _| {});
-                    })),
-            )
-            .child(
-                self.small("delete-tag", t!("delete").into())
-                    .icon(icon(Lucide::Trash))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.confirm = Some(Confirm::DeleteTag(delete.clone()));
-                        cx.notify();
-                    })),
-            );
         let selected = self.history.release_tab;
         let tabs = TabBar::new("release-tabs")
             .segmented()
-            .w_full()
             .selected_index(selected)
             .on_click(cx.listener(|this, index: &usize, _, cx| {
                 this.history.release_tab = *index;
@@ -107,14 +86,38 @@ impl RepoView {
                     .enumerate()
                     .map(|(index, label)| {
                         let label = label.to_string();
-                        Tab::new().aria_label(label.clone()).child(tab_label(
-                            ("release-tab", index),
-                            label,
-                            index == selected,
-                            None,
-                            cx,
-                        ))
+                        Tab::new()
+                            .cursor_pointer()
+                            .aria_label(label.clone())
+                            .child(tab_label(
+                                ("release-tab", index),
+                                label,
+                                index == selected,
+                                None,
+                                cx,
+                            ))
                     }),
+            );
+        let header = h_flex()
+            .gap_2()
+            .child(div().font_weight(FontWeight::BOLD).child(tag.name.clone()))
+            .child(div().flex_1())
+            .child(tabs)
+            .child(
+                self.button("push-tag", t!("push").into())
+                    .icon(icon(Lucide::ArrowUpFromLine))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let name = push.clone();
+                        this.act(cx, move |git, repo| git.push_tag(repo, &name), |_, _, _| {});
+                    })),
+            )
+            .child(
+                self.button("delete-tag", t!("delete").into())
+                    .icon(icon(Lucide::Trash))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.confirm = Some(Confirm::DeleteTag(delete.clone()));
+                        cx.notify();
+                    })),
             );
         let body = match selected {
             0 => self.release_notes(&tag.name, release, cx),
@@ -130,7 +133,6 @@ impl RepoView {
                 date(tag.time),
                 tag.oid.chars().take(8).collect::<String>()
             )))
-            .child(tabs)
             .child(div().flex_1().min_h_0().text_sm().child(body))
     }
 
@@ -192,6 +194,7 @@ impl RepoView {
                 .is_some_and(|opened| opened.oid == commit.oid);
             h_flex()
                 .id(SharedString::from(commit.oid.clone()))
+                .cursor_pointer()
                 .tooltip(self.commit_tip(commit))
                 .flex_shrink_0()
                 .h(px(ROW_HEIGHT))
@@ -199,6 +202,7 @@ impl RepoView {
                 .px_1()
                 .rounded_md()
                 .when(open, |row| row.bg(cx.theme().accent))
+                .row_hover(open, cx)
                 .child(
                     div()
                         .flex_1()
@@ -256,6 +260,7 @@ impl RepoView {
         };
         v_flex()
             .id(("tag", index))
+            .w_full()
             // All rows are as tall as the first, so an empty line must count.
             .h(px(68.))
             .flex_shrink_0()
@@ -264,6 +269,7 @@ impl RepoView {
             .rounded_md()
             .cursor_pointer()
             .when(selected, |row| row.bg(cx.theme().accent))
+            .row_hover(selected, cx)
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.select_tag(name.clone(), cx);
             }))
@@ -319,7 +325,6 @@ impl RepoView {
         .track_scroll(&self.scroll)
         .flex_1()
         .min_h_0();
-        let folded = self.folded();
         let asked = match &self.history.hosted {
             None => Some("…".to_owned()),
             Some(Err(error)) => error.lines().next().map(str::to_owned),
@@ -328,7 +333,7 @@ impl RepoView {
         let bar = h_flex()
             .gap_2()
             .child(
-                self.small("new-tag", t!("new_tag").into())
+                self.xsmall("new-tag", t!("new_tag").into())
                     .icon(icon(Lucide::TagPlus))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.ask(Purpose::Tag("HEAD".into()), window, cx);
@@ -336,6 +341,7 @@ impl RepoView {
             )
             .child(
                 Button::new("releases")
+                    .cursor_pointer()
                     .icon(icon(Lucide::RefreshCw))
                     .xsmall()
                     .label(t!("reload_releases").to_string())
@@ -353,26 +359,20 @@ impl RepoView {
                     .children(asked),
             )
             .children(self.fold_button(cx));
+        let tags = split(
+            "tags",
+            Axis::Horizontal,
+            320.,
+            Some(panel(cx).size_full().child(rows).into_any_element()),
+            panel(cx).size_full().child(detail),
+            cx,
+        );
+        let body = self.above_opened("tags-height", tags.into_any_element(), cx);
         v_flex()
             .size_full()
             .gap_2()
             .child(panel(cx).child(bar))
-            .children((!folded).then(|| {
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_start()
-                    .gap_2()
-                    .child(panel(cx).w(px(320.)).h_full().flex_shrink_0().child(rows))
-                    .child(panel(cx).flex_1().min_w_0().h_full().child(detail))
-            }))
-            .children(self.opened(cx).map(|detail| {
-                match folded {
-                    true => div().flex_1().min_h_0(),
-                    false => div().h(relative(0.55)),
-                }
-                .child(detail)
-            }))
+            .child(div().flex_1().min_h_0().child(body))
             .into_any_element()
     }
 }

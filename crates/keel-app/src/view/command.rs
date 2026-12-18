@@ -15,6 +15,8 @@ use crate::model::Line;
 #[derive(Clone)]
 pub(super) enum Cmd {
     Open(Tab),
+    /// Lists the repositories to open one.
+    PickRepo,
     Page(usize),
     Fetch,
     Pull,
@@ -39,6 +41,7 @@ pub(super) struct Entry {
 pub(super) struct Palette {
     pub(super) state: Entity<CommandState>,
     entries: Vec<Entry>,
+    placeholder: String,
 }
 
 /// How a shortcut with the platform's main key is written.
@@ -84,9 +87,8 @@ impl Keel {
                 add(label, None, Cmd::Switch(branch));
             }
         }
-        for row in &self.rows {
-            let label = t!("open_repo", name = row.entry.name()).into();
-            add(label, None, Cmd::Open(Tab::Repo(row.entry.path.clone())));
+        if !self.rows.is_empty() {
+            add(t!("open_repo").into(), None, Cmd::PickRepo);
         }
         add(
             t!("overview").into(),
@@ -117,10 +119,25 @@ impl Keel {
     }
 
     pub(super) fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entries = self.entries(cx);
+        let placeholder = t!("command_placeholder").into();
+        self.show_palette(entries, placeholder, window, cx);
+    }
+
+    fn show_palette(
+        &mut self,
+        entries: Vec<Entry>,
+        placeholder: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let state = cx.new(|cx| CommandState::new(window, cx));
         state.update(cx, |state, cx| state.focus(window, cx));
-        let entries = self.entries(cx);
-        self.palette = Some(Palette { state, entries });
+        self.palette = Some(Palette {
+            state,
+            entries,
+            placeholder,
+        });
         cx.notify();
     }
 
@@ -141,6 +158,15 @@ impl Keel {
         };
         match command {
             Cmd::Open(tab) => self.open_tab(tab, window, cx),
+            Cmd::PickRepo => {
+                let entries = self.rows.iter().map(|row| Entry {
+                    label: row.entry.name(),
+                    shortcut: None,
+                    command: Cmd::Open(Tab::Repo(row.entry.path.clone())),
+                });
+                let placeholder = t!("repo_placeholder").into();
+                self.show_palette(entries.collect(), placeholder, window, cx);
+            }
             Cmd::Page(index) => in_repo(cx, &|view, cx| view.go_to_page(index, cx)),
             Cmd::Fetch => in_repo(cx, &|view, cx| {
                 view.command(Action::Fetch { prune: true }, cx)
@@ -340,6 +366,7 @@ impl Keel {
                 .label(entry.label.clone())
                 .child(move |_, _| {
                     h_flex()
+                        .cursor_pointer()
                         .w_full()
                         .justify_between()
                         .gap_4()
@@ -351,7 +378,7 @@ impl Keel {
         let cancel = view.clone();
         let command = Command::new(&palette.state)
             .items(items)
-            .placeholder(t!("command_placeholder").to_string())
+            .placeholder(palette.placeholder.clone())
             .max_h(rems(24.))
             .on_confirm(move |index, window, cx| {
                 let _ = view.update(cx, |this, cx| {

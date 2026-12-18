@@ -1,6 +1,7 @@
 //! What the app remembers between starts. The state of a repository is never
 //! stored; it is always read from git.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -39,7 +40,7 @@ pub enum Tab {
     Repo(PathBuf),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub language: Option<String>,
@@ -50,6 +51,7 @@ pub struct Config {
     pub file_list: bool,
     /// The repositories in the sidebar are folded away.
     pub repos_collapsed: bool,
+    pub sidebar_hidden: bool,
     /// `ff-only`, `merge` or `rebase`.
     pub pull: String,
     pub scan_roots: Vec<PathBuf>,
@@ -57,6 +59,8 @@ pub struct Config {
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
     pub repos: Vec<RepoEntry>,
+    /// The sizes dragged dividers were left at, the same for every repository.
+    pub panes: BTreeMap<String, f32>,
 }
 
 impl Default for Config {
@@ -67,11 +71,13 @@ impl Default for Config {
             prune: true,
             file_list: false,
             repos_collapsed: false,
+            sidebar_hidden: false,
             pull: "ff-only".into(),
             scan_roots: Vec::new(),
             tabs: Vec::new(),
             active_tab: 0,
             repos: Vec::new(),
+            panes: BTreeMap::new(),
         }
     }
 }
@@ -182,6 +188,8 @@ mod tests {
             pull: "rebase".into(),
             tabs: vec![Tab::Overview, Tab::Repo("/a b/ü".into())],
             active_tab: 1,
+            sidebar_hidden: true,
+            panes: [("sidebar".into(), 312.5)].into(),
             repos: vec![RepoEntry {
                 path: "/a b/ü".into(),
                 main: None,

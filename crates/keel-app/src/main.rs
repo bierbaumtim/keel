@@ -2,6 +2,7 @@
 
 extern crate gpui_kit as gpui;
 
+use gpui_kit::component::TitleBar;
 use gpui_kit::{AppContext as _, TaskExt as _, WindowBounds, WindowOptions};
 
 mod config;
@@ -34,7 +35,7 @@ fn main() {
             let size = gpui_kit::size(gpui_kit::px(1200.), gpui_kit::px(760.));
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::centered(None, size, cx)),
-                ..Default::default()
+                ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
                 let config = config::Config::default_path();

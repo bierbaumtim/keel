@@ -1,3 +1,4 @@
+use super::style::OffIf as _;
 use crate::view::style::{Lucide, icon};
 use std::ops::Range;
 use std::time::SystemTime;
@@ -5,13 +6,15 @@ use std::time::SystemTime;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::resizable::{resizable_panel, v_resizable};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use keel_git::{Action, MIN_VERSION, Operation, Outcome, Prompt, PullMode, Skip};
 use rust_i18n::t;
 
-use super::style::{Tone, panel, tone};
+use super::style::RowHover as _;
+use super::style::{Panes, Tone, panel, tone};
 use super::{Keel, Setup};
 use crate::model::{Column, Job, Line, Row};
 
@@ -137,33 +140,37 @@ impl Keel {
             .gap_2()
             .child(
                 Button::new("add")
+                    .cursor_pointer()
                     .icon(icon(Lucide::FolderPlus))
                     .primary()
                     .label(t!("add_folders").to_string())
-                    .disabled(self.scanning || self.pending.is_some())
+                    .off_if(self.scanning || self.pending.is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.pick_folders(cx))),
             )
             .child(
                 Button::new("clone")
+                    .cursor_pointer()
                     .icon(icon(Lucide::Download))
                     .label(t!("clone_action").to_string())
-                    .disabled(self.git().is_none())
+                    .off_if(self.git().is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.open_clone(window, cx))),
             )
             .child(
                 Button::new("init")
+                    .cursor_pointer()
                     .icon(icon(Lucide::FolderGit2))
                     .label(t!("init_action").to_string())
-                    .disabled(self.git().is_none())
+                    .off_if(self.git().is_none())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.pick_init_folder(window, cx);
                     })),
             )
             .child(
                 Button::new("rescan")
+                    .cursor_pointer()
                     .icon(icon(Lucide::FolderSync))
                     .label(t!("rescan").to_string())
-                    .disabled(
+                    .off_if(
                         self.scanning
                             || self.pending.is_some()
                             || self.config.scan_roots.is_empty(),
@@ -172,13 +179,15 @@ impl Keel {
             )
             .child(
                 Button::new("remove")
+                    .cursor_pointer()
                     .icon(icon(Lucide::Trash))
                     .label(t!("remove", n = checked).to_string())
-                    .disabled(checked == 0 || self.running.is_some())
+                    .off_if(checked == 0 || self.running.is_some())
                     .on_click(cx.listener(|this, _, window, cx| this.remove_checked(window, cx))),
             )
             .child(
                 Button::new("refresh")
+                    .cursor_pointer()
                     .icon(icon(Lucide::RefreshCw))
                     .label(t!("refresh").to_string())
                     .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx))),
@@ -187,6 +196,7 @@ impl Keel {
             .child(div().w(px(220.)).child(Input::new(&self.filter)))
             .child(
                 Checkbox::new("group")
+                    .cursor_pointer()
                     .label(t!("group_by_folder").to_string())
                     .checked(self.grouped)
                     .on_click(cx.listener(|this, checked, _, cx| {
@@ -209,9 +219,10 @@ impl Keel {
             .gap_2()
             .child(
                 Button::new("fetch")
+                    .cursor_pointer()
                     .icon(icon(Lucide::CloudDownload))
                     .label(format!("{} ({count})", t!("fetch")))
-                    .disabled(!idle)
+                    .off_if(!idle)
                     .on_click(cx.listener(|this, _, _, cx| {
                         let prune = this.config.prune;
                         this.run(Action::Fetch { prune }, this.targets(), true, cx);
@@ -219,6 +230,7 @@ impl Keel {
             )
             .child(
                 Checkbox::new("prune")
+                    .cursor_pointer()
                     .label("--prune")
                     .checked(self.config.prune)
                     .on_click(cx.listener(|this, checked, _, cx| {
@@ -229,9 +241,10 @@ impl Keel {
             )
             .child(
                 Button::new("pull")
+                    .cursor_pointer()
                     .icon(icon(Lucide::ArrowDownToLine))
                     .label(format!("{} ({count})", t!("pull")))
-                    .disabled(!idle)
+                    .off_if(!idle)
                     .on_click(cx.listener(|this, _, _, cx| {
                         let mode = this.config.pull_mode();
                         this.run(Action::Pull(mode), this.targets(), true, cx);
@@ -239,6 +252,7 @@ impl Keel {
             )
             .child(
                 Button::new("pull-mode")
+                    .cursor_pointer()
                     .ghost()
                     .label(mode.to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -255,9 +269,10 @@ impl Keel {
             .child(div().w(px(220.)).child(Input::new(&self.branch)))
             .child(
                 Button::new("switch")
+                    .cursor_pointer()
                     .icon(icon(Lucide::GitBranch))
                     .label(format!("{} ({count})", t!("switch")))
-                    .disabled(!idle || branch.is_empty())
+                    .off_if(!idle || branch.is_empty())
                     .on_click(cx.listener(|this, _, _, cx| {
                         let branch = this.branch.read(cx).value().trim().to_owned();
                         this.run(Action::Switch(branch), this.targets(), true, cx);
@@ -265,9 +280,10 @@ impl Keel {
             )
             .child(
                 Button::new("submodules")
+                    .cursor_pointer()
                     .icon(icon(Lucide::Package))
                     .label(format!("{} ({count})", t!("update_submodules")))
-                    .disabled(!idle)
+                    .off_if(!idle)
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.run(Action::UpdateSubmodules, this.targets(), true, cx);
                     })),
@@ -278,6 +294,7 @@ impl Keel {
                     .child(format!("{}/{}", running.done, running.total))
                     .child(
                         Button::new("cancel")
+                            .cursor_pointer()
                             .icon(icon(Lucide::X))
                             .label(t!("cancel").to_string())
                             .on_click(cx.listener(|this, _, _, _| this.cancel())),
@@ -310,6 +327,7 @@ impl Keel {
                 .children(names.into_iter().take(12).enumerate().map(|(index, name)| {
                     let name = name.clone();
                     Button::new(("branch", index))
+                        .cursor_pointer()
                         .small()
                         .ghost()
                         .label(name.clone())
@@ -350,16 +368,17 @@ impl Keel {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(
-                div()
-                    .w(px(24.))
-                    .child(Checkbox::new("all").checked(all).on_click(cx.listener(
-                        move |this, checked, _, cx| {
+                div().w(px(24.)).child(
+                    Checkbox::new("all")
+                        .cursor_pointer()
+                        .checked(all)
+                        .on_click(cx.listener(move |this, checked, _, cx| {
                             for index in this.targets_visible() {
                                 this.rows[index].checked = *checked;
                             }
                             cx.notify();
-                        },
-                    ))),
+                        })),
+                ),
             )
             .child(column(
                 "by-name",
@@ -471,6 +490,10 @@ impl Keel {
 
         h_flex()
             .id(("repo", index))
+            .cursor_pointer()
+            .rounded_md()
+            .row_hover(self.focused.as_ref() == Some(&path), cx)
+            .w_full()
             .h(px(ROW_HEIGHT))
             .gap_2()
             .px_2()
@@ -480,6 +503,7 @@ impl Keel {
             .child(
                 div().w(px(24.)).child(
                     Checkbox::new(("check", index))
+                        .cursor_pointer()
                         .checked(row.checked)
                         .on_click(cx.listener(move |this, checked, _, cx| {
                             this.rows[index].checked = *checked;
@@ -515,7 +539,7 @@ impl Keel {
             .into_any_element()
     }
 
-    fn detail(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn detail(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let focused = self.focused.as_ref()?;
         let index = self
             .rows
@@ -541,7 +565,7 @@ impl Keel {
         }
         Some(
             panel(cx)
-                .h(px(180.))
+                .size_full()
                 .gap_1()
                 .child(
                     h_flex()
@@ -549,10 +573,11 @@ impl Keel {
                         .child(row.entry.path.display().to_string())
                         .children(retry.map(|action| {
                             Button::new("retry")
+                                .cursor_pointer()
                                 .icon(icon(Lucide::RotateCw))
                                 .small()
                                 .label(t!("retry").to_string())
-                                .disabled(self.running.is_some())
+                                .off_if(self.running.is_some())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     // Alone, the credential manager may ask.
                                     this.run(action.clone(), vec![index], false, cx);
@@ -585,14 +610,16 @@ impl Keel {
                     .gap_2()
                     .child(
                         Button::new("accept")
+                            .cursor_pointer()
                             .icon(icon(Lucide::Check))
                             .primary()
                             .label(t!("add_selected", n = selected).to_string())
-                            .disabled(selected == 0)
+                            .off_if(selected == 0)
                             .on_click(cx.listener(|this, _, _, cx| this.accept_pending(cx))),
                     )
                     .child(
                         Button::new("discard")
+                            .cursor_pointer()
                             .label(t!("cancel").to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.pending = None;
@@ -611,6 +638,7 @@ impl Keel {
                             .map(|(index, candidate)| {
                                 div().h(px(ROW_HEIGHT)).child(
                                     Checkbox::new(("candidate", index))
+                                        .cursor_pointer()
                                         .label(candidate.entry.path.display().to_string())
                                         .checked(candidate.checked)
                                         .on_click(cx.listener(move |this, checked, _, cx| {
@@ -697,6 +725,34 @@ impl Keel {
                 )
                 .into_any_element()
         };
+        let list = panel(cx).size_full().child(body);
+        let below = match self.detail(cx) {
+            None => list.into_any_element(),
+            Some(detail) => {
+                let height = cx
+                    .try_global::<Panes>()
+                    .and_then(|panes| panes.0.get("overview").copied())
+                    .unwrap_or(180.);
+                v_resizable("overview")
+                    .child(resizable_panel().child(v_flex().size_full().pb_1().child(list)))
+                    .child(
+                        resizable_panel()
+                            .size(px(height))
+                            .size_range(px(80.)..px(600.))
+                            .fixed()
+                            .child(v_flex().size_full().pt_1().child(detail)),
+                    )
+                    .on_resize(|state, _, cx| {
+                        if let Some(size) = state.read(cx).sizes().last() {
+                            let size = f32::from(*size);
+                            cx.default_global::<Panes>()
+                                .0
+                                .insert("overview".into(), size);
+                        }
+                    })
+                    .into_any_element()
+            }
+        };
         v_flex()
             .size_full()
             .gap_2()
@@ -707,8 +763,7 @@ impl Keel {
                     .child(self.bulk_bar(cx))
                     .children(self.suggestions(cx)),
             )
-            .child(panel(cx).flex_1().min_h_0().child(body))
-            .children(self.detail(cx))
+            .child(div().flex_1().min_h_0().child(below))
             .into_any_element()
     }
 }

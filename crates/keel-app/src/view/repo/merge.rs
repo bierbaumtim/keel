@@ -1,5 +1,7 @@
 //! Merging, rebasing, cherry-picking and their conflicts.
 
+use crate::view::style::OffIf as _;
+use crate::view::style::RowHover as _;
 use crate::view::style::{Lucide, icon, overlay};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -7,7 +9,7 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use keel_git::{
@@ -390,11 +392,12 @@ impl RepoView {
                 .child(div().flex_1().child(t!("squash_pending").to_string()))
                 .child(
                     Button::new("abort-squash")
+                        .cursor_pointer()
                         .icon(icon(Lucide::X))
                         .small()
                         .danger()
                         .label(t!("abort").to_string())
-                        .disabled(self.busy)
+                        .off_if(self.busy)
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.confirm = Some(Confirm::AbortSquash);
                             cx.notify();
@@ -415,7 +418,11 @@ impl RepoView {
             .count();
         let (current, incoming) = self.labels_of_sides();
         let button = |id: &'static str, label: String| {
-            Button::new(id).small().label(label).disabled(self.busy)
+            Button::new(id)
+                .cursor_pointer()
+                .small()
+                .label(label)
+                .off_if(self.busy)
         };
         Some(
             h_flex()
@@ -445,7 +452,7 @@ impl RepoView {
                     button("continue", t!("continue").into())
                         .icon(icon(Lucide::Play))
                         .primary()
-                        .disabled(self.busy || conflicts > 0)
+                        .off_if(self.busy || conflicts > 0)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.continue_operation(operation, window, cx);
                         })),
@@ -483,7 +490,11 @@ impl RepoView {
         let change = self.change(&path, area)?;
         let conflict = self.conflict.as_ref().filter(|c| c.path == path);
         let button = |id: &'static str, label: String| {
-            Button::new(id).small().label(label).disabled(self.busy)
+            Button::new(id)
+                .cursor_pointer()
+                .small()
+                .label(label)
+                .off_if(self.busy)
         };
         let side = |incoming: bool| {
             let path = path.clone();
@@ -503,13 +514,13 @@ impl RepoView {
                 .child(
                     button("take-current", t!("take_file", side = current).into())
                         .icon(icon(Lucide::ArrowLeft))
-                        .disabled(self.busy || dirty)
+                        .off_if(self.busy || dirty)
                         .on_click(side(false)),
                 )
                 .child(
                     button("take-incoming", t!("take_file", side = incoming).into())
                         .icon(icon(Lucide::ArrowRight))
-                        .disabled(self.busy || dirty)
+                        .off_if(self.busy || dirty)
                         .on_click(side(true)),
                 )
                 .children(self.can_edit(&change).then(|| {
@@ -587,7 +598,10 @@ impl RepoView {
             Some(&Piece::Head(block)) => {
                 let choice = conflict.choices[block];
                 let pick = |id: &'static str, label: String, value: Option<Choice>| {
-                    let button = Button::new((id, block)).xsmall().label(label);
+                    let button = Button::new((id, block))
+                        .cursor_pointer()
+                        .xsmall()
+                        .label(label);
                     let button = if choice == value && value.is_some() {
                         button.primary()
                     } else {
@@ -643,7 +657,7 @@ impl RepoView {
         let dialog = self.merge.as_ref()?;
         let muted = cx.theme().muted_foreground;
         let mode = |id: &'static str, label: String, value: MergeMode| {
-            let button = Button::new(id).small().label(label);
+            let button = Button::new(id).cursor_pointer().small().label(label);
             let button = if dialog.mode == value {
                 button.primary()
             } else {
@@ -673,6 +687,8 @@ impl RepoView {
                     };
                     let commits = preview.commits.iter().take(100).map(|(oid, subject)| {
                         div()
+                            .rounded_md()
+                            .row_hover(false, cx)
                             .whitespace_nowrap()
                             .child(format!("{}  {subject}", &oid[..8.min(oid.len())]))
                     });
@@ -708,6 +724,8 @@ impl RepoView {
                                 kind_color(change.staged, cx)
                             };
                             div()
+                                .rounded_md()
+                                .row_hover(false, cx)
                                 .pl(indent(row.depth))
                                 .whitespace_nowrap()
                                 .text_color(color)
@@ -775,6 +793,7 @@ impl RepoView {
                     .justify_end()
                     .child(
                         Button::new("merge-cancel")
+                            .cursor_pointer()
                             .label(t!("cancel").to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.merge = None;
@@ -783,10 +802,11 @@ impl RepoView {
                     )
                     .child(
                         Button::new("merge-run")
+                            .cursor_pointer()
                             .icon(icon(Lucide::GitMerge))
                             .primary()
                             .label("Merge")
-                            .disabled(!possible || self.busy)
+                            .off_if(!possible || self.busy)
                             .on_click(cx.listener(|this, _, _, cx| this.run_merge(cx))),
                     ),
             );
@@ -803,6 +823,7 @@ impl RepoView {
             .map(|(index, step)| {
                 let actions = ACTIONS.map(|(action, name)| {
                     let button = Button::new(SharedString::from(format!("{name}-{index}")))
+                        .cursor_pointer()
                         .xsmall()
                         .label(name);
                     let button = if step.action == action {
@@ -816,10 +837,11 @@ impl RepoView {
                 });
                 let arrow = |id: &'static str, sign: Lucide, to: Option<usize>| {
                     Button::new((id, index))
+                        .cursor_pointer()
                         .xsmall()
                         .ghost()
                         .icon(icon(sign))
-                        .disabled(to.is_none())
+                        .off_if(to.is_none())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(to) = to {
                                 this.move_step(index, to, cx);
@@ -833,6 +855,9 @@ impl RepoView {
                 let dragged = Dragged(index, step.subject.clone().into());
                 v_flex()
                     .id(("step", index))
+                    .px_1()
+                    .rounded_md()
+                    .row_hover(false, cx)
                     .gap_1()
                     .py_1()
                     .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
@@ -891,6 +916,7 @@ impl RepoView {
                     .justify_end()
                     .child(
                         Button::new("rebase-cancel")
+                            .cursor_pointer()
                             .label(t!("cancel").to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.rebase = None;
@@ -899,9 +925,10 @@ impl RepoView {
                     )
                     .child(
                         Button::new("rebase-run")
+                            .cursor_pointer()
                             .primary()
                             .label(t!("start_rebase").to_string())
-                            .disabled(self.busy)
+                            .off_if(self.busy)
                             .on_click(cx.listener(|this, _, _, cx| this.run_rebase(cx))),
                     ),
             );

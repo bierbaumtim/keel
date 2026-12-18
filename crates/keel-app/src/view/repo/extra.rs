@@ -1,21 +1,23 @@
 //! Worktrees, submodules, and what one file went through: history and blame.
 
+use crate::view::style::OffIf as _;
+use crate::view::style::RowHover as _;
 use crate::view::style::{Lucide, icon};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use keel_git::{Action, Area, BlameLine, Change, Commit, Submodule, SubmoduleState, Worktree};
 use rust_i18n::t;
 
 use super::history::{Page, Purpose, date};
-use super::render::letter;
+use super::render::{LIST_WIDTH, letter};
 use super::{Confirm, RepoView, Source, background};
-use crate::view::style::{Tone, kind_color, panel, tone};
+use crate::view::style::{Tone, kind_color, panel, split, tone};
 
 /// Commits of one file read at once.
 // shortcut: no "load more" for a file's history, add paging if 500 are too few.
@@ -216,6 +218,7 @@ impl RepoView {
             .child(div().flex_1().min_w_0().child(title.to_string()))
             .child(
                 Button::new("close-inspect")
+                    .cursor_pointer()
                     .icon(icon(Lucide::X))
                     .small()
                     .label(t!("close").to_string())
@@ -236,10 +239,12 @@ impl RepoView {
                 let rows = commits.iter().enumerate().map(|(index, (commit, change))| {
                     v_flex()
                         .id(("file-commit", index))
+                        .cursor_pointer()
                         .px_1()
                         .py_1()
                         .rounded_md()
                         .when(*chosen == Some(index), |row| row.bg(cx.theme().accent))
+                        .row_hover(*chosen == Some(index), cx)
                         .child(
                             h_flex()
                                 .gap_2()
@@ -271,21 +276,20 @@ impl RepoView {
                             this.choose_revision(index, cx);
                         }))
                 });
-                h_flex()
+                let commits = v_flex()
+                    .id("file-commits")
                     .size_full()
-                    .items_start()
-                    .gap_2()
-                    .child(
-                        v_flex()
-                            .id("file-commits")
-                            .w(px(340.))
-                            .h_full()
-                            .flex_shrink_0()
-                            .overflow_y_scroll()
-                            .children(rows.collect::<Vec<_>>()),
-                    )
-                    .child(div().flex_1().min_w_0().h_full().child(self.viewer(cx)))
-                    .into_any_element()
+                    .overflow_y_scroll()
+                    .children(rows.collect::<Vec<_>>());
+                split(
+                    "file-history",
+                    Axis::Horizontal,
+                    LIST_WIDTH,
+                    Some(commits.into_any_element()),
+                    div().size_full().child(self.viewer(cx)),
+                    cx,
+                )
+                .into_any_element()
             }
         };
         Some(
@@ -322,6 +326,9 @@ impl RepoView {
                         let (oid, summary) = (line.oid.clone(), line.summary.clone());
                         h_flex()
                             .id(("blame-line", index))
+                            .cursor_pointer()
+                            .w_full()
+                            .row_hover(false, cx)
                             .h(px(BLAME_ROW))
                             .gap_2()
                             .whitespace_nowrap()
@@ -366,9 +373,10 @@ impl RepoView {
         let here = keel_git::normalize(&self.path);
         let small = |id: &'static str, index: usize, label: String| {
             Button::new((id, index))
+                .cursor_pointer()
                 .xsmall()
                 .label(label)
-                .disabled(self.busy)
+                .off_if(self.busy)
         };
         let rows = list.iter().enumerate().map(|(index, tree)| {
             let current = tree.path == here;
@@ -395,6 +403,9 @@ impl RepoView {
             h_flex()
                 .gap_2()
                 .py_1()
+                .px_1()
+                .rounded_md()
+                .row_hover(false, cx)
                 .child(div().font_weight(FontWeight::BOLD).child(branch))
                 .children(
                     marks
@@ -450,20 +461,22 @@ impl RepoView {
             .gap_2()
             .child(
                 Button::new("new-worktree")
+                    .cursor_pointer()
                     .icon(icon(Lucide::Plus))
                     .small()
                     .label(t!("new_worktree").to_string())
-                    .disabled(self.busy)
+                    .off_if(self.busy)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.ask(Purpose::Worktree, window, cx);
                     })),
             )
             .child(
                 Button::new("prune-worktrees")
+                    .cursor_pointer()
                     .icon(icon(Lucide::BrushCleaning))
                     .small()
                     .label(t!("prune_worktrees").to_string())
-                    .disabled(self.busy || !list.iter().any(|tree| tree.prunable))
+                    .off_if(self.busy || !list.iter().any(|tree| tree.prunable))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.act(cx, |git, repo| git.prune_worktrees(repo), |_, _, _| {});
                     })),
@@ -495,6 +508,9 @@ impl RepoView {
             h_flex()
                 .gap_2()
                 .py_1()
+                .px_1()
+                .rounded_md()
+                .row_hover(false, cx)
                 .child(module.path.display().to_string())
                 .child(
                     div()
@@ -504,6 +520,7 @@ impl RepoView {
                 )
                 .children((module.state != SubmoduleState::Missing).then(|| {
                     Button::new(("open-module", index))
+                        .cursor_pointer()
                         .icon(icon(Lucide::FolderOpen))
                         .xsmall()
                         .label(t!("open_as_repo").to_string())
@@ -519,10 +536,11 @@ impl RepoView {
             .child(
                 h_flex().child(
                     Button::new("update-submodules")
+                        .cursor_pointer()
                         .icon(icon(Lucide::RefreshCw))
                         .small()
                         .label(t!("update_submodules").to_string())
-                        .disabled(self.busy || list.is_empty())
+                        .off_if(self.busy || list.is_empty())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.run(Action::UpdateSubmodules, cx);
                         })),

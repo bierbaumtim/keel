@@ -383,6 +383,75 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     cx.update(|cx| assert!(view.read(cx).palette.is_none()));
     assert_eq!(shown(cx), Tab::Settings);
 
+    // One entry opens a second list, of the repositories only.
+    press(cx, "secondary-k");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let state = view.read(cx).palette.as_ref().unwrap().state.clone();
+        state.update(cx, |state, cx| {
+            state.set_query(t!("open_repo").to_string(), window, cx)
+        });
+    })
+    .unwrap();
+    press(cx, "enter");
+    cx.update(|cx| assert!(view.read(cx).palette.is_some()));
+    press(cx, "enter");
+    cx.update(|cx| assert!(view.read(cx).palette.is_none()));
+    assert!(matches!(shown(cx), Tab::Repo(_)));
+
+    // The sidebar hides and comes back.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("collapse", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert!(view.read(cx).config.sidebar_hidden));
+
+    // Hovering the button shows the hidden sidebar, until the pointer leaves.
+    let hover = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.hover(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    hover(cx, "repo-refresh");
+    hover(cx, "collapse");
+    cx.update(|cx| assert!(view.read(cx).peek));
+    hover(cx, "repo-refresh");
+    cx.update(|cx| assert!(!view.read(cx).peek));
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("collapse", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert!(!view.read(cx).config.sidebar_hidden));
+
+    // A dragged size is saved.
+    cx.update(|cx| {
+        cx.default_global::<super::style::Panes>()
+            .0
+            .insert("changes".into(), 300.);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(view.read(cx).config.panes["changes"], 300.));
+
+    // The title bar opens the command center and the settings.
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("title-settings", cx);
+        window.render_frame(cx);
+        window.click("title-commands", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(shown(cx), Tab::Settings);
+    cx.update(|cx| assert!(view.read(cx).palette.is_some()));
+    press(cx, "escape");
+
     // In the overview the arrows choose, space ticks, enter opens.
     press(cx, "secondary-0");
     press(cx, "down");
@@ -421,6 +490,29 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     cx.run_until_parked();
     press(cx, "down");
     assert_ne!(chosen(cx), first);
+
+    // Every page with a divider can be drawn.
+    for page in 1..=9 {
+        press(cx, &format!("secondary-{page}"));
+        frame(cx);
+    }
+    // History with a commit opened has a divider of its own.
+    press(cx, "secondary-2");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while cx.update(|cx| !tab.read(cx).has_opened()) {
+        assert!(Instant::now() < deadline, "timed out");
+        press(cx, "down");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    frame(cx);
+    // Its message, as Markdown, in place of the files.
+    cx.update_window(window, |_, window, cx| {
+        tab.update(cx, |tab, cx| {
+            tab.show_message(cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
 
     // Its open tab goes with it.
     cx.update_window(window, |_, window, cx| {

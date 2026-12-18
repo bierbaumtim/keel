@@ -4,6 +4,7 @@ use super::DRAFTS;
 use crate::config::save_drafts;
 use std::path::{Path, PathBuf};
 
+use gpui_kit::component::TitleBar;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
@@ -15,11 +16,14 @@ use rust_i18n::t;
 use super::Keel;
 use super::command::shortcut;
 use super::repo::{Changed, ListMode, RepoView, Request};
-use super::style::{Tone, canvas, panel, recolor, tab_label, tone};
+use super::style::{Lucide, Panes, Tone, canvas, icon, panel, recolor, split, tab_label, tone};
 use crate::config::RepoEntry;
 use crate::model::Row;
 
 pub use crate::config::Tab;
+
+/// Until it is dragged elsewhere.
+const SIDEBAR_WIDTH: f32 = 240.;
 
 /// Short git state shown behind a repository in the sidebar.
 pub fn badge(row: &Row) -> Vec<(String, Tone)> {
@@ -279,6 +283,7 @@ impl Keel {
         let shown = self.tabs.get(self.active);
         let entry = |label: String, icon: IconName, tab: Tab| {
             SidebarMenuItem::new(label)
+                .cursor_pointer()
                 .icon(icon)
                 .active(shown == Some(&tab))
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -298,6 +303,7 @@ impl Keel {
             ))
             .child(
                 SidebarMenuItem::new(t!("command_center").to_string())
+                    .cursor_pointer()
                     .icon(IconName::Search)
                     .suffix(|_, _| div().text_xs().child(shortcut("K")))
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -306,6 +312,7 @@ impl Keel {
             );
         let collapsed = self.config.repos_collapsed;
         let header = SidebarMenuItem::new(t!("repositories").to_string())
+            .cursor_pointer()
             .icon(if collapsed {
                 IconName::ChevronRight
             } else {
@@ -344,13 +351,122 @@ impl Keel {
             )
         });
 
-        Sidebar::new("navigation").border_1().rounded_xl().child(
-            SidebarGroup::new("Keel").child(pages).child(
-                SidebarMenu::new()
-                    .child(header)
-                    .children(repos.filter(|_| !collapsed)),
-            ),
+        Sidebar::new("navigation")
+            .w_full()
+            .border_1()
+            .rounded_xl()
+            .child(
+                SidebarGroup::new("Keel").child(pages).child(
+                    SidebarMenu::new()
+                        .child(header)
+                        .children(repos.filter(|_| !collapsed)),
+                ),
+            )
+    }
+
+    /// In place of the system's: the window is moved by what has no button.
+    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let hidden = self.config.sidebar_hidden;
+        let toggle = Button::new("collapse")
+            .cursor_pointer()
+            .ghost()
+            .small()
+            .icon(if hidden {
+                IconName::PanelLeftOpen
+            } else {
+                IconName::PanelLeftClose
+            })
+            .accessibility_label(t!("toggle_sidebar").to_string())
+            .on_click(cx.listener(|this, _, _, cx| {
+                // Or a second click would zoom the window.
+                cx.stop_propagation();
+                this.config.sidebar_hidden = !this.config.sidebar_hidden;
+                this.peek = false;
+                this.save();
+                cx.notify();
+            }));
+        let button = |id: &'static str, icon: IconName, label: String| {
+            Button::new(id)
+                .cursor_pointer()
+                .ghost()
+                .small()
+                .icon(icon)
+                .accessibility_label(label.clone())
+                .tooltip(label)
+        };
+        TitleBar::new().bg(canvas(cx)).border_b_0().child(
+            h_flex()
+                .flex_1()
+                .justify_between()
+                .pr_2()
+                .child(
+                    div()
+                        .id("sidebar-toggle")
+                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                            if *hovered && hidden {
+                                this.peek = true;
+                                cx.notify();
+                            }
+                        }))
+                        .child(toggle),
+                )
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            button(
+                                "title-commands",
+                                IconName::Search,
+                                t!("command_center").into(),
+                            )
+                            .on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_palette(window, cx);
+                                },
+                            )),
+                        )
+                        .child(
+                            button("title-settings", IconName::Settings, t!("settings").into())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_tab(Tab::Settings, window, cx);
+                                })),
+                        ),
+                ),
         )
+    }
+
+    fn set_theme(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.config.theme = value.into();
+        self.apply_theme(window, cx);
+        self.save();
+        cx.notify();
+    }
+
+    /// The same choice as in the settings, within reach.
+    fn theme_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        const THEMES: [&str; 3] = ["system", "light", "dark"];
+        let chosen = THEMES.iter().position(|theme| *theme == self.config.theme);
+        let item = |glyph: Lucide, label: String| {
+            TabItem::new()
+                .cursor_pointer()
+                .icon(icon(glyph))
+                .aria_label(label)
+        };
+        TabBar::new("themes")
+            .segmented()
+            .flex_shrink_0()
+            // Anything else in the settings file follows the system.
+            .selected_index(chosen.unwrap_or(0))
+            .on_click(cx.listener(|this, index: &usize, window, cx| {
+                if let Some(theme) = THEMES.get(*index) {
+                    this.set_theme(theme, window, cx);
+                }
+            }))
+            .child(item(Lucide::Monitor, t!("theme_system").into()))
+            .child(item(Lucide::Sun, t!("theme_light").into()))
+            .child(item(Lucide::Moon, t!("theme_dark").into()))
     }
 
     pub(super) fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -367,23 +483,27 @@ impl Keel {
             }))
             .children(self.tabs.iter().enumerate().map(|(index, tab)| {
                 let title = self.tab_title(tab);
-                TabItem::new().aria_label(title.clone()).child(tab_label(
-                    ("tab-label", index),
-                    title,
-                    index == self.active,
-                    Some(
-                        Button::new(("close", index))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close_tab(index, window, cx);
-                            }))
-                            .into_any_element(),
-                    ),
-                    cx,
-                ))
+                TabItem::new()
+                    .cursor_pointer()
+                    .aria_label(title.clone())
+                    .child(tab_label(
+                        ("tab-label", index),
+                        title,
+                        index == self.active,
+                        Some(
+                            Button::new(("close", index))
+                                .cursor_pointer()
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_tab(index, window, cx);
+                                }))
+                                .into_any_element(),
+                        ),
+                        cx,
+                    ))
             }))
     }
 
@@ -480,18 +600,12 @@ impl Keel {
 
     pub(super) fn settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let choice = |id: &'static str, label: String, chosen: bool| {
-            let button = Button::new(id).label(label);
+            let button = Button::new(id).cursor_pointer().label(label);
             if chosen { button.primary() } else { button }
         };
         let theme = |id: &'static str, value: &'static str, label: String| {
-            choice(id, label, self.config.theme == value).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.config.theme = value.into();
-                    this.apply_theme(window, cx);
-                    this.save();
-                    cx.notify();
-                },
-            ))
+            choice(id, label, self.config.theme == value)
+                .on_click(cx.listener(move |this, _, window, cx| this.set_theme(value, window, cx)))
         };
         let language = |id: &'static str, value: &'static str, label: &str| {
             choice(id, label.into(), &*rust_i18n::locale() == value).on_click(cx.listener(
@@ -544,14 +658,50 @@ impl Render for Keel {
                 self.repo_content(path, window, cx)
             }
         };
-        h_flex()
+        let hidden = self.config.sidebar_hidden;
+        let sidebar = (!hidden).then(|| self.sidebar(cx).into_any_element());
+        let width = cx
+            .try_global::<Panes>()
+            .and_then(|panes| panes.0.get("sidebar").copied())
+            .unwrap_or(SIDEBAR_WIDTH);
+        let peek = (hidden && self.peek).then(|| {
+            div()
+                .id("sidebar-peek")
+                .absolute()
+                .top_0()
+                .left_2()
+                .bottom_2()
+                .w(px(width))
+                .occlude()
+                .rounded_xl()
+                .shadow_lg()
+                .child(self.sidebar(cx))
+        });
+        let main = v_flex()
+            .size_full()
+            .min_w_0()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(self.tab_bar(cx)))
+                    .child(self.theme_switch(cx)),
+            )
+            .child(v_flex().flex_1().min_h_0().child(content))
+            .child(self.status_bar(cx));
+        v_flex()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
+            // Here and not on the overlay: the pointer is past it when it closes.
+            .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+                // The overlay, and the margin on both sides of it.
+                if this.peek && event.position.x > px(width + 16.) {
+                    this.peek = false;
+                    cx.notify();
+                }
+            }))
             .relative()
             .size_full()
-            .items_start()
-            .p_2()
-            .gap_2()
             // The containers float on this.
             .bg(canvas(cx))
             .text_color(cx.theme().foreground)
@@ -561,16 +711,23 @@ impl Render for Keel {
                     this.add_folders(paths.paths().to_vec(), cx);
                 }
             }))
-            .child(self.sidebar(cx))
+            .child(self.title_bar(cx))
             .child(
-                v_flex()
-                    .h_full()
+                div()
+                    .relative()
                     .flex_1()
-                    .min_w_0()
-                    .gap_2()
-                    .child(self.tab_bar(cx))
-                    .child(v_flex().flex_1().min_h_0().child(content))
-                    .child(self.status_bar(cx)),
+                    .min_h_0()
+                    .px_2()
+                    .pb_2()
+                    .child(split(
+                        "sidebar",
+                        Axis::Horizontal,
+                        SIDEBAR_WIDTH,
+                        sidebar,
+                        main,
+                        cx,
+                    ))
+                    .children(peek),
             )
             .children(self.palette(cx))
             .children(self.clone_dialog(cx))

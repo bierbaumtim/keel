@@ -51,6 +51,7 @@ impl RepoView {
                     .when(chosen.is_some_and(|c| c.oid == stash.oid), |row| {
                         row.bg(cx.theme().accent)
                     })
+                    .row_hover(chosen.is_some_and(|c| c.oid == stash.oid), cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_commit(oid.clone(), title.clone(), cx);
                     }))
@@ -74,36 +75,35 @@ impl RepoView {
                 .size_full()
                 .child(self.note(t!("select_stash").into(), cx)),
         };
-        h_flex()
+        let list = panel(cx)
             .size_full()
-            .items_start()
             .gap_2()
             .child(
-                panel(cx)
-                    .w(px(320.))
-                    .h_full()
-                    .flex_shrink_0()
-                    .gap_2()
-                    .child(
-                        h_flex().child(
-                            self.small("new-stash", t!("new_stash").into())
-                                .icon(icon(Lucide::Archive))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.ask(Purpose::Stash, window, cx)
-                                })),
+                h_flex().child(
+                    self.xsmall("new-stash", t!("new_stash").into())
+                        .icon(icon(Lucide::Archive))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.ask(Purpose::Stash, window, cx)),
                         ),
-                    )
-                    .child(
-                        v_flex()
-                            .id("stashes")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .children(rows),
-                    ),
+                ),
             )
-            .child(div().flex_1().min_w_0().h_full().child(detail))
-            .into_any_element()
+            .child(
+                v_flex()
+                    .id("stashes")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .children(rows),
+            );
+        split(
+            "stashes",
+            Axis::Horizontal,
+            320.,
+            Some(list.into_any_element()),
+            detail,
+            cx,
+        )
+        .into_any_element()
     }
 
     /// What can be done with a stash, above what it holds.

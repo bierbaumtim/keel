@@ -96,6 +96,9 @@ pub struct Keel {
     notice: Option<String>,
     /// The status bar's message is shown in full.
     message_open: bool,
+    /// The hidden sidebar is shown over the page: from hovering its button until the
+    /// pointer passes its right edge.
+    peek: bool,
     /// The command center, while it is open.
     palette: Option<command::Palette>,
     /// Where keys go while no field has them.
@@ -204,6 +207,14 @@ impl Keel {
         })
         .detach();
 
+        // Dragged dividers are remembered, also by pages drawn later.
+        cx.set_global(style::Panes(config.panes.clone()));
+        cx.observe_global::<style::Panes>(|this: &mut Self, cx| {
+            this.config.panes = cx.global::<style::Panes>().0.clone();
+            this.save();
+        })
+        .detach();
+
         let (tabs, active) = restore_tabs(&config, |path| path.is_dir());
 
         let mut this = Self {
@@ -225,6 +236,7 @@ impl Keel {
             drafts,
             notice,
             message_open: false,
+            peek: false,
             palette: None,
             focus: cx.focus_handle(),
             tabs,
