@@ -13,7 +13,6 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -32,9 +31,12 @@ mod ask;
 mod branches;
 mod stashes;
 mod tags;
+mod tip;
 
 pub use ask::{Ask, Purpose};
 pub use tags::Release;
+#[cfg(test)]
+pub(super) use tip::CommitTip;
 
 const ROW_HEIGHT: f32 = 24.;
 const LANE: f32 = 14.;
@@ -200,6 +202,21 @@ impl History {
         let opened = self.opened.as_ref()?;
         Some(opened.files.get(opened.file?)?.1.path.clone())
     }
+}
+
+/// The label of a ref, in the colour of its kind.
+fn tag_chip(name: String, shade: Tone, cx: &App) -> Div {
+    let color = tone(shade, cx);
+    div()
+        .flex_shrink_0()
+        .px_1()
+        .rounded_md()
+        .border_1()
+        .border_color(color)
+        .bg(color.opacity(0.18))
+        .text_color(cx.theme().foreground)
+        .text_xs()
+        .child(name)
 }
 
 /// `2026-03-09`, in UTC.
@@ -511,6 +528,7 @@ impl RepoView {
             .collect()
     }
 
+    #[cfg(test)]
     pub(super) fn label_names(&self, oid: &str) -> Vec<String> {
         self.chips(oid).into_iter().map(|(name, _)| name).collect()
     }
@@ -518,19 +536,7 @@ impl RepoView {
     fn labels(&self, oid: &str, cx: &App) -> Vec<Div> {
         self.chips(oid)
             .into_iter()
-            .map(|(name, shade)| {
-                let color = tone(shade, cx);
-                div()
-                    .flex_shrink_0()
-                    .px_1()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(color)
-                    .bg(color.opacity(0.18))
-                    .text_color(cx.theme().foreground)
-                    .text_xs()
-                    .child(name)
-            })
+            .map(|(name, shade)| tag_chip(name, shade, cx))
             .collect()
     }
 
@@ -539,19 +545,7 @@ impl RepoView {
             return None;
         };
         let commit = commits.get(index)?.clone();
-        let mut hover = format!(
-            "{}\n{}\n{} <{}>\n{}",
-            commit.subject,
-            commit.oid,
-            commit.author,
-            commit.email,
-            date(commit.time)
-        );
-        let names = self.label_names(&commit.oid);
-        if !names.is_empty() {
-            hover.push('\n');
-            hover.push_str(&names.join("  "));
-        }
+        let hover = self.commit_tip(&commit);
         let graph = rows.get(index).cloned();
         let selected = self
             .history
@@ -573,7 +567,7 @@ impl RepoView {
         Some(
             h_flex()
                 .id(("commit", index))
-                .tooltip(move |window, cx| Tooltip::new(hover.clone()).build(window, cx))
+                .tooltip(hover)
                 .h(px(ROW_HEIGHT))
                 .gap_3()
                 .px_1()

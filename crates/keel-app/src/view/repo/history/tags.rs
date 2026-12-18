@@ -192,6 +192,7 @@ impl RepoView {
                 .is_some_and(|opened| opened.oid == commit.oid);
             h_flex()
                 .id(SharedString::from(commit.oid.clone()))
+                .tooltip(self.commit_tip(commit))
                 .flex_shrink_0()
                 .h(px(ROW_HEIGHT))
                 .gap_3()

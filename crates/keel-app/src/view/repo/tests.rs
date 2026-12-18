@@ -7,6 +7,7 @@ use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowOptions};
 use keel_git::{Area, Git, Line};
 
 use super::super::tests::{git, isolation};
+use super::history::CommitTip;
 use super::history::{Page, Purpose};
 use super::{Confirm, Content, RepoView};
 
@@ -117,9 +118,9 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
 
     cx.update_window(window, |_, window, cx| {
         view.update(cx, |view, cx| {
-            view.message
-                .clone()
-                .update(cx, |field, cx| field.set_value("two", window, cx));
+            view.message.clone().update(cx, |field, cx| {
+                field.set_value("two\n\nbecause", window, cx)
+            });
             view.message
                 .clone()
                 .update(cx, |field, cx| field.focus(window, cx));
@@ -142,6 +143,21 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
     // History: the graph, and the files of a commit.
     view.update(cx, |view, cx| view.show_page(Page::History, cx));
     wait(cx, &view, |view| view.commits().len() == 2);
+    frame(cx);
+    // The hover of a commit reads the rest of its message.
+    let tip = cx
+        .update_window(window, |_, window, cx| {
+            let build = view.read(cx).commit_tip(&view.read(cx).commits()[0]);
+            build(window, cx).downcast::<CommitTip>().ok().unwrap()
+        })
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while cx.update(|cx| tip.read(cx).body.is_none()) {
+        assert!(Instant::now() < deadline, "timed out");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.update(|cx| assert_eq!(tip.read(cx).body.as_deref(), Some("because")));
     frame(cx);
     view.update(cx, |view, cx| {
         let newest = view.commits()[0].oid.clone();
