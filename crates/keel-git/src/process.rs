@@ -1,19 +1,26 @@
 use std::io::{self, Read};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 pub(crate) struct Finished {
-    /// `None` if the process was killed because it ran out of time.
+    /// `None` if the process was killed (timeout or cancel).
     pub status: Option<ExitStatus>,
     pub stdout: Vec<u8>,
     pub stderr: Vec<u8>,
 }
 
 /// Runs a command with closed stdin, draining both pipes, and kills its whole
-/// process tree after `timeout`.
-pub(crate) fn run(mut command: Command, timeout: Duration) -> io::Result<Finished> {
+/// process tree after `timeout` or once `cancel` is set. While `waiting` is not
+/// zero the user is being asked something and the time does not count.
+pub(crate) fn run(
+    mut command: Command,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+    waiting: Option<&AtomicUsize>,
+) -> io::Result<Finished> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -42,15 +49,18 @@ pub(crate) fn run(mut command: Command, timeout: Duration) -> io::Result<Finishe
     let stdout = drain(child.stdout.take().expect("piped"), done.clone());
     let stderr = drain(child.stderr.take().expect("piped"), done);
 
-    let deadline = Instant::now() + timeout;
+    let mut deadline = Instant::now() + timeout;
+    let mut checked = Instant::now();
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break Some(status);
         }
-        if Instant::now() >= deadline {
-            kill_tree(child.id());
-            let _ = child.kill();
-            child.wait()?;
+        if waiting.is_some_and(|count| count.load(Ordering::SeqCst) > 0) {
+            deadline += checked.elapsed();
+        }
+        checked = Instant::now();
+        if Instant::now() >= deadline || cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            stop(&mut child)?;
             break None;
         }
         thread::sleep(Duration::from_millis(10));
@@ -84,16 +94,34 @@ fn drain(mut pipe: impl Read + Send + 'static, done: mpsc::Sender<()>) -> Arc<Mu
     buffer
 }
 
-fn kill_tree(pid: u32) {
+/// Stops the process tree. On unix git first gets the chance to remove its lock
+/// files (SIGTERM) before it is killed.
+fn stop(child: &mut Child) -> io::Result<()> {
     #[cfg(unix)]
-    let _ = Command::new("/bin/kill")
-        .args(["-KILL", "--", &format!("-{pid}")])
-        .status();
+    {
+        signal_group(child.id(), "-TERM");
+        let grace = Instant::now() + Duration::from_secs(2);
+        while child.try_wait()?.is_none() && Instant::now() < grace {
+            thread::sleep(Duration::from_millis(10));
+        }
+        signal_group(child.id(), "-KILL");
+    }
     #[cfg(windows)]
     {
         let mut taskkill = Command::new("taskkill");
-        taskkill.args(["/T", "/F", "/PID", &pid.to_string()]);
+        taskkill.args(["/T", "/F", "/PID", &child.id().to_string()]);
         std::os::windows::process::CommandExt::creation_flags(&mut taskkill, 0x0800_0000);
         let _ = taskkill.status();
     }
+    let _ = child.kill();
+    child.wait()?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn signal_group(pid: u32, signal: &str) {
+    let _ = Command::new("/bin/kill")
+        .args([signal, "--", &format!("-{pid}")])
+        .stderr(Stdio::null())
+        .status();
 }

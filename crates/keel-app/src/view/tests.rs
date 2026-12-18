@@ -1,0 +1,205 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowOptions};
+use keel_git::{Action, Git, Outcome, Question, Skip};
+
+use super::{Keel, Setup};
+use crate::model::Job;
+
+fn isolation() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let null = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    [
+        ("GIT_CONFIG_GLOBAL", null),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_AUTHOR_NAME", "t"),
+        ("GIT_AUTHOR_EMAIL", "t@example.invalid"),
+        ("GIT_COMMITTER_NAME", "t"),
+        ("GIT_COMMITTER_EMAIL", "t@example.invalid"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.into(), value.into()))
+    .collect()
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .envs(isolation())
+        .status()
+        .unwrap();
+    assert!(status.success(), "git {args:?}");
+}
+
+/// Waits for work that runs on the app's own threads.
+fn wait(cx: &mut TestAppContext, view: &Entity<Keel>, done: impl Fn(&Keel) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        cx.run_until_parked();
+        if cx.update(|cx| done(view.read(cx))) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn outcomes(keel: &Keel) -> Vec<(String, Outcome)> {
+    keel.rows
+        .iter()
+        .filter_map(|row| match &row.job {
+            Job::Finished(_, outcome) => Some((row.entry.name(), outcome.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui_kit::test]
+async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root: PathBuf = std::env::temp_dir().join(format!("keel ui {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let repos = root.join("repos");
+    std::fs::create_dir_all(&repos).unwrap();
+    git(&root, &["init", "-q", "-b", "main", "origin"]);
+    git(
+        &root.join("origin"),
+        &["commit", "-q", "--allow-empty", "-m", "one"],
+    );
+    for name in ["a", "b"] {
+        git(&repos, &["clone", "-q", "../origin", name]);
+    }
+    git(&repos.join("a"), &["branch", "only-in-a"]);
+    let config = root.join("config.toml");
+
+    cx.update(gpui_kit::init);
+    let path = config.clone();
+    let (window, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let load = || {
+                    let git = Git::new(isolation(), None);
+                    let version = git.version();
+                    Setup {
+                        git,
+                        env_read: true,
+                        version,
+                    }
+                };
+                cx.new(|cx| Keel::new(Some(path), load, window, cx))
+            })
+        })
+        .await
+        .unwrap();
+    let frame = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    };
+    wait(cx, &view, |keel| keel.setup.is_some());
+    frame(cx);
+
+    view.update(cx, |keel, cx| keel.add_folders(vec![repos.clone()], cx));
+    wait(cx, &view, |keel| keel.pending.is_some());
+    frame(cx);
+    view.update(cx, |keel, cx| keel.accept_pending(cx));
+    wait(cx, &view, |keel| {
+        keel.rows.len() == 2 && keel.rows.iter().all(|row| row.info().is_some())
+    });
+    frame(cx);
+    assert!(
+        std::fs::read_to_string(&config)
+            .unwrap()
+            .contains("scan_roots")
+    );
+
+    let run = |cx: &mut TestAppContext, action: Action| {
+        view.update(cx, |keel, cx| {
+            keel.run(action, keel.targets(), true, cx);
+        });
+        wait(cx, &view, |keel| {
+            keel.running.is_none() && keel.refreshing.is_empty()
+        });
+    };
+    run(cx, Action::Fetch { prune: true });
+    let fetched = cx.update(|cx| outcomes(view.read(cx)));
+    assert_eq!(fetched.len(), 2);
+    assert!(
+        fetched.iter().all(|(_, o)| matches!(o, Outcome::Done(_))),
+        "{fetched:?}"
+    );
+
+    run(cx, Action::Switch("only-in-a".into()));
+    let switched = cx.update(|cx| outcomes(view.read(cx)));
+    assert!(matches!(switched[0].1, Outcome::Done(_)), "{switched:?}");
+    assert_eq!(switched[1].1, Outcome::Skipped(Skip::NoSuchBranch));
+    cx.update(|cx| assert_eq!(view.read(cx).rows[0].branch(), "only-in-a"));
+
+    // The detail panel, the suggestions and the grouped list render, too.
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| {
+            keel.focused = Some(keel.rows[1].entry.path.clone());
+            keel.grouped = true;
+            keel.branch
+                .update(cx, |input, cx| input.set_value("only", window, cx));
+            keel.arrange(cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    // A passphrase question from a git thread opens the dialog and gets the answer.
+    let ask = |cx: &mut TestAppContext| {
+        let asker = view.update(cx, |keel, _| {
+            keel.running = Some(super::Running {
+                cancel: Default::default(),
+                total: 1,
+                done: 0,
+            });
+            keel.prompts.asker()
+        });
+        std::thread::spawn(move || {
+            asker(Question {
+                repo: "/repo".into(),
+                prompt: "Enter passphrase for key '/k': ".into(),
+            })
+        })
+    };
+    let answered = ask(cx);
+    wait(cx, &view, |keel| keel.prompts.waiting() == 1);
+    frame(cx);
+    cx.update_window(window, |_, window, cx| {
+        let field = view.read(cx).prompts.field().unwrap();
+        field.update(cx, |input, cx| input.set_value("secret", window, cx));
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    wait(cx, &view, |keel| keel.prompts.waiting() == 0);
+    assert_eq!(answered.join().unwrap().as_deref(), Some("secret"));
+
+    let skipped = ask(cx);
+    wait(cx, &view, |keel| keel.prompts.waiting() == 1);
+    frame(cx);
+    cx.update_window(window, |_, window, cx| window.press("escape", cx))
+        .unwrap();
+    wait(cx, &view, |keel| keel.prompts.waiting() == 0);
+    assert_eq!(skipped.join().unwrap(), None);
+
+    let aborted = ask(cx);
+    wait(cx, &view, |keel| keel.prompts.waiting() == 1);
+    view.update(cx, |keel, _| keel.cancel());
+    assert_eq!(aborted.join().unwrap(), None);
+    view.update(cx, |keel, _| keel.running = None);
+
+    view.update(cx, |keel, cx| {
+        keel.rows[0].checked = true;
+        keel.remove_checked(cx);
+    });
+    frame(cx);
+    cx.update(|cx| assert_eq!(view.read(cx).rows.len(), 1));
+    std::fs::remove_dir_all(&root).unwrap();
+}

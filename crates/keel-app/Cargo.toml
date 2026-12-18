@@ -13,3 +13,10 @@ keel-git = { path = "../keel-git" }
 gpui-kit = "=1.0.0"
 rust-i18n = "4.2"
 sys-locale = "0.3"
+async-channel = "2"
+dirs = "6"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+
+[dev-dependencies]
+gpui-kit = { version = "=1.0.0", features = ["test-support"] }

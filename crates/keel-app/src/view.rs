@@ -1,20 +1,34 @@
-use std::path::PathBuf;
+mod prompt;
+mod render;
+#[cfg(test)]
+mod tests;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
-use keel_git::{Git, GitError, GitOutput, MIN_VERSION, Prompt};
+use keel_git::{Action, Git, GitError, MIN_VERSION, Outcome, Snapshot, normalize, run_pool, scan};
 use rust_i18n::t;
 
+use crate::config::{Config, RepoEntry};
+use crate::model::{Column, Job, Line, Row};
+
+/// Repositories worked on at the same time.
+const WORKERS: usize = 8;
+
 /// Result of looking for git at startup.
-struct Setup {
-    git: Git,
-    env_read: bool,
-    version: Result<Option<(u32, u32)>, GitError>,
+pub struct Setup {
+    pub git: Git,
+    pub env_read: bool,
+    pub version: Result<Option<(u32, u32)>, GitError>,
 }
 
 impl Setup {
-    fn load() -> Self {
+    pub fn load() -> Self {
         let env = keel_git::login_env();
         let env_read = env.is_some() || cfg!(windows);
         let git = Git::new(env.unwrap_or_default(), std::env::current_exe().ok());
@@ -31,184 +45,454 @@ impl Setup {
     }
 }
 
+/// A repository found by a scan that the user has not accepted yet.
+struct Candidate {
+    entry: RepoEntry,
+    checked: bool,
+}
+
+struct Running {
+    cancel: Arc<AtomicBool>,
+    total: usize,
+    done: usize,
+}
+
+enum Progress {
+    Started(PathBuf),
+    Finished(PathBuf, Outcome),
+}
+
 pub struct Keel {
     setup: Option<Setup>,
-    repo: Option<PathBuf>,
-    fetching: bool,
-    result: Option<Result<GitOutput, GitError>>,
+    config: Config,
+    /// `None` if the file must not be written, e.g. because it could not be read.
+    config_path: Option<PathBuf>,
+    rows: Vec<Row>,
+    lines: Vec<Line>,
+    sort: (Column, bool),
+    grouped: bool,
+    /// The repository shown in the detail panel.
+    focused: Option<PathBuf>,
+    pending: Option<Vec<Candidate>>,
+    running: Option<Running>,
+    /// Repositories whose state is being read; `true` asks for another round.
+    refreshing: std::collections::HashMap<PathBuf, bool>,
+    scanning: bool,
+    /// Passphrases ssh is waiting for.
+    prompts: prompt::Prompts,
+    notice: Option<String>,
+    filter: Entity<InputState>,
+    branch: Entity<InputState>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Keel {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        config_path: Option<PathBuf>,
+        load: impl FnOnce() -> Setup + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut notice = None;
+        let (config, config_path) = match config_path {
+            Some(path) => match Config::load(&path) {
+                Ok(config) => (config, Some(path)),
+                Err(error) => {
+                    let file = path.display().to_string();
+                    notice = Some(t!("config_broken", file = file, error = error).into());
+                    (Config::default(), None)
+                }
+            },
+            None => (Config::default(), None),
+        };
+        if let Some(language) = &config.language {
+            rust_i18n::set_locale(language);
+        }
+
+        let filter = cx.new(|cx| InputState::new(window, cx));
+        let branch = cx.new(|cx| InputState::new(window, cx));
+        let changed =
+            |this: &mut Self, _: Entity<InputState>, event: &InputEvent, cx: &mut Context<Self>| {
+                if matches!(event, InputEvent::Change) {
+                    this.arrange(cx);
+                }
+            };
+        let subscriptions = vec![
+            cx.subscribe(&filter, changed),
+            cx.subscribe(&branch, changed),
+            // Repositories change behind the app's back, in a terminal or editor.
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.refresh_all(cx);
+                }
+            }),
+        ];
+
+        let prompts = prompt::Prompts::new(window, cx);
+
         cx.spawn(async move |this, cx| {
-            let setup = cx.background_spawn(async { Setup::load() }).await;
+            let setup = cx.background_spawn(async move { load() }).await;
             this.update(cx, |this, cx| {
                 this.setup = Some(setup);
+                this.refresh_all(cx);
                 cx.notify();
             })
         })
         .detach();
-        Self {
+
+        let mut this = Self {
             setup: None,
-            repo: None,
-            fetching: false,
-            result: None,
+            rows: config.repos.iter().cloned().map(Row::new).collect(),
+            config,
+            config_path,
+            lines: Vec::new(),
+            sort: (Column::Name, false),
+            grouped: false,
+            focused: None,
+            pending: None,
+            running: None,
+            refreshing: Default::default(),
+            scanning: false,
+            prompts,
+            notice,
+            filter,
+            branch,
+            _subscriptions: subscriptions,
+        };
+        this.arrange(cx);
+        this
+    }
+
+    fn git(&self) -> Option<&Git> {
+        self.setup.as_ref().filter(|s| s.usable()).map(|s| &s.git)
+    }
+
+    /// Recomputes which rows are shown, and in which order.
+    fn arrange(&mut self, cx: &mut Context<Self>) {
+        let filter = self.filter.read(cx).value();
+        let (column, descending) = self.sort;
+        self.lines = crate::model::lines(&self.rows, &filter, column, descending, self.grouped);
+        cx.notify();
+    }
+
+    fn save(&mut self) {
+        self.config.repos = self.rows.iter().map(|row| row.entry.clone()).collect();
+        if let Some(path) = &self.config_path
+            && let Err(error) = self.config.save(path)
+        {
+            self.notice = Some(t!("config_not_saved", error = error).into());
         }
     }
 
-    fn choose_repo(&mut self, cx: &mut Context<Self>) {
+    fn row_mut(&mut self, path: &std::path::Path) -> Option<&mut Row> {
+        self.rows.iter_mut().find(|row| row.entry.path == path)
+    }
+
+    fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        let paths = self
+            .rows
+            .iter()
+            .filter(|row| !row.busy())
+            .map(|row| row.entry.path.clone())
+            .collect();
+        self.refresh(paths, cx);
+    }
+
+    /// Reads the state of the repositories in the background.
+    fn refresh(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(git) = self.git().cloned() else {
+            return;
+        };
+        let paths: Vec<PathBuf> = paths
+            .into_iter()
+            .filter(|path| match self.refreshing.get_mut(path) {
+                // Already being read, possibly from before a change: read again after.
+                Some(again) => {
+                    *again = true;
+                    false
+                }
+                None => {
+                    self.refreshing.insert(path.clone(), false);
+                    true
+                }
+            })
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let (sender, receiver) = async_channel::unbounded::<(PathBuf, Result<Snapshot, String>)>();
+        thread::spawn(move || {
+            run_pool(paths, WORKERS, |path| {
+                let snapshot = git.snapshot(&path);
+                let _ = sender.send_blocking((path, snapshot));
+            });
+        });
+        cx.spawn(async move |this, cx| {
+            while let Ok((path, snapshot)) = receiver.recv().await {
+                this.update(cx, |this, cx| {
+                    let again = this.refreshing.remove(&path) == Some(true);
+                    if let Some(row) = this.row_mut(&path) {
+                        row.snapshot = Some(snapshot);
+                    }
+                    if again {
+                        this.refresh(vec![path], cx);
+                    }
+                    this.arrange(cx);
+                })?;
+            }
+            gpui_kit::private::anyhow::Ok(())
+        })
+        .detach();
+    }
+
+    /// The checked repositories, or all visible ones if none is checked.
+    fn targets(&self) -> Vec<usize> {
+        let checked: Vec<usize> = (0..self.rows.len())
+            .filter(|&index| self.rows[index].checked)
+            .collect();
+        if !checked.is_empty() {
+            return checked;
+        }
+        self.lines
+            .iter()
+            .filter_map(|line| match line {
+                Line::Repo(index) => Some(*index),
+                Line::Group(_) => None,
+            })
+            .collect()
+    }
+
+    /// Runs `action` on the repositories. `batch` keeps the credential manager
+    /// from opening a window per repository.
+    fn run(&mut self, action: Action, targets: Vec<usize>, batch: bool, cx: &mut Context<Self>) {
+        let Some(git) = self.git() else { return };
+        if self.running.is_some() || targets.is_empty() {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut git = git
+            .cancellable(cancel.clone())
+            .with_asker(self.prompts.asker());
+        if batch {
+            git = git.batch();
+        }
+        self.running = Some(Running {
+            cancel,
+            total: targets.len(),
+            done: 0,
+        });
+        self.notice = None;
+
+        // One job per family: worktrees share their repository's locks.
+        let mut families: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+        for index in targets {
+            let row = &mut self.rows[index];
+            row.job = Job::Queued;
+            families
+                .entry(row.entry.family().to_owned())
+                .or_default()
+                .push(row.entry.path.clone());
+        }
+        let jobs: Vec<Vec<PathBuf>> = families.into_values().collect();
+
+        let (sender, receiver) = async_channel::unbounded();
+        let work = action.clone();
+        thread::spawn(move || {
+            run_pool(jobs, WORKERS, |family| {
+                let send = |progress| drop(sender.send_blocking(progress));
+                // One fetch covers all worktrees of a repository.
+                let mut fetched = None;
+                for path in family {
+                    send(Progress::Started(path.clone()));
+                    let outcome = match (&work, &fetched) {
+                        (Action::Fetch { .. }, Some(outcome)) => Outcome::clone(outcome),
+                        _ => git.perform(&path, &work),
+                    };
+                    fetched = Some(outcome.clone());
+                    send(Progress::Finished(path, outcome));
+                }
+            });
+        });
+        cx.spawn(async move |this, cx| {
+            while let Ok(progress) = receiver.recv().await {
+                this.update(cx, |this, cx| {
+                    match progress {
+                        Progress::Started(path) => {
+                            if let Some(row) = this.row_mut(&path) {
+                                row.job = Job::Running;
+                            }
+                        }
+                        Progress::Finished(path, outcome) => {
+                            if let Some(row) = this.row_mut(&path) {
+                                row.job = Job::Finished(action.clone(), outcome);
+                            }
+                            if let Some(running) = &mut this.running {
+                                running.done += 1;
+                            }
+                            this.refresh(vec![path], cx);
+                        }
+                    }
+                    cx.notify();
+                })?;
+            }
+            this.update(cx, |this, cx| {
+                this.running = None;
+                this.prompts.clear();
+                cx.notify();
+            })
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn cancelled(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_none_or(|running| running.cancel.load(Ordering::Relaxed))
+    }
+
+    fn cancel(&mut self) {
+        if let Some(running) = &self.running {
+            // Before the questions are dropped, so that git does not go on.
+            running.cancel.store(true, Ordering::Relaxed);
+        }
+        self.prompts.clear();
+    }
+
+    fn pick_folders(&mut self, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
-            multiple: false,
+            multiple: true,
             prompt: None,
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else {
                 return Ok(());
             };
-            this.update(cx, |this, cx| {
-                // A running fetch belongs to the repository it was started for.
-                if !this.fetching {
-                    this.repo = paths.into_iter().next();
-                    this.result = None;
-                    cx.notify();
-                }
-            })
+            this.update(cx, |this, cx| this.add_folders(paths, cx))
         })
         .detach();
     }
 
-    fn fetch(&mut self, cx: &mut Context<Self>) {
-        let (Some(setup), Some(repo)) = (&self.setup, &self.repo) else {
+    /// Scans the folders. A picked folder that is itself the only repository is
+    /// added right away; everything else is offered for selection first.
+    fn add_folders(&mut self, folders: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.scan_folders(folders, true, cx);
+    }
+
+    fn rescan(&mut self, cx: &mut Context<Self>) {
+        self.scan_folders(self.config.scan_roots.clone(), false, cx);
+    }
+
+    fn scan_folders(&mut self, folders: Vec<PathBuf>, direct: bool, cx: &mut Context<Self>) {
+        if self.scanning {
             return;
-        };
-        let (git, repo) = (setup.git.clone(), repo.clone());
-        self.fetching = true;
-        self.result = None;
+        }
+        self.scanning = true;
+        self.notice = None;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { git.fetch(&repo) }).await;
+            let found = cx
+                .background_spawn(async move {
+                    folders
+                        .into_iter()
+                        .filter(|folder| folder.is_dir())
+                        .map(|folder| {
+                            let folder = normalize(&folder);
+                            let found = scan(&folder, keel_git::MAX_DEPTH);
+                            (folder, found)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
             this.update(cx, |this, cx| {
-                this.fetching = false;
-                this.result = Some(result);
+                this.scanning = false;
+                let mut known: HashSet<PathBuf> =
+                    this.rows.iter().map(|row| row.entry.path.clone()).collect();
+                let mut added = Vec::new();
+                let mut offered = Vec::new();
+                for (folder, found) in found {
+                    let single = direct && matches!(found.as_slice(), [one] if one.path == folder);
+                    for repo in found {
+                        if !known.insert(repo.path.clone()) {
+                            continue;
+                        }
+                        let entry = RepoEntry {
+                            path: repo.path,
+                            main: repo.main,
+                            root: (!single).then(|| folder.clone()),
+                        };
+                        if single {
+                            added.push(entry);
+                        } else {
+                            offered.push(Candidate {
+                                entry,
+                                checked: true,
+                            });
+                        }
+                    }
+                }
+                if added.is_empty() && offered.is_empty() {
+                    this.notice = Some(t!("nothing_new").into());
+                }
+                this.add(added, cx);
+                if !offered.is_empty() {
+                    this.pending = Some(offered);
+                }
                 cx.notify();
             })
         })
         .detach();
     }
 
-    /// Headline and git's own output, which stays untranslated.
-    fn status(&self) -> (String, String) {
-        if self.fetching {
-            return (t!("fetching").into(), String::new());
+    fn add(&mut self, entries: Vec<RepoEntry>, cx: &mut Context<Self>) {
+        if entries.is_empty() {
+            return;
         }
-        match &self.result {
-            None => Default::default(),
-            Some(Err(GitError::Timeout)) => (t!("fetch_timeout").into(), String::new()),
-            Some(Err(error)) => (t!("fetch_failed").into(), error.to_string()),
-            Some(Ok(output)) => {
-                let headline = if output.success {
-                    t!("fetch_ok")
-                } else {
-                    match Prompt::refused_in(&output.stderr) {
-                        Some(Prompt::Passphrase) => t!("prompt_passphrase"),
-                        Some(Prompt::HostKey) => t!("prompt_host_key"),
-                        Some(Prompt::Password) => t!("prompt_password"),
-                        None => t!("fetch_failed"),
-                    }
-                };
-                (headline.into(), output.stderr.clone())
+        let paths = entries.iter().map(|entry| entry.path.clone()).collect();
+        for entry in entries {
+            if let Some(root) = &entry.root
+                && !self.config.scan_roots.contains(root)
+            {
+                self.config.scan_roots.push(root.clone());
             }
+            self.rows.push(Row::new(entry));
         }
+        self.save();
+        self.refresh(paths, cx);
+        self.arrange(cx);
     }
 
-    fn setup_lines(&self) -> Vec<String> {
-        let Some(setup) = &self.setup else {
-            return vec![t!("loading_env").into()];
-        };
-        let number = |(major, minor): (u32, u32)| format!("{major}.{minor}");
-        let git = match &setup.version {
-            Ok(Some(version)) if setup.usable() => {
-                t!("git_ready", version = number(*version))
-            }
-            Ok(Some(version)) => t!(
-                "git_too_old",
-                version = number(*version),
-                min = number(MIN_VERSION)
-            ),
-            Ok(None) => t!("git_missing", error = "git --version"),
-            Err(error) => t!("git_missing", error = error.to_string()),
-        };
-        let mut lines = vec![git.into()];
-        if !setup.env_read {
-            lines.push(t!("env_failed").into());
-        }
-        lines
+    fn accept_pending(&mut self, cx: &mut Context<Self>) {
+        let accepted = self
+            .pending
+            .take()
+            .into_iter()
+            .flatten()
+            .filter(|candidate| candidate.checked)
+            .map(|candidate| candidate.entry)
+            .collect();
+        self.add(accepted, cx);
+        cx.notify();
     }
-}
 
-impl Render for Keel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let usable = self.setup.as_ref().is_some_and(Setup::usable);
-        let repo = match &self.repo {
-            Some(repo) => repo.display().to_string(),
-            None => t!("no_repo").into(),
-        };
-        let (headline, output) = self.status();
-        let muted = cx.theme().muted_foreground;
-
-        v_flex()
-            .size_full()
-            .p_4()
-            .gap_3()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("choose")
-                            .label(t!("choose_repo").to_string())
-                            .disabled(self.fetching)
-                            .on_click(cx.listener(|this, _, _, cx| this.choose_repo(cx))),
-                    )
-                    .child(
-                        Button::new("fetch")
-                            .primary()
-                            .label(t!("fetch").to_string())
-                            .disabled(!usable || self.repo.is_none() || self.fetching)
-                            .on_click(cx.listener(|this, _, _, cx| this.fetch(cx))),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("language")
-                            .ghost()
-                            .label(t!("language").to_string())
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                let next = if &*rust_i18n::locale() == "de" {
-                                    "en"
-                                } else {
-                                    "de"
-                                };
-                                rust_i18n::set_locale(next);
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(repo)
-            .child(headline)
-            .child(
-                div()
-                    .id("output")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .text_color(muted)
-                    .child(output),
-            )
-            .child(
-                v_flex()
-                    .text_sm()
-                    .text_color(muted)
-                    .children(self.setup_lines()),
-            )
+    /// Takes the checked repositories out of the list; no file is touched.
+    fn remove_checked(&mut self, cx: &mut Context<Self>) {
+        self.rows.retain(|row| !row.checked || row.busy());
+        // A scan folder none of whose repositories is left is forgotten.
+        let rows = &self.rows;
+        self.config
+            .scan_roots
+            .retain(|root| rows.iter().any(|row| row.entry.root.as_ref() == Some(root)));
+        if self
+            .focused
+            .as_ref()
+            .is_some_and(|path| !self.rows.iter().any(|row| &row.entry.path == path))
+        {
+            self.focused = None;
+        }
+        self.save();
+        self.arrange(cx);
     }
 }

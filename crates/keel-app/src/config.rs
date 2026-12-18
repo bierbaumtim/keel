@@ -1,0 +1,117 @@
+//! What the app remembers between starts. The state of a repository is never
+//! stored; it is always read from git.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use keel_git::PullMode;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoEntry {
+    pub path: PathBuf,
+    /// For a linked worktree: the repository it belongs to.
+    pub main: Option<PathBuf>,
+    /// The scanned folder it was found in.
+    pub root: Option<PathBuf>,
+}
+
+impl RepoEntry {
+    /// Repositories with the same family share one git directory and its locks.
+    pub fn family(&self) -> &Path {
+        self.main.as_deref().unwrap_or(&self.path)
+    }
+
+    pub fn name(&self) -> String {
+        match self.path.file_name() {
+            Some(name) => name.to_string_lossy().into_owned(),
+            None => self.path.display().to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub language: Option<String>,
+    pub prune: bool,
+    /// `ff-only`, `merge` or `rebase`.
+    pub pull: String,
+    pub scan_roots: Vec<PathBuf>,
+    pub repos: Vec<RepoEntry>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            language: None,
+            prune: true,
+            pull: "ff-only".into(),
+            scan_roots: Vec::new(),
+            repos: Vec::new(),
+        }
+    }
+}
+
+impl Config {
+    pub fn default_path() -> Option<PathBuf> {
+        Some(dirs::config_dir()?.join("keel").join("config.toml"))
+    }
+
+    /// A missing file is an empty configuration; an unreadable one is an error,
+    /// so that the caller does not overwrite it.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        match fs::read_to_string(path) {
+            Ok(text) => toml::from_str(&text).map_err(|error| error.to_string()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let text = toml::to_string_pretty(self).map_err(|error| error.to_string())?;
+        let temporary = path.with_extension("toml.tmp");
+        path.parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(&temporary, text))
+            .and_then(|()| fs::rename(&temporary, path))
+            .map_err(|error| error.to_string())
+    }
+
+    pub fn pull_mode(&self) -> PullMode {
+        match self.pull.as_str() {
+            "merge" => PullMode::Merge,
+            "rebase" => PullMode::Rebase,
+            _ => PullMode::FfOnly,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn survives_a_round_trip_and_rejects_garbage() {
+        let dir = std::env::temp_dir().join(format!("keel config {}", std::process::id()));
+        let path = dir.join("sub/config.toml");
+        assert_eq!(Config::load(&path).unwrap(), Config::default());
+        let config = Config {
+            prune: false,
+            pull: "rebase".into(),
+            repos: vec![RepoEntry {
+                path: "/a b/ü".into(),
+                main: None,
+                root: Some("/a b".into()),
+            }],
+            ..Config::default()
+        };
+        config.save(&path).unwrap();
+        config.save(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), config);
+        fs::write(&path, "repos = 3").unwrap();
+        assert!(Config::load(&path).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

@@ -1,0 +1,257 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use crate::runner::{Git, GitError};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Head {
+    Branch(String),
+    /// Abbreviated commit id.
+    Detached(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Operation {
+    Merge,
+    Rebase,
+    CherryPick,
+    Revert,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Status {
+    pub head: Head,
+    pub upstream: Option<String>,
+    /// Missing without an upstream, or when the upstream branch is gone.
+    pub ahead_behind: Option<(u32, u32)>,
+    /// Tracked files with staged or unstaged changes.
+    pub changed: u32,
+    pub untracked: u32,
+    pub conflicted: u32,
+    /// Changes that make pull and switch skip the repository. A submodule that is
+    /// merely not on the recorded commit does not count, or a repository would
+    /// stay blocked after every pull that moves a submodule.
+    pub blocking: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    pub status: Status,
+    pub operation: Option<Operation>,
+    pub last_fetch: Option<SystemTime>,
+    /// Local and remote branch names, without the remote's name.
+    pub branches: Vec<String>,
+}
+
+impl Git {
+    /// Everything the overview shows about one repository. The error is git's text.
+    pub fn snapshot(&self, repo: &Path) -> Result<Snapshot, String> {
+        let dirs = self.read(
+            repo,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-dir",
+                "--git-common-dir",
+            ],
+        )?;
+        let mut dirs = dirs.lines().map(PathBuf::from);
+        let (Some(git_dir), Some(common_dir)) = (dirs.next(), dirs.next()) else {
+            return Err("unexpected rev-parse output".into());
+        };
+        let fetched = |dir: &Path| {
+            fs::metadata(dir.join("FETCH_HEAD"))
+                .and_then(|meta| meta.modified())
+                .ok()
+        };
+        let mut branches: Vec<String> = self.refs(repo)?.into_iter().map(|r| r.branch).collect();
+        branches.sort();
+        branches.dedup();
+        Ok(Snapshot {
+            status: self.status(repo).map_err(|error| error.to_string())??,
+            operation: operation(&git_dir),
+            last_fetch: fetched(&git_dir).max(fetched(&common_dir)),
+            branches,
+        })
+    }
+
+    /// Outer error: git did not run. Inner error: git refused.
+    pub(crate) fn status(&self, repo: &Path) -> Result<Result<Status, String>, GitError> {
+        // No fsmonitor: its value is a program the repository's config can name.
+        let output = self.local(
+            repo,
+            &[
+                "-c",
+                "core.fsmonitor=false",
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "-z",
+            ],
+        )?;
+        Ok(if output.success {
+            Ok(parse_status(&output.stdout))
+        } else {
+            Err(output.stderr)
+        })
+    }
+
+    pub(crate) fn refs(&self, repo: &Path) -> Result<Vec<Ref>, String> {
+        let output = self.read(
+            repo,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/heads",
+                "refs/remotes",
+            ],
+        )?;
+        Ok(output.lines().filter_map(Ref::parse).collect())
+    }
+
+    fn read(&self, repo: &Path, args: &[&str]) -> Result<String, String> {
+        let output = self.local(repo, args).map_err(|error| error.to_string())?;
+        if output.success {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            Err(output.stderr)
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Ref {
+    pub remote: Option<String>,
+    pub branch: String,
+}
+
+impl Ref {
+    // shortcut: a remote whose name contains `/` is split at the first slash;
+    // read `git remote` if such remotes show up.
+    fn parse(name: &str) -> Option<Self> {
+        if let Some(branch) = name.strip_prefix("refs/heads/") {
+            return Some(Self {
+                remote: None,
+                branch: branch.into(),
+            });
+        }
+        let (remote, branch) = name.strip_prefix("refs/remotes/")?.split_once('/')?;
+        (branch != "HEAD").then(|| Self {
+            remote: Some(remote.into()),
+            branch: branch.into(),
+        })
+    }
+}
+
+pub(crate) fn operation(git_dir: &Path) -> Option<Operation> {
+    let has = |name: &str| git_dir.join(name).exists();
+    // A rebase that stops at a conflict also leaves CHERRY_PICK_HEAD or MERGE_HEAD.
+    if has("rebase-merge") || has("rebase-apply") {
+        Some(Operation::Rebase)
+    } else if has("MERGE_HEAD") {
+        Some(Operation::Merge)
+    } else if has("CHERRY_PICK_HEAD") {
+        Some(Operation::CherryPick)
+    } else if has("REVERT_HEAD") {
+        Some(Operation::Revert)
+    } else {
+        None
+    }
+}
+
+/// `status --porcelain=v2 --branch -z`.
+fn parse_status(output: &[u8]) -> Status {
+    let text = String::from_utf8_lossy(output);
+    let mut fields = text.split('\0');
+    let (mut oid, mut branch) = ("", "");
+    let mut status = Status {
+        head: Head::Detached(String::new()),
+        upstream: None,
+        ahead_behind: None,
+        changed: 0,
+        untracked: 0,
+        conflicted: 0,
+        blocking: 0,
+    };
+    while let Some(field) = fields.next() {
+        if let Some(value) = field.strip_prefix("# branch.oid ") {
+            oid = value;
+        } else if let Some(value) = field.strip_prefix("# branch.head ") {
+            branch = value;
+        } else if let Some(value) = field.strip_prefix("# branch.upstream ") {
+            status.upstream = Some(value.into());
+        } else if let Some(value) = field.strip_prefix("# branch.ab ") {
+            let mut counts = value
+                .split(' ')
+                .filter_map(|n| n.trim_start_matches(['+', '-']).parse().ok());
+            status.ahead_behind = counts.next().zip(counts.next());
+        } else if field.starts_with("1 ") || field.starts_with("2 ") {
+            status.changed += 1;
+            let mut parts = field.split(' ').skip(1);
+            let staged = !parts.next().is_some_and(|xy| xy.starts_with('.'));
+            let submodule = parts.next().is_some_and(|sub| sub.starts_with('S'));
+            if staged || !submodule {
+                status.blocking += 1;
+            }
+            // A rename or copy is followed by the original path as its own field.
+            if field.starts_with("2 ") {
+                fields.next();
+            }
+        } else if field.starts_with("u ") {
+            status.conflicted += 1;
+            status.blocking += 1;
+        } else if field.starts_with("? ") {
+            status.untracked += 1;
+        }
+    }
+    status.head = if branch == "(detached)" {
+        Head::Detached(oid.chars().take(8).collect())
+    } else {
+        Head::Branch(branch.into())
+    };
+    status
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_status_with_renames_conflicts_and_submodules() {
+        let output = "# branch.oid 0123456789\0# branch.head main\0# branch.upstream origin/main\0\
+# branch.ab +2 -3\0\
+2 R. N... 100644 100644 100644 a b R100 new name\0? looks like untracked\0\
+1 .M S.C. 160000 160000 160000 a a sub\0\
+1 .M N... 100644 100644 100644 a a file\0\
+u UU N... 1 2 3 4 a b c both\0? extra\0";
+        let status = parse_status(output.as_bytes());
+        assert_eq!(status.head, Head::Branch("main".into()));
+        assert_eq!(status.upstream.as_deref(), Some("origin/main"));
+        assert_eq!(status.ahead_behind, Some((2, 3)));
+        assert_eq!(
+            (status.changed, status.untracked, status.conflicted),
+            (3, 1, 1)
+        );
+        assert_eq!(status.blocking, 3);
+    }
+
+    #[test]
+    fn parses_detached_head_and_missing_upstream() {
+        let status = parse_status(b"# branch.oid 0123456789ab\0# branch.head (detached)\0");
+        assert_eq!(status.head, Head::Detached("01234567".into()));
+        assert_eq!(status.ahead_behind, None);
+    }
+
+    #[test]
+    fn parses_refs() {
+        assert_eq!(Ref::parse("refs/heads/a/b").unwrap().branch, "a/b");
+        let remote = Ref::parse("refs/remotes/origin/a/b").unwrap();
+        assert_eq!(
+            (remote.remote.as_deref(), remote.branch.as_str()),
+            (Some("origin"), "a/b")
+        );
+        assert!(Ref::parse("refs/remotes/origin/HEAD").is_none());
+    }
+}

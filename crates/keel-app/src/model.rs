@@ -1,0 +1,204 @@
+//! The rows of the overview and the order they are shown in.
+
+use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::path::Path;
+
+use keel_git::{Action, Head, Outcome, Snapshot};
+
+use crate::config::RepoEntry;
+
+#[derive(Debug, Clone)]
+pub enum Job {
+    Idle,
+    Queued,
+    Running,
+    Finished(Action, Outcome),
+}
+
+#[derive(Debug)]
+pub struct Row {
+    pub entry: RepoEntry,
+    pub snapshot: Option<Result<Snapshot, String>>,
+    pub job: Job,
+    pub checked: bool,
+}
+
+impl Row {
+    pub fn new(entry: RepoEntry) -> Self {
+        Self {
+            entry,
+            snapshot: None,
+            job: Job::Idle,
+            checked: false,
+        }
+    }
+
+    pub fn info(&self) -> Option<&Snapshot> {
+        self.snapshot.as_ref()?.as_ref().ok()
+    }
+
+    pub fn branch(&self) -> String {
+        match self.info().map(|info| &info.status.head) {
+            Some(Head::Branch(name)) => name.clone(),
+            Some(Head::Detached(oid)) => format!("({oid})"),
+            None => String::new(),
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        matches!(self.job, Job::Queued | Job::Running)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Column {
+    Name,
+    Branch,
+    Sync,
+    Changes,
+    Fetched,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Line {
+    /// Header of the repositories found in one scanned folder.
+    Group(String),
+    Repo(usize),
+}
+
+fn compare(a: &Row, b: &Row, column: Column) -> Ordering {
+    let lower = |text: String| text.to_lowercase();
+    let sync = |row: &Row| row.info().and_then(|i| i.status.ahead_behind);
+    let changes = |row: &Row| {
+        row.info().map(|i| {
+            let other = i.status.changed + i.status.untracked;
+            (i.status.conflicted, other)
+        })
+    };
+    match column {
+        Column::Name => lower(a.entry.name()).cmp(&lower(b.entry.name())),
+        Column::Branch => lower(a.branch()).cmp(&lower(b.branch())),
+        Column::Sync => sync(a).cmp(&sync(b)),
+        Column::Changes => changes(a).cmp(&changes(b)),
+        Column::Fetched => {
+            let fetched = |row: &Row| row.info().and_then(|i| i.last_fetch);
+            fetched(a).cmp(&fetched(b))
+        }
+    }
+}
+
+/// Filtered and sorted rows. Worktrees stay directly below their repository.
+pub fn lines(
+    rows: &[Row],
+    filter: &str,
+    column: Column,
+    descending: bool,
+    grouped: bool,
+) -> Vec<Line> {
+    let filter = filter.to_lowercase();
+    let by_path: HashMap<&Path, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| (row.entry.path.as_path(), index))
+        .collect();
+    // The row that decides where a family goes: the main repository if listed.
+    let head = |index: usize| {
+        by_path
+            .get(rows[index].entry.family())
+            .copied()
+            .unwrap_or(index)
+    };
+    let group = |index: usize| {
+        rows[head(index)]
+            .entry
+            .root
+            .as_ref()
+            .filter(|_| grouped)
+            .map(|root| root.display().to_string())
+            .unwrap_or_default()
+    };
+
+    let mut shown: Vec<usize> = (0..rows.len())
+        .filter(|&index| {
+            let row = &rows[index];
+            filter.is_empty()
+                || row
+                    .entry
+                    .path
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .contains(&filter)
+                || row.branch().to_lowercase().contains(&filter)
+        })
+        .collect();
+    shown.sort_by(|&a, &b| {
+        let (head_a, head_b) = (head(a), head(b));
+        let order = compare(&rows[head_a], &rows[head_b], column);
+        group(a)
+            .cmp(&group(b))
+            .then(if descending { order.reverse() } else { order })
+            .then_with(|| rows[a].entry.family().cmp(rows[b].entry.family()))
+            .then_with(|| (a != head_a).cmp(&(b != head_b)))
+            .then_with(|| rows[a].entry.path.cmp(&rows[b].entry.path))
+    });
+
+    let mut lines = Vec::new();
+    let mut current = None;
+    for index in shown {
+        if grouped {
+            let name = group(index);
+            if current.as_ref() != Some(&name) {
+                lines.push(Line::Group(name.clone()));
+                current = Some(name);
+            }
+        }
+        lines.push(Line::Repo(index));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(path: &str, main: Option<&str>, root: &str) -> Row {
+        Row::new(RepoEntry {
+            path: path.into(),
+            main: main.map(Into::into),
+            root: Some(root.into()),
+        })
+    }
+
+    #[test]
+    fn keeps_worktrees_below_their_repository_and_groups_by_folder() {
+        let rows = [
+            row("/w/zeta", None, "/w"),
+            row("/w/aaa-tree", Some("/w/zeta"), "/w"),
+            row("/w/beta", None, "/w"),
+            row("/o/gamma", None, "/o"),
+        ];
+        let repos = |lines: Vec<Line>| -> Vec<usize> {
+            lines
+                .iter()
+                .filter_map(|line| match line {
+                    Line::Repo(index) => Some(*index),
+                    Line::Group(_) => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            repos(lines(&rows, "", Column::Name, false, false)),
+            [2, 3, 0, 1]
+        );
+        assert_eq!(
+            repos(lines(&rows, "", Column::Name, true, false)),
+            [0, 1, 3, 2]
+        );
+        assert_eq!(repos(lines(&rows, "GAM", Column::Name, false, false)), [3]);
+        let grouped = lines(&rows, "", Column::Name, false, true);
+        assert_eq!(grouped[0], Line::Group("/o".into()));
+        assert_eq!(grouped[2], Line::Group("/w".into()));
+        assert_eq!(repos(grouped), [3, 2, 0, 1]);
+    }
+}

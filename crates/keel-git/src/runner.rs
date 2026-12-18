@@ -3,8 +3,11 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use crate::askpass::{Asker, Server};
 use crate::process;
 
 pub const MIN_VERSION: (u32, u32) = (2, 38);
@@ -27,6 +30,7 @@ pub struct GitOutput {
 pub enum GitError {
     Start(io::Error),
     Timeout,
+    Cancelled,
 }
 
 impl fmt::Display for GitError {
@@ -34,6 +38,7 @@ impl fmt::Display for GitError {
         match self {
             Self::Start(error) => write!(f, "could not run git: {error}"),
             Self::Timeout => f.write_str("git did not finish in time"),
+            Self::Cancelled => f.write_str("cancelled"),
         }
     }
 }
@@ -49,33 +54,78 @@ pub enum Prompt {
 }
 
 impl Prompt {
-    pub fn refused_in(stderr: &str) -> Option<Self> {
-        let prompt = stderr
-            .lines()
-            .find_map(|line| line.split_once(PROMPT_MARKER))?
-            .1
-            .to_lowercase();
-        Some(if prompt.contains("passphrase") {
+    /// Classifies ssh's or git's prompt; neither translates them. Only the start
+    /// counts for a passphrase, because URLs put user names into git's prompts.
+    pub(crate) fn of(prompt: &str) -> Self {
+        let lower = prompt.to_lowercase();
+        if lower.starts_with("enter passphrase") {
             Self::Passphrase
-        } else if prompt.contains("yes/no") || prompt.contains("fingerprint") {
+        } else if lower.contains("yes/no") {
             Self::HostKey
         } else {
             Self::Password
-        })
+        }
+    }
+
+    pub fn refused_in(stderr: &str) -> Option<Self> {
+        let (_, prompt) = stderr
+            .lines()
+            .find_map(|line| line.split_once(PROMPT_MARKER))?;
+        Some(Self::of(prompt))
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct Git {
     env: Vec<(OsString, OsString)>,
     askpass: Option<PathBuf>,
+    cancel: Option<Arc<AtomicBool>>,
+    batch: bool,
+    asker: Option<Asker>,
 }
 
 impl Git {
     /// `env` is laid over the process environment. `askpass` is a program that
     /// refuses every prompt; it is only used where the user has none of their own.
     pub fn new(env: Vec<(OsString, OsString)>, askpass: Option<PathBuf>) -> Self {
-        Self { env, askpass }
+        Self {
+            env,
+            askpass,
+            ..Self::default()
+        }
+    }
+
+    /// A runner whose processes stop as soon as `cancel` is set.
+    pub fn cancellable(&self, cancel: Arc<AtomicBool>) -> Self {
+        Self {
+            cancel: Some(cancel),
+            ..self.clone()
+        }
+    }
+
+    /// A runner that asks for SSH key passphrases instead of refusing them.
+    pub fn with_asker(&self, asker: Asker) -> Self {
+        Self {
+            asker: Some(asker),
+            ..self.clone()
+        }
+    }
+
+    /// The same runner without a cancel flag, for cleaning up after a cancel.
+    pub(crate) fn uncancellable(&self) -> Self {
+        Self {
+            cancel: None,
+            ..self.clone()
+        }
+    }
+
+    /// A runner for actions on many repositories: the credential manager must not
+    /// open one window per repository.
+    pub fn batch(&self) -> Self {
+        Self {
+            batch: true,
+            ..self.clone()
+        }
     }
 
     pub fn version(&self) -> Result<Option<(u32, u32)>, GitError> {
@@ -83,11 +133,18 @@ impl Git {
         Ok(parse_version(&String::from_utf8_lossy(&output.stdout)))
     }
 
-    // shortcut: no cancel, only the timeout; add a cancel handle with the bulk actions (M1).
-    pub fn fetch(&self, repo: &Path) -> Result<GitOutput, GitError> {
-        let mut command = self.command(Some(repo), &["fetch", "--all", "--prune"]);
-        self.set_askpass(&mut command, repo)?;
-        self.exec(command, NETWORK_TIMEOUT)
+    /// A command that only touches the repository on disk.
+    pub(crate) fn local(&self, repo: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
+        self.exec(self.command(Some(repo), args), LOCAL_TIMEOUT)
+    }
+
+    /// A command that may talk to a remote (also through a checkout filter) and
+    /// therefore may be asked to log in, or that must not be cut off early.
+    pub(crate) fn remote(&self, repo: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
+        let mut command = self.command(Some(repo), args);
+        // Lives until the command is done.
+        let server = self.set_askpass(&mut command, repo)?;
+        self.exec_asking(command, NETWORK_TIMEOUT, server.as_ref())
     }
 
     fn command(&self, repo: Option<&Path>, args: &[&str]) -> Command {
@@ -98,6 +155,9 @@ impl Git {
             // shortcut: fails every editor request; use the app helper once commands open one (M5).
             .env("GIT_EDITOR", "false")
             .env("GIT_MERGE_AUTOEDIT", "no");
+        if self.batch {
+            command.env("GCM_INTERACTIVE", "never");
+        }
         if let Some(repo) = repo {
             command.arg("-C").arg(repo);
         }
@@ -110,9 +170,9 @@ impl Git {
         self.env.iter().any(|(key, _)| key == OsStr::new(name)) || std::env::var_os(name).is_some()
     }
 
-    fn set_askpass(&self, command: &mut Command, repo: &Path) -> Result<(), GitError> {
+    fn set_askpass(&self, command: &mut Command, repo: &Path) -> Result<Option<Server>, GitError> {
         let Some(helper) = &self.askpass else {
-            return Ok(());
+            return Ok(None);
         };
         command.env("KEEL_ASKPASS", "1");
         // GIT_ASKPASS would override core.askPass, so leave both alone if either is set.
@@ -128,12 +188,46 @@ impl Git {
                 .env("SSH_ASKPASS", helper)
                 .env("SSH_ASKPASS_REQUIRE", "force");
         }
-        Ok(())
+        let server = self
+            .asker
+            .as_ref()
+            .map(|asker| Server::start(asker.clone(), repo))
+            .transpose()
+            .map_err(GitError::Start)?;
+        if let Some(server) = &server {
+            command.envs(server.environment());
+        }
+        Ok(server)
     }
 
     fn exec(&self, command: Command, timeout: Duration) -> Result<GitOutput, GitError> {
-        let finished = process::run(command, timeout).map_err(GitError::Start)?;
-        let status = finished.status.ok_or(GitError::Timeout)?;
+        self.exec_asking(command, timeout, None)
+    }
+
+    fn exec_asking(
+        &self,
+        command: Command,
+        timeout: Duration,
+        server: Option<&Server>,
+    ) -> Result<GitOutput, GitError> {
+        let cancelled = || {
+            self.cancel
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Relaxed))
+        };
+        if cancelled() {
+            return Err(GitError::Cancelled);
+        }
+        let waiting = server.map(|server| &*server.waiting);
+        let finished = process::run(command, timeout, self.cancel.as_deref(), waiting)
+            .map_err(GitError::Start)?;
+        let status = finished.status.ok_or_else(|| {
+            if cancelled() {
+                GitError::Cancelled
+            } else {
+                GitError::Timeout
+            }
+        })?;
         Ok(GitOutput {
             success: status.success(),
             stdout: finished.stdout,
@@ -215,6 +309,17 @@ mod tests {
         command.args(["-c", ": </dev/tty"]);
         let output = Git::default().exec(command, LOCAL_TIMEOUT).unwrap();
         assert!(!output.success);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_timeout_rests_while_the_user_is_asked() {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "sleep 0.5"]);
+        let waiting = std::sync::atomic::AtomicUsize::new(1);
+        let finished =
+            process::run(command, Duration::from_millis(100), None, Some(&waiting)).unwrap();
+        assert!(finished.status.is_some());
     }
 
     #[cfg(unix)]
