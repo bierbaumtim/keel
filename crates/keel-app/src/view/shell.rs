@@ -12,7 +12,7 @@ use rust_i18n::t;
 
 use super::Keel;
 use super::repo::{Changed, ListMode, RepoView};
-use super::style::{Tone, panel, tone};
+use super::style::{Tone, canvas, panel, recolor, tone};
 use crate::model::Row;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +54,7 @@ impl Keel {
             "dark" => Theme::change(ThemeMode::Dark, Some(window), cx),
             _ => Theme::sync_system_appearance(Some(window), cx),
         }
+        recolor(cx);
     }
 
     /// Shows the tab for `tab`, opening it if there is none yet.
@@ -233,6 +234,7 @@ impl Keel {
     pub(super) fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         TabBar::new("tabs")
             .segmented()
+            .w_full()
             .min_w_0()
             .selected_index(self.active)
             .on_click(cx.listener(|this, index: &usize, window, cx| {
@@ -328,7 +330,7 @@ impl Render for Keel {
             .p_2()
             .gap_2()
             // The containers float on this.
-            .bg(cx.theme().muted)
+            .bg(canvas(cx))
             .text_color(cx.theme().foreground)
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 if this.pending.is_none() {
@@ -343,7 +345,7 @@ impl Render for Keel {
                     .flex_1()
                     .min_w_0()
                     .gap_2()
-                    .child(h_flex().min_w_0().child(self.tab_bar(cx)))
+                    .child(self.tab_bar(cx))
                     .child(v_flex().flex_1().min_h_0().child(content))
                     .child(
                         v_flex()

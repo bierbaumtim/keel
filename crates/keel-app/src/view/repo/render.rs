@@ -843,8 +843,12 @@ impl Render for RepoView {
             .relative()
             .size_full()
             .gap_2()
-            .child(panel(cx).child(self.top_bar(cx)))
-            .child(h_flex().child(self.page_bar(cx)))
+            .child(
+                panel(cx)
+                    .gap_2()
+                    .child(self.top_bar(cx))
+                    .child(self.page_bar(cx)),
+            )
             .children(self.operation_bar(cx))
             .children(error.map(|error| div().text_color(cx.theme().danger).child(error)))
             .child(div().flex_1().min_h_0().child(page))

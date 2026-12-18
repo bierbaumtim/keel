@@ -468,6 +468,7 @@ impl RepoView {
         ];
         TabBar::new("pages")
             .segmented()
+            .w_full()
             .selected_index(selected)
             .on_click(cx.listener(|this, index: &usize, _, cx| {
                 if let Some(page) = PAGES.get(*index) {
