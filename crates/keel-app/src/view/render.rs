@@ -16,7 +16,7 @@ use rust_i18n::t;
 use super::shell::Tab;
 use super::style::RowHover as _;
 use super::style::{Panes, Tone, kind_color, open_folder, panel, tone};
-use super::{Keel, Setup};
+use super::{Found, Keel, Setup};
 use crate::model::{Column, Job, Line, Row};
 
 const NAME_WIDTH: f32 = 260.;
@@ -804,7 +804,10 @@ impl Keel {
             .flex_1()
             .min_h_0()
             .gap_2()
-            .child(t!("found", n = candidates.len()).to_string())
+            .child(match candidates.first().map(|c| &c.found) {
+                Some(Found::Server(_)) => t!("found_projects", n = candidates.len()).to_string(),
+                _ => t!("found", n = candidates.len()).to_string(),
+            })
             .child(
                 h_flex()
                     .gap_2()
@@ -839,7 +842,7 @@ impl Keel {
                                 div().h(px(ROW_HEIGHT)).child(
                                     Checkbox::new(("candidate", index))
                                         .cursor_pointer()
-                                        .label(candidate.entry.path.display().to_string())
+                                        .label(candidate.found.path().display().to_string())
                                         .checked(candidate.checked)
                                         .on_click(cx.listener(move |this, checked, _, cx| {
                                             if let Some(c) = this

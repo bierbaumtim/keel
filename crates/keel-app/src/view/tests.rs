@@ -119,6 +119,32 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
             .contains("scan_roots")
     );
 
+    // Projects are listed for selection, remembered and removed without a trace.
+    let services = root.join("services");
+    for name in ["Api", "Worker"] {
+        let dir = services.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{name}.csproj")), "").unwrap();
+    }
+    view.update(cx, |keel, cx| {
+        keel.scan_projects(vec![services.clone()], cx)
+    });
+    wait(cx, &view, |keel| keel.pending.is_some());
+    frame(cx);
+    view.update(cx, |keel, cx| keel.accept_pending(cx));
+    frame(cx);
+    let saved = crate::config::Config::load(&config).unwrap();
+    let names: Vec<String> = saved.servers.iter().map(|s| s.name()).collect();
+    assert_eq!(names, ["Api", "Worker"]);
+    assert_eq!(saved.server_roots.len(), 1);
+    view.update(cx, |keel, cx| {
+        for server in keel.config.servers.clone() {
+            keel.remove_server(&server.path, cx);
+        }
+        assert!(keel.config.server_roots.is_empty());
+    });
+    assert!(services.join("Api/Api.csproj").exists());
+
     let run = |cx: &mut TestAppContext, action: Action| {
         view.update(cx, |keel, cx| {
             keel.run(action, keel.targets(), true, cx);

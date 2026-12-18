@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 keel-git = { path = "../keel-git" }
+keel-dotnet = { path = "../keel-dotnet" }
 gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 rust-i18n = "4.2"

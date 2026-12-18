@@ -32,6 +32,25 @@ impl RepoEntry {
     }
 }
 
+/// A .NET project that can be run as a server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerEntry {
+    /// The `.csproj` file.
+    pub path: PathBuf,
+    /// The scanned folder it was found in.
+    pub root: PathBuf,
+}
+
+impl ServerEntry {
+    pub fn name(&self) -> String {
+        self.path
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    }
+}
+
 /// A page open in the window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tab {
@@ -51,6 +70,8 @@ pub struct Config {
     pub file_list: bool,
     /// The repositories in the sidebar are folded away.
     pub repos_collapsed: bool,
+    /// The same for the servers.
+    pub servers_collapsed: bool,
     pub sidebar_hidden: bool,
     /// `ff-only`, `merge` or `rebase`.
     pub pull: String,
@@ -59,6 +80,9 @@ pub struct Config {
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
     pub repos: Vec<RepoEntry>,
+    /// The folders projects were searched in.
+    pub server_roots: Vec<PathBuf>,
+    pub servers: Vec<ServerEntry>,
     /// The sizes dragged dividers were left at, the same for every repository.
     pub panes: BTreeMap<String, f32>,
 }
@@ -71,12 +95,15 @@ impl Default for Config {
             prune: true,
             file_list: false,
             repos_collapsed: false,
+            servers_collapsed: false,
             sidebar_hidden: false,
             pull: "ff-only".into(),
             scan_roots: Vec::new(),
             tabs: Vec::new(),
             active_tab: 0,
             repos: Vec::new(),
+            server_roots: Vec::new(),
+            servers: Vec::new(),
             panes: BTreeMap::new(),
         }
     }
@@ -190,6 +217,12 @@ mod tests {
             active_tab: 1,
             sidebar_hidden: true,
             panes: [("sidebar".into(), 312.5)].into(),
+            servers_collapsed: true,
+            server_roots: vec!["/s".into()],
+            servers: vec![ServerEntry {
+                path: "/s/Api/Api.csproj".into(),
+                root: "/s".into(),
+            }],
             repos: vec![RepoEntry {
                 path: "/a b/ü".into(),
                 main: None,

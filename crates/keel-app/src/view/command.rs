@@ -30,6 +30,8 @@ pub(super) enum Cmd {
     AddFolders,
     Rescan,
     ToggleRepositories,
+    AddProjects,
+    RescanProjects,
 }
 
 pub(super) struct Entry {
@@ -115,6 +117,10 @@ impl Keel {
             Some(shortcut("B")),
             Cmd::ToggleRepositories,
         );
+        add(t!("add_projects").into(), None, Cmd::AddProjects);
+        if !self.config.server_roots.is_empty() {
+            add(t!("rescan_projects").into(), None, Cmd::RescanProjects);
+        }
         entries
     }
 
@@ -210,6 +216,19 @@ impl Keel {
                 }
             }
             Cmd::ToggleRepositories => self.toggle_repositories(cx),
+            // The list of what was found is shown on the overview.
+            Cmd::AddProjects => {
+                if !self.scanning && self.pending.is_none() {
+                    self.open_tab(Tab::Overview, window, cx);
+                    self.pick_project_folders(cx);
+                }
+            }
+            Cmd::RescanProjects => {
+                if !self.scanning && self.pending.is_none() {
+                    self.open_tab(Tab::Overview, window, cx);
+                    self.scan_projects(self.config.server_roots.clone(), cx);
+                }
+            }
         }
     }
 

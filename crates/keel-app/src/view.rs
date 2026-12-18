@@ -23,7 +23,7 @@ use keel_git::{
 };
 use rust_i18n::t;
 
-use crate::config::{Config, Draft, RepoEntry, load_drafts};
+use crate::config::{Config, Draft, RepoEntry, ServerEntry, load_drafts};
 use crate::model::{Column, Job, Line, Row};
 
 /// File beside the settings that holds unsaved editor text.
@@ -67,10 +67,24 @@ struct Details {
     commits: Vec<Commit>,
 }
 
-/// A repository found by a scan that the user has not accepted yet.
+/// What a scan found and the user has not accepted yet.
 struct Candidate {
-    entry: RepoEntry,
+    found: Found,
     checked: bool,
+}
+
+enum Found {
+    Repo(RepoEntry),
+    Server(ServerEntry),
+}
+
+impl Found {
+    fn path(&self) -> &Path {
+        match self {
+            Found::Repo(entry) => &entry.path,
+            Found::Server(entry) => &entry.path,
+        }
+    }
 }
 
 struct Running {
@@ -583,7 +597,7 @@ impl Keel {
                             added.push(entry);
                         } else {
                             offered.push(Candidate {
-                                entry,
+                                found: Found::Repo(entry),
                                 checked: true,
                             });
                         }
@@ -621,15 +635,114 @@ impl Keel {
     }
 
     fn accept_pending(&mut self, cx: &mut Context<Self>) {
-        let accepted = self
-            .pending
-            .take()
-            .into_iter()
-            .flatten()
-            .filter(|candidate| candidate.checked)
-            .map(|candidate| candidate.entry)
-            .collect();
-        self.add(accepted, cx);
+        let (mut repos, mut servers) = (Vec::new(), Vec::new());
+        for candidate in self.pending.take().into_iter().flatten() {
+            match candidate.found {
+                _ if !candidate.checked => {}
+                Found::Repo(entry) => repos.push(entry),
+                Found::Server(entry) => servers.push(entry),
+            }
+        }
+        self.add(repos, cx);
+        self.add_servers(servers);
+        cx.notify();
+    }
+
+    fn pick_project_folders(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return Ok(());
+            };
+            this.update(cx, |this, cx| this.scan_projects(paths, cx))
+        })
+        .detach();
+    }
+
+    /// Offers the projects in these folders that are not listed yet.
+    fn scan_projects(&mut self, folders: Vec<PathBuf>, cx: &mut Context<Self>) {
+        if self.scanning {
+            return;
+        }
+        self.scanning = true;
+        self.notice = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move {
+                    folders
+                        .into_iter()
+                        .filter(|folder| folder.is_dir())
+                        .map(|folder| {
+                            let folder = normalize(&folder);
+                            let found = keel_dotnet::projects(&folder, keel_dotnet::MAX_DEPTH);
+                            (folder, found)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.scanning = false;
+                let mut known: HashSet<PathBuf> = this
+                    .config
+                    .servers
+                    .iter()
+                    .map(|server| server.path.clone())
+                    .collect();
+                let mut offered = Vec::new();
+                for (root, found) in found {
+                    for path in found {
+                        if known.insert(path.clone()) {
+                            let root = root.clone();
+                            offered.push(Candidate {
+                                found: Found::Server(ServerEntry { path, root }),
+                                checked: true,
+                            });
+                        }
+                    }
+                }
+                if offered.is_empty() {
+                    this.notice = Some(t!("no_new_projects").into());
+                } else {
+                    this.pending = Some(offered);
+                }
+                cx.notify();
+            })
+        })
+        .detach();
+    }
+
+    fn add_servers(&mut self, entries: Vec<ServerEntry>) {
+        if entries.is_empty() {
+            return;
+        }
+        for entry in entries {
+            if !self.config.server_roots.contains(&entry.root) {
+                self.config.server_roots.push(entry.root.clone());
+            }
+            self.config.servers.push(entry);
+        }
+        self.config
+            .servers
+            .sort_by_cached_key(|server| (server.name().to_lowercase(), server.path.clone()));
+        self.config.servers_collapsed = false;
+        self.save();
+    }
+
+    /// Takes a project out of the list; no file is touched.
+    fn remove_server(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.config.servers.retain(|server| server.path != path);
+        // As with repositories, a folder with nothing left in it is forgotten.
+        let servers = &self.config.servers;
+        self.config
+            .server_roots
+            .retain(|root| servers.iter().any(|server| &server.root == root));
+        self.save();
         cx.notify();
     }
 

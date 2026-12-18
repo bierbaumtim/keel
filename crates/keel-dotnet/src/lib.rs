@@ -1,7 +1,10 @@
 //! Building, running and watching .NET projects. No UI dependencies.
 
+mod scan;
 #[cfg(windows)]
 mod tcp_table;
+
+pub use scan::{MAX_DEPTH, projects};
 
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;

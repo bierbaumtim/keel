@@ -221,6 +221,21 @@ overview:
 settings:
   en: "Settings"
   de: "Einstellungen"
+servers:
+  en: "Servers"
+  de: "Server"
+add_projects:
+  en: "Add projects…"
+  de: "Projekte hinzufügen …"
+rescan_projects:
+  en: "Rescan projects"
+  de: "Projekte neu scannen"
+found_projects:
+  en: "%{n} new projects found"
+  de: "%{n} neue Projekte gefunden"
+no_new_projects:
+  en: "No new projects found."
+  de: "Keine neuen Projekte gefunden."
 repositories:
   en: "Repositories"
   de: "Repositories"

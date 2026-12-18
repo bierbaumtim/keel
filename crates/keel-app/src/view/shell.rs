@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
 use gpui_kit::component::theme::{Theme, ThemeMode};
@@ -14,7 +15,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use super::Keel;
-use super::command::shortcut;
+use super::command::{Cmd, shortcut};
 use super::repo::{Changed, ListMode, RepoView, Request};
 use super::style::{Lucide, Panes, Tone, canvas, icon, panel, recolor, split, tab_label, tone};
 use crate::config::RepoEntry;
@@ -351,14 +352,65 @@ impl Keel {
             )
         });
 
+        let collapsed_servers = self.config.servers_collapsed;
+        let view = cx.entity().downgrade();
+        let servers_header = SidebarMenuItem::new(t!("servers").to_string())
+            .cursor_pointer()
+            .icon(if collapsed_servers {
+                IconName::ChevronRight
+            } else {
+                IconName::ChevronDown
+            })
+            .suffix({
+                let count = self.config.servers.len();
+                move |_, _| div().text_xs().child(count.to_string())
+            })
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.config.servers_collapsed = !this.config.servers_collapsed;
+                this.save();
+                cx.notify();
+            }));
+        let add_projects = SidebarMenuItem::new(t!("add_projects").to_string())
+            .cursor_pointer()
+            .icon(IconName::Plus)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.execute(Cmd::AddProjects, window, cx);
+            }));
+        let servers: Vec<_> = self
+            .config
+            .servers
+            .iter()
+            .map(|server| {
+                let (path, view) = (server.path.clone(), view.clone());
+                SidebarMenuItem::new(server.name())
+                    // Two projects may have the same name.
+                    .id(SharedString::from(path.display().to_string()))
+                    .icon(IconName::SquareTerminal)
+                    .context_menu(move |menu, _, _| {
+                        let (path, view) = (path.clone(), view.clone());
+                        menu.item(PopupMenuItem::new(t!("remove").to_string()).on_click(
+                            move |_, _, cx| {
+                                let _ = view.update(cx, |this, cx| this.remove_server(&path, cx));
+                            },
+                        ))
+                    })
+            })
+            .collect();
+        let server_items = std::iter::once(add_projects).chain(servers);
+
         Sidebar::new("navigation")
             .w_full()
             .border_1()
             .rounded_xl()
-            .child(SidebarGroup::new("Keel").child(
-                // One menu: the group puts no space between two of them.
-                menu.child(header).children(repos.filter(|_| !collapsed)),
-            ))
+            .child(
+                SidebarGroup::new("Keel").child(
+                    // One menu: the group puts no space between two of them.
+                    menu.child(header)
+                        .children(repos.filter(|_| !collapsed))
+                        .child(servers_header)
+                        .children(server_items.filter(|_| !collapsed_servers)),
+                ),
+            )
     }
 
     /// In place of the system's: the window is moved by what has no button.

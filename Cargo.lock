@@ -4025,6 +4025,7 @@ dependencies = [
  "dirs 6.0.0",
  "gpui-kit",
  "image",
+ "keel-dotnet",
  "keel-git",
  "rust-i18n",
  "serde",
