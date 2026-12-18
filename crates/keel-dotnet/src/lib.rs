@@ -1,5 +1,8 @@
 //! Building, running and watching .NET projects. No UI dependencies.
 
+#[cfg(windows)]
+mod tcp_table;
+
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read};
@@ -8,6 +11,12 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
+
+#[cfg(windows)]
+use std::sync::Arc;
+
+#[cfg(windows)]
+use keel_process::Job;
 
 /// How long a server has to shut down before it is killed.
 const GRACE: Duration = Duration::from_secs(10);
@@ -53,7 +62,11 @@ impl Dotnet {
             project.as_ref(),
             "--no-build".as_ref(),
         ];
-        self.start(&args, project, output)
+        let task = self.start(&args, project, output)?;
+        // Not the build: closing its job would kill the build servers it leaves.
+        #[cfg(windows)]
+        let task = task.in_job()?;
+        Ok(task)
     }
 
     fn start(
@@ -78,7 +91,11 @@ impl Dotnet {
         let mut child = command.spawn()?;
         stream(child.stdout.take().expect("piped"), output.clone());
         stream(child.stderr.take().expect("piped"), output);
-        Ok(Task { child })
+        Ok(Task {
+            child,
+            #[cfg(windows)]
+            job: None,
+        })
     }
 }
 
@@ -87,12 +104,40 @@ impl Dotnet {
 #[derive(Debug)]
 pub struct Task {
     child: Child,
+    #[cfg(windows)]
+    job: Option<Arc<Job>>,
+}
+
+/// The processes of a task, to ask about from any thread.
+#[derive(Debug, Clone)]
+pub struct Group {
+    id: u32,
+    #[cfg(windows)]
+    job: Option<Arc<Job>>,
+}
+
+impl Group {
+    /// The ID of the task's first process.
+    pub fn id(&self) -> u32 {
+        self.id
+    }
 }
 
 impl Task {
-    /// Names the process group, for [`listening_ports`].
-    pub fn id(&self) -> u32 {
-        self.child.id()
+    /// For [`listening_ports`].
+    pub fn group(&self) -> Group {
+        Group {
+            id: self.child.id(),
+            #[cfg(windows)]
+            job: self.job.clone(),
+        }
+    }
+
+    #[cfg(windows)]
+    fn in_job(mut self) -> io::Result<Self> {
+        // Dropping `self` on failure stops the process again.
+        self.job = Some(Arc::new(Job::new(&self.child)?));
+        Ok(self)
     }
 
     /// `Some` once the process has ended. Its output may stay open longer, as
@@ -109,6 +154,14 @@ impl Task {
     /// Leaves an ended process alone: its ID may be someone else's by now, and
     /// the build servers it left behind are meant to stay.
     fn end(&mut self, grace: Duration) -> io::Result<()> {
+        // A job names its processes safely, also after the first one has ended.
+        // There is no gentle way to stop them without a console.
+        #[cfg(windows)]
+        if let Some(job) = &self.job {
+            job.terminate()?;
+            self.child.wait()?;
+            return Ok(());
+        }
         match self.child.try_wait()? {
             Some(_) => Ok(()),
             None => keel_process::stop(&mut self.child, grace),
@@ -153,13 +206,13 @@ fn send(line: &mut Vec<u8>, output: &Sender<String>) -> bool {
 }
 
 /// The TCP ports each of these tasks listens on, asked of the system once for
-/// all of them. A task without one is missing from the result.
+/// all of them and keyed by [`Group::id`]. A task without one is missing.
 #[cfg(unix)]
-pub fn listening_ports(tasks: &[u32]) -> io::Result<HashMap<u32, BTreeSet<u16>>> {
+pub fn listening_ports(tasks: &[Group]) -> io::Result<HashMap<u32, BTreeSet<u16>>> {
     if tasks.is_empty() {
         return Ok(HashMap::new());
     }
-    let groups: Vec<String> = tasks.iter().map(u32::to_string).collect();
+    let groups: Vec<String> = tasks.iter().map(|task| task.id.to_string()).collect();
     // The exit code is 1 when nothing is found, so only the output counts.
     let out = Command::new("/usr/sbin/lsof")
         .args(["-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-Fgn", "-g"])
@@ -169,9 +222,20 @@ pub fn listening_ports(tasks: &[u32]) -> io::Result<HashMap<u32, BTreeSet<u16>>>
     Ok(parse_lsof(&String::from_utf8_lossy(&out.stdout)))
 }
 
-#[cfg(not(unix))]
-pub fn listening_ports(_: &[u32]) -> io::Result<HashMap<u32, BTreeSet<u16>>> {
-    Err(io::ErrorKind::Unsupported.into())
+#[cfg(windows)]
+pub fn listening_ports(tasks: &[Group]) -> io::Result<HashMap<u32, BTreeSet<u16>>> {
+    let mut ports: HashMap<u32, BTreeSet<u16>> = HashMap::new();
+    let listeners = tcp_table::listeners()?;
+    for task in tasks {
+        let Some(job) = &task.job else { continue };
+        let pids = job.pids()?;
+        for &(pid, port) in &listeners {
+            if pids.contains(&pid) {
+                ports.entry(task.id).or_default().insert(port);
+            }
+        }
+    }
+    Ok(ports)
 }
 
 /// Field output: `g<group>` opens a process, `n<address>:<port>` is a socket.

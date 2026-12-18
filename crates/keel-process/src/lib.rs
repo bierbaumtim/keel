@@ -1,5 +1,10 @@
 //! Starting and stopping process trees, shared by the crates that run programs.
 
+#[cfg(windows)]
+mod job;
+#[cfg(windows)]
+pub use job::Job;
+
 use std::io;
 use std::process::{Child, Command};
 use std::time::Duration;

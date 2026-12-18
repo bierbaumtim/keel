@@ -260,7 +260,7 @@ Werden nacheinander umgesetzt; jedes baut auf den vorherigen auf. Vor P2 muss da
 | Editierbarer Diff ist der größte Eigenbau am Editor | früh prototypisieren, notfalls zuerst ein Editor mit Änderungsmarken |
 | Login-Shell-Umgebung lässt sich nicht lesen | Fallback auf Prozessumgebung, Warnung, einstellbare Pfade |
 | Kein .NET SDK auf dem aktuellen Entwicklungsrechner; das in Kapitel 8 beschriebene Verhalten von `dotnet` ist ungeprüft | SDK installieren, P2 zuerst |
-| Windows: nur hartes Stoppen | in P3 `GenerateConsoleCtrlEvent` prüfen |
+| Windows: nur hartes Stoppen | `AttachConsole` + `GenerateConsoleCtrlEvent` auf echtem Windows erproben |
 | Die Port-Abfrage liefert auf manchen Systemen nichts oder ist langsam | nach 30 s gilt der Server als „Läuft“ ohne Portangabe (8.3.1) |
 | Farbcodes erscheinen trotz Variablen nicht (eigener Logger wie Serilog; unter Windows ohne Konsole möglich) | Ausgabe bleibt lesbar, nur ohne Farbe |
 | Sehr viel Ausgabe in vielen Kacheln | Ringpuffer, Bündelung, virtualisiertes Rendern; mit einem Lasttest messen |
@@ -342,7 +342,7 @@ Maßgeblich ist das **Betriebssystem**, nicht die Ausgabe: Welche TCP-Ports hör
 #### 8.3.4 Stoppen und Lebenszyklus
 
 - **macOS:** SIGTERM an die Prozessgruppe, nach 10 s SIGKILL. Stoppen blockiert die UI nie.
-- **Windows:** Die Prozesse laufen in einem Job-Objekt (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), das beim Stoppen beendet wird. Der Prozess wird direkt beim Start zugeordnet, sonst entkommen früh gestartete Kindprozesse. Das ist ein **hartes** Ende, ASP.NET-Shutdown-Hooks laufen nicht. Sauberes Herunterfahren wird in P3 untersucht.
+- **Windows:** Die Prozesse laufen in einem Job-Objekt (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), das beim Stoppen beendet wird. Der Prozess wird unmittelbar nach dem Start zugeordnet. Ein Kindprozess, den er in diesem kurzen Moment schon gestartet hätte, entkäme dem Job; falls das je auftritt, muss angehalten gestartet werden. Das ist ein **hartes** Ende, ASP.NET-Shutdown-Hooks laufen nicht. Sauberes Herunterfahren ist nicht umgesetzt: `GenerateConsoleCtrlEvent` erreicht nur Prozesse an der eigenen Konsole, Keel müsste sich dafür vorübergehend an die versteckte Konsole des Servers hängen (`AttachConsole`, wirkt auf den ganzen Prozess). Das wird erst mit einer Windows-Maschine erprobt.
 - Neustart = Stoppen, Bauen, Starten.
 - Je Projekt läuft höchstens eine Instanz.
 - Server gehören zur App, nicht zum Tab: Tab schließen stoppt nichts.

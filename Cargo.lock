@@ -4038,6 +4038,7 @@ name = "keel-dotnet"
 version = "0.1.0"
 dependencies = [
  "keel-process",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4054,6 +4055,7 @@ name = "keel-process"
 version = "0.1.0"
 dependencies = [
  "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

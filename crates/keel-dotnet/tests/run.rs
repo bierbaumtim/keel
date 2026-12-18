@@ -1,8 +1,5 @@
-#![cfg(unix)]
-
 use std::fs;
 use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
@@ -14,6 +11,15 @@ fn folder(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("keel {name} {}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     dir
+}
+
+/// Right after a stop, a port may take a moment to be released.
+fn assert_free(port: u16) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while TcpListener::bind(("127.0.0.1", port)).is_err() {
+        assert!(Instant::now() < deadline, "port {port} is still taken");
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// Collects lines until one contains `wanted`.
@@ -32,7 +38,9 @@ fn wait_for(lines: &Receiver<String>, wanted: &str) -> Vec<String> {
 fn ports(task: &Task) -> Vec<u16> {
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
-        if let Some(ports) = listening_ports(&[task.id()]).unwrap().remove(&task.id()) {
+        let group = task.group();
+        let mut found = listening_ports(std::slice::from_ref(&group)).unwrap();
+        if let Some(ports) = found.remove(&group.id()) {
             return ports.into_iter().collect();
         }
         thread::sleep(Duration::from_millis(100));
@@ -42,8 +50,11 @@ fn ports(task: &Task) -> Vec<u16> {
 
 /// A stand-in for the SDK whose "app" is a child of its own, as with `dotnet run`,
 /// and needs a moment to shut down.
+#[cfg(unix)]
 #[test]
 fn builds_runs_finds_the_port_and_lets_the_app_shut_down() {
+    use std::os::unix::fs::PermissionsExt;
+
     let dir = folder("fake dotnet");
     let port = TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -82,7 +93,7 @@ wait
     assert_eq!(ports(&run), [port]);
     run.stop().unwrap();
     wait_for(&lines, "app shut down");
-    TcpListener::bind(("127.0.0.1", port)).expect("the port is free again");
+    assert_free(port);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -128,14 +139,19 @@ fn runs_a_real_web_app() {
 
     let run = dotnet.run(&project, output).unwrap();
     let started = wait_for(&lines, "Now listening on");
-    assert!(
-        started.iter().any(|line| line.contains('\u{1b}')),
-        "no color codes: {started:#?}"
-    );
-    // Found by the group of `dotnet run`, so the app is in it.
+    // Windows may strip the colors without a console, and only kills.
+    if cfg!(unix) {
+        assert!(
+            started.iter().any(|line| line.contains('\u{1b}')),
+            "no color codes: {started:#?}"
+        );
+    }
+    // Found by the group or job of `dotnet run`, so the app is in it.
     let port = ports(&run)[0];
     run.stop().unwrap();
-    wait_for(&lines, "Application is shutting down");
-    TcpListener::bind(("127.0.0.1", port)).expect("the port is free again");
+    if cfg!(unix) {
+        wait_for(&lines, "Application is shutting down");
+    }
+    assert_free(port);
     fs::remove_dir_all(dir).unwrap();
 }
