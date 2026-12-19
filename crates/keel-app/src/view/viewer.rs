@@ -1,6 +1,7 @@
 //! Showing one changed file: text as a diff, pictures side by side, anything
 //! else as a hex dump.
 
+use super::repo::MAX_EDIT;
 use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
@@ -33,12 +34,12 @@ pub enum Rendered {
 #[derive(Debug)]
 pub enum Content {
     /// A patch, and if the file can be rendered both versions of it.
-    Text(Vec<u8>, Option<Rendered>),
+    Text(Arc<Vec<u8>>, Option<Rendered>),
     /// SVG also carries its patch, to be switched to text.
     Pictures {
         old: Option<Picture>,
         new: Option<Picture>,
-        patch: Option<Vec<u8>>,
+        patch: Option<Arc<Vec<u8>>>,
     },
     Binary {
         old: Option<Arc<Vec<u8>>>,
@@ -168,6 +169,19 @@ pub struct Versions {
     pub disk: Vec<u8>,
 }
 
+impl Versions {
+    /// A file too large to edit is cut to just over that limit, which still
+    /// tells so. A conflict is read from the whole file.
+    fn kept(mut base: Vec<u8>, mut disk: Vec<u8>, conflicted: bool) -> Self {
+        if !conflicted && disk.len() > MAX_EDIT {
+            base = Vec::new();
+            disk.truncate(MAX_EDIT + 1);
+            disk.shrink_to_fit();
+        }
+        Self { base, disk }
+    }
+}
+
 /// Reads what is needed to show `change`. Runs git, so not on the UI thread.
 pub fn load(
     git: &Git,
@@ -252,7 +266,7 @@ fn read(
     };
     if let Some(format) = image_format(path) {
         let patch = match format {
-            ImageFormat::Svg => Some(patch()?),
+            ImageFormat::Svg => Some(Arc::new(patch()?)),
             _ => None,
         };
         let pictures = Content::Pictures {
@@ -282,13 +296,12 @@ fn read(
     }
     let rendered = compare(path, [old.as_deref(), new.as_deref()]);
     let versions = match (source, new) {
-        (Source::Work(Area::Unstaged), Some(disk)) => Some(Versions {
-            base: old.unwrap_or_default(),
-            disk,
-        }),
+        (Source::Work(Area::Unstaged), Some(disk)) => {
+            Some(Versions::kept(old.unwrap_or_default(), disk, conflicted))
+        }
         _ => None,
     };
-    Ok((Content::Text(patch, rendered), versions))
+    Ok((Content::Text(Arc::new(patch), rendered), versions))
 }
 
 /// A file as a patch of unchanged lines.
@@ -339,16 +352,12 @@ pub fn hex_diff_rows(old: &[u8], new: &[u8]) -> Vec<(usize, Side)> {
     rows
 }
 
-/// The rows of a dump: compared if there are two versions.
+/// The rows comparing two versions. A single file needs none: its rows are
+/// just counted.
 pub fn hex_rows(old: Option<&Vec<u8>>, new: Option<&Vec<u8>>) -> Vec<(usize, Side)> {
     match (old, new) {
         (Some(old), Some(new)) => hex_diff_rows(old, new),
-        (one, other) => {
-            let length = one.or(other).map_or(0, Vec::len);
-            (0..length.div_ceil(16))
-                .map(|row| (row, Side::Same))
-                .collect()
-        }
+        _ => Vec::new(),
     }
 }
 
@@ -368,7 +377,7 @@ pub fn hex_marks(bytes: &[u8], other: &[u8], row: usize) -> Vec<std::ops::Range<
 /// One row of a hex dump: offset, bytes, ASCII.
 pub fn hex_row(bytes: &[u8], row: usize) -> String {
     let start = row * 16;
-    let chunk = &bytes[start.min(bytes.len())..(start + 16).min(bytes.len())];
+    let chunk = row_of(bytes, row);
     let mut hex = String::with_capacity(49);
     for i in 0..16 {
         if i == 8 {
@@ -395,6 +404,19 @@ pub fn hex_row(bytes: &[u8], row: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cuts_only_what_cannot_be_edited_or_is_not_in_conflict() {
+        let large = || vec![b'a'; MAX_EDIT + 10];
+        let cut = Versions::kept(large(), large(), false);
+        assert_eq!((cut.base.len(), cut.disk.len()), (0, MAX_EDIT + 1));
+        let whole = Versions::kept(large(), large(), true);
+        assert_eq!(whole.disk.len(), MAX_EDIT + 10);
+        assert_eq!(
+            Versions::kept(large(), vec![1], false).base.len(),
+            MAX_EDIT + 10
+        );
+    }
 
     #[test]
     fn opens_only_web_and_mail_links() {

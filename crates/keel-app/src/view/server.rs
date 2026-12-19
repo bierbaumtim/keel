@@ -1,6 +1,7 @@
 //! One server: its processes, its output and the tab that shows them. It
 //! belongs to the app, so closing the tab stops nothing.
 
+use crate::view::style::clickable;
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::mem;
 use std::ops::Range;
@@ -411,7 +412,7 @@ impl Server {
         let line = parse(raw);
         self.secure.extend(secure_ports(&line.text));
         if let Some((error, build)) = issue(&line.text)
-            && (!build || self.diagnostics.insert(line.text.trim().to_owned()))
+            && !(build && self.repeated(line.text.trim()))
         {
             if error {
                 self.errors += 1;
@@ -425,6 +426,16 @@ impl Server {
             self.lines.pop_front();
         }
         self.lines.push_back(line);
+    }
+
+    /// Whether the build reported `message` before. Only the build's messages
+    /// are remembered, or a running app would grow the set without end.
+    fn repeated(&mut self, message: &str) -> bool {
+        if self.state == State::Building {
+            !self.diagnostics.insert(message.to_owned())
+        } else {
+            self.diagnostics.contains(message)
+        }
     }
 
     /// The same server is shown with a header in its tab and without in a grid.
@@ -520,8 +531,7 @@ impl Render for Server {
         };
         let ports = self.ports.iter().map(|&port| {
             let url = self.url(port);
-            Button::new(("port", usize::from(port)))
-                .cursor_pointer()
+            clickable(("port", usize::from(port)))
                 .link()
                 .small()
                 .label(format!(":{port}"))

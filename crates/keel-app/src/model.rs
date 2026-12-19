@@ -67,8 +67,10 @@ pub enum Line {
     Repo(usize),
 }
 
-fn compare(a: &Row, b: &Row, column: Column) -> Ordering {
-    let lower = |text: String| text.to_lowercase();
+/// `text` is each row's lowercased key for the columns that sort by one.
+fn compare(rows: &[Row], text: &[String], a: usize, b: usize, column: Column) -> Ordering {
+    let by_text = text[a].cmp(&text[b]);
+    let (a, b) = (&rows[a], &rows[b]);
     let sync = |row: &Row| row.info().and_then(|i| i.status.ahead_behind);
     let changes = |row: &Row| {
         row.info().map(|i| {
@@ -77,8 +79,7 @@ fn compare(a: &Row, b: &Row, column: Column) -> Ordering {
         })
     };
     match column {
-        Column::Name => lower(a.entry.name()).cmp(&lower(b.entry.name())),
-        Column::Branch => lower(a.branch()).cmp(&lower(b.branch())),
+        Column::Name | Column::Branch => by_text,
         Column::Sync => sync(a).cmp(&sync(b)),
         Column::Changes => changes(a).cmp(&changes(b)),
         Column::Fetched => {
@@ -109,15 +110,26 @@ pub fn lines(
             .copied()
             .unwrap_or(index)
     };
-    let group = |index: usize| {
-        rows[head(index)]
-            .entry
-            .root
-            .as_ref()
-            .filter(|_| grouped)
-            .map(|root| root.display().to_string())
-            .unwrap_or_default()
-    };
+    // Built once: sorting compares each row many times.
+    let groups: Vec<String> = (0..rows.len())
+        .map(|index| {
+            rows[head(index)]
+                .entry
+                .root
+                .as_ref()
+                .filter(|_| grouped)
+                .map(|root| root.display().to_string())
+                .unwrap_or_default()
+        })
+        .collect();
+    let text: Vec<String> = rows
+        .iter()
+        .map(|row| match column {
+            Column::Name => row.entry.name().to_lowercase(),
+            Column::Branch => row.branch().to_lowercase(),
+            _ => String::new(),
+        })
+        .collect();
 
     let mut shown: Vec<usize> = (0..rows.len())
         .filter(|&index| {
@@ -134,9 +146,9 @@ pub fn lines(
         .collect();
     shown.sort_by(|&a, &b| {
         let (head_a, head_b) = (head(a), head(b));
-        let order = compare(&rows[head_a], &rows[head_b], column);
-        group(a)
-            .cmp(&group(b))
+        let order = compare(rows, &text, head_a, head_b, column);
+        groups[a]
+            .cmp(&groups[b])
             .then(if descending { order.reverse() } else { order })
             .then_with(|| rows[a].entry.family().cmp(rows[b].entry.family()))
             .then_with(|| (a != head_a).cmp(&(b != head_b)))
@@ -147,8 +159,8 @@ pub fn lines(
     let mut current = None;
     for index in shown {
         if grouped {
-            let name = group(index);
-            if current.as_ref() != Some(&name) {
+            let name = &groups[index];
+            if current != Some(name) {
                 lines.push(Line::Group(name.clone()));
                 current = Some(name);
             }

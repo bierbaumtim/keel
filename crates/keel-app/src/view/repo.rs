@@ -16,8 +16,13 @@ mod tests;
 mod tree;
 mod xsd_tree;
 
+pub(super) use align::MAX_EDIT;
+
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
@@ -25,8 +30,8 @@ use gpui_kit::component::diff::{DiffEvent, DiffFile, DiffMode, DiffSide, DiffSta
 use gpui_kit::component::input::{EditorState, InputEvent, TextareaState};
 use gpui_kit::*;
 use keel_git::{
-    Action, Apply, Area, Change, Commit, Git, Head, Kind, Line, Operation, Outcome, Proceed,
-    PullMode, Reference, Remote, Reset, Search, Snapshot, Stash, Submodule, Worktree,
+    Action, Apply, Area, Change, Commit, Git, Head, Hunk, Kind, Line, Operation, Outcome, Proceed,
+    PullMode, Reference, Remote, Reset, Search, Snapshot, Stash, Submodule, Worktree, hunks,
     lines_between,
 };
 use rust_i18n::t;
@@ -93,7 +98,8 @@ impl EventEmitter<Finished> for RepoView {}
 pub struct Changed;
 
 /// Commits with their places in the graph.
-type Graphed = (Vec<Commit>, Vec<graph::Row>);
+/// Commits, their graph, and how many lanes it is wide.
+type Graphed = (Vec<Commit>, Vec<graph::Row>, usize);
 
 #[derive(Debug)]
 struct State {
@@ -118,7 +124,10 @@ struct State {
 
 struct TextDiff {
     state: Entity<DiffState>,
-    patch: Vec<u8>,
+    patch: Arc<Vec<u8>>,
+    hunks: Rc<[Hunk]>,
+    /// The lines last selected, by the two ends of the selection.
+    selection: RefCell<Option<(Line, Line, Vec<Line>)>>,
     /// The path the diff component knows the file by.
     file: SharedString,
     _events: Subscription,
@@ -129,7 +138,7 @@ struct TextDiff {
 #[derive(Debug, Clone)]
 enum Confirm {
     Discard(Vec<Change>),
-    DiscardLines(Vec<u8>, Vec<Line>),
+    DiscardLines(Arc<Vec<u8>>, Vec<Line>),
     ForcePush,
     DeleteBranch(String, bool),
     DeleteTag(String),
@@ -325,27 +334,18 @@ impl RepoView {
         background(
             cx,
             move || {
-                let snapshot = git.snapshot(&path);
-                let changes = git.changes(&path);
-                // Naming the sides costs another status; only ask if there are any.
-                let sides = (snapshot.as_ref().is_ok_and(|s| s.operation.is_some())
-                    || changes.as_ref().is_ok_and(|all| {
-                        all.iter()
-                            .any(|change| change.unstaged == Some(Kind::Conflicted))
-                    }))
-                .then(|| git.conflict_labels(&path).ok())
-                .flatten();
+                let now = git.inspect(&path);
                 State {
-                    snapshot,
-                    changes,
-                    sides,
-                    pending: git.pending_message(&path),
-                    squash: git.squash_pending(&path),
-                    refs: git.references(&path),
+                    snapshot: now.snapshot,
+                    changes: now.changes,
+                    sides: now.sides,
+                    pending: now.pending,
+                    squash: now.squash,
+                    refs: now.references,
+                    submodules: now.submodules,
                     stashes: git.stashes(&path),
                     remotes: git.remotes(&path),
                     worktrees: git.worktrees(&path),
-                    submodules: git.submodules(&path),
                     files: explore.then(|| git.files(&path)),
                     commits: query.map(|query| {
                         let commits = git.log(&path, &query.refs, &query.search, query.limit)?;
@@ -355,7 +355,13 @@ impl RepoView {
                         } else {
                             Vec::new()
                         };
-                        Ok((commits, rows))
+                        let lanes = rows
+                            .iter()
+                            .flat_map(|row| row.lines.iter().map(|line| line.from.max(line.to)))
+                            .max()
+                            .unwrap_or_default()
+                            + 1;
+                        Ok((commits, rows, lanes))
                     }),
                 }
             },
@@ -430,27 +436,27 @@ impl RepoView {
     }
 
     /// The changes listed under `area`.
-    fn listed(&self, area: Area) -> Vec<Change> {
-        let mut listed: Vec<Change> = self
+    fn listed(&self, area: Area) -> Vec<Cow<'_, Change>> {
+        let mut listed: Vec<Cow<'_, Change>> = self
             .changes()
             .iter()
             .filter(|change| match area {
                 Area::Staged => change.staged.is_some(),
                 Area::Unstaged => change.unstaged.is_some(),
             })
-            .cloned()
+            .map(Cow::Borrowed)
             .collect();
         if area == Area::Unstaged {
             // An open editor must stay reachable, whatever git says.
             for path in self.editors.keys() {
                 if !listed.iter().any(|change| &change.path == path) {
-                    listed.push(Change {
+                    listed.push(Cow::Owned(Change {
                         path: path.clone(),
                         original: None,
                         staged: None,
                         unstaged: Some(Kind::Modified),
                         submodule: false,
-                    });
+                    }));
                 }
             }
         }
@@ -461,6 +467,7 @@ impl RepoView {
         self.listed(area)
             .into_iter()
             .find(|change| &change.path == path)
+            .map(Cow::into_owned)
     }
 
     fn select(&mut self, path: PathBuf, area: Area, cx: &mut Context<Self>) {
@@ -536,6 +543,8 @@ impl RepoView {
                         self.text = Some(TextDiff {
                             preview,
                             state,
+                            hunks: hunks(&patch).into(),
+                            selection: RefCell::default(),
                             patch,
                             file,
                             _events: events,
@@ -577,11 +586,17 @@ impl RepoView {
             DiffSide::Original => Line::Removed(number as u32),
             _ => Line::Added(number as u32),
         };
-        lines_between(
-            &text.patch,
-            line(range.side(), range.start()),
-            line(range.end_side(), range.end()),
-        )
+        let from = line(range.side(), range.start());
+        let to = line(range.end_side(), range.end());
+        let mut cache = text.selection.borrow_mut();
+        match &*cache {
+            Some((a, b, lines)) if (*a, *b) == (from, to) => lines.clone(),
+            _ => {
+                let lines = lines_between(&text.patch, from, to);
+                *cache = Some((from, to, lines.clone()));
+                lines
+            }
+        }
     }
 
     /// Runs a git action, then reads the repository again.
@@ -635,8 +650,12 @@ impl RepoView {
 
     /// Everything but conflicts: adding one would declare it resolved.
     fn stage_all(&mut self, cx: &mut Context<Self>) {
-        let mut changes = self.listed(Area::Unstaged);
-        changes.retain(|change| change.unstaged != Some(Kind::Conflicted));
+        let changes = self
+            .listed(Area::Unstaged)
+            .into_iter()
+            .filter(|change| change.unstaged != Some(Kind::Conflicted))
+            .map(Cow::into_owned)
+            .collect();
         self.stage(changes, cx);
     }
 
@@ -656,7 +675,7 @@ impl RepoView {
 
     fn apply_patch(
         &mut self,
-        patch: Vec<u8>,
+        patch: Arc<Vec<u8>>,
         lines: Vec<Line>,
         action: Apply,
         cx: &mut Context<Self>,

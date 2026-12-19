@@ -3,6 +3,7 @@
 
 use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
+use crate::view::style::clickable;
 use crate::view::style::{Lucide, icon};
 use crate::view::viewer::markdown;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -318,7 +319,7 @@ impl RepoView {
 
     pub(super) fn commits(&self) -> &[Commit] {
         match self.state.as_ref().and_then(|state| state.commits.as_ref()) {
-            Some(Ok((commits, _))) => commits,
+            Some(Ok((commits, ..))) => commits,
             _ => &[],
         }
     }
@@ -404,8 +405,7 @@ impl RepoView {
             false => t!("hide_list"),
         };
         Some(
-            Button::new("fold")
-                .cursor_pointer()
+            clickable("fold")
                 .label(label.to_string())
                 .icon(icon(if self.history.folded {
                     Lucide::ChevronsDown
@@ -604,7 +604,7 @@ impl RepoView {
     }
 
     fn commit_row(&self, index: usize, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(Ok((commits, rows))) = self.state.as_ref()?.commits.as_ref() else {
+        let Some(Ok((commits, rows, _))) = self.state.as_ref()?.commits.as_ref() else {
             return None;
         };
         let commit = commits.get(index)?.clone();
@@ -893,7 +893,7 @@ impl RepoView {
     pub(super) fn history_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let fold = self.fold_button(cx);
         let field = |id: &'static str, label: String, value: Field| {
-            let button = Button::new(id).cursor_pointer().xsmall().label(label);
+            let button = clickable(id).xsmall().label(label);
             let button = if self.history.field == value {
                 button.primary()
             } else {
@@ -922,8 +922,7 @@ impl RepoView {
             .child(field("by-hash", "Hash".into(), Field::Hash))
             .child(div().flex_1())
             .children((!self.history.shown.is_empty()).then(|| {
-                Button::new("all-refs")
-                    .cursor_pointer()
+                clickable("all-refs")
                     .icon(icon(Lucide::Eye))
                     .label(t!("show_all_refs", n = self.history.shown.len()).to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -932,8 +931,7 @@ impl RepoView {
                     }))
             }))
             .children((self.commits().len() >= self.history.limit).then(|| {
-                Button::new("more")
-                    .cursor_pointer()
+                clickable("more")
                     .icon(icon(Lucide::ChevronsDown))
                     .label(t!("load_more").to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -947,18 +945,12 @@ impl RepoView {
         let list = match commits {
             None => waiting(t!("loading_history"), cx).into_any_element(),
             Some(Err(error)) => self.note(error.clone(), cx),
-            Some(Ok((commits, _))) if commits.is_empty() => {
+            Some(Ok((commits, ..))) if commits.is_empty() => {
                 nothing(Lucide::GitCommitHorizontal, t!("no_commits")).into_any_element()
             }
-            Some(Ok((commits, rows))) => {
-                let columns = rows
-                    .iter()
-                    .flat_map(|row| row.lines.iter().map(|line| line.from.max(line.to)))
-                    .max()
-                    .unwrap_or_default()
-                    + 1;
+            Some(Ok((commits, _, lanes))) => {
                 // A very wide history must not push the text out of view.
-                let width = LANE * columns.min(16) as f32;
+                let width = LANE * (*lanes).min(16) as f32;
                 uniform_list(
                     "commits",
                     commits.len(),
@@ -1002,26 +994,15 @@ impl RepoView {
     }
 
     fn xsmall(&self, id: impl Into<ElementId>, label: String) -> Button {
-        Button::new(id)
-            .cursor_pointer()
-            .xsmall()
-            .label(label)
-            .off_if(self.busy)
+        clickable(id).xsmall().label(label).off_if(self.busy)
     }
 
     fn small(&self, id: impl Into<ElementId>, label: String) -> Button {
-        Button::new(id)
-            .cursor_pointer()
-            .small()
-            .label(label)
-            .off_if(self.busy)
+        clickable(id).small().label(label).off_if(self.busy)
     }
 
     fn button(&self, id: impl Into<ElementId>, label: String) -> Button {
-        Button::new(id)
-            .cursor_pointer()
-            .label(label)
-            .off_if(self.busy)
+        clickable(id).label(label).off_if(self.busy)
     }
 }
 

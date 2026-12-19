@@ -1,10 +1,11 @@
 //! All files of the working tree, and the chosen one as it is.
 
+use crate::view::style::clickable;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -135,8 +136,7 @@ impl RepoView {
                 }),
             )
             .children((!new).then(|| {
-                Button::new("explorer-history")
-                    .cursor_pointer()
+                clickable("explorer-history")
                     .xsmall()
                     .ghost()
                     .icon(icon(Lucide::RotateCcwClock))
@@ -146,8 +146,7 @@ impl RepoView {
                     }))
             }))
             .children((!new).then(|| {
-                Button::new("explorer-blame")
-                    .cursor_pointer()
+                clickable("explorer-blame")
                     .xsmall()
                     .ghost()
                     .icon(icon(Lucide::UserSearch))

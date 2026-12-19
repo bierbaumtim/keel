@@ -39,6 +39,14 @@ fn previews_a_merge_and_gets_through_its_conflict() {
     assert_eq!(current, "main");
     assert!(incoming.ends_with(" x"), "{incoming}");
 
+    let now = git.inspect(&repo);
+    assert_eq!(now.snapshot, git.snapshot(&repo));
+    assert_eq!(now.changes, git.changes(&repo));
+    assert_eq!(now.sides, Some((current, incoming)));
+    assert_eq!(now.pending, git.pending_message(&repo));
+    assert_eq!(now.references, git.references(&repo));
+    assert!(!now.squash);
+
     let parts = parse_conflicts(read(&repo, "file").as_bytes()).unwrap();
     std::fs::write(repo.join("file"), resolve(&parts, &[Some(Choice::Both)])).unwrap();
     git.stage(&repo, &git.changes(&repo).unwrap()).unwrap();

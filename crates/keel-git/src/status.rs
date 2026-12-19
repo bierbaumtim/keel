@@ -2,8 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::extra::{Submodule, SubmoduleState};
+use crate::history::Reference;
 use crate::runner::{Git, GitError};
-use crate::work::args;
+use crate::work::{Change, Kind, args, parse_changes};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Head {
@@ -51,9 +53,90 @@ pub struct Snapshot {
     pub submodules_changed: u32,
 }
 
+/// What the page of one repository reads about its state.
+pub struct Inspection {
+    pub snapshot: Result<Snapshot, String>,
+    pub changes: Result<Vec<Change>, String>,
+    /// Names of the two sides of a conflict or an operation.
+    pub sides: Option<(String, String)>,
+    pub pending: Option<String>,
+    pub squash: bool,
+    pub references: Result<Vec<Reference>, String>,
+    pub submodules: Result<Vec<Submodule>, String>,
+}
+
+/// The git directory and the one all worktrees share.
+type Dirs = (PathBuf, PathBuf);
+
 impl Git {
     /// Everything the overview shows about one repository. The error is git's text.
     pub fn snapshot(&self, repo: &Path) -> Result<Snapshot, String> {
+        let dirs = self.dirs(repo)?;
+        let branches = self.refs(repo)?.into_iter().map(|r| r.branch).collect();
+        let status = self.status(repo).map_err(|error| error.to_string())??;
+        // A broken `.gitmodules` must not hide the rest of the repository.
+        let submodules = self
+            .submodules_among(repo, &status.changed_submodules)
+            .unwrap_or_default();
+        Ok(snapshot(&dirs, status, branches, &submodules))
+    }
+
+    /// [`Git::snapshot`] and the changed files and what goes with them, reading
+    /// each thing once. Untracked files are counted one by one here, not by
+    /// folder.
+    pub fn inspect(&self, repo: &Path) -> Inspection {
+        let dirs = self.dirs(repo);
+        let references = self.references(repo);
+        let output = self
+            .read_status(repo, &["--branch", "--untracked-files=all"])
+            .map_err(|error| error.to_string())
+            .and_then(|output| output);
+        let status = output.as_deref().map(parse_status);
+        let changes = output.as_deref().map(parse_changes).map_err(String::clone);
+        let submodules = match &changes {
+            Ok(changes) => {
+                let paths: Vec<PathBuf> = changes.iter().map(|c| c.path.clone()).collect();
+                self.submodules_among(repo, &paths)
+            }
+            Err(error) if repo.join(".gitmodules").is_file() => Err(error.clone()),
+            Err(_) => Ok(Vec::new()),
+        };
+        let snapshot = dirs.as_ref().map_err(String::clone).and_then(|dirs| {
+            // A broken ref must not hide the rest of the repository.
+            let branches = references
+                .iter()
+                .flatten()
+                .filter_map(|reference| Ref::parse(&reference.full))
+                .map(|r| r.branch)
+                .collect();
+            let status = status.clone().map_err(String::clone)?;
+            let submodules = submodules.as_deref().unwrap_or_default();
+            Ok(snapshot(dirs, status, branches, submodules))
+        });
+        let git_dir = dirs.ok().map(|(git_dir, _)| git_dir);
+        let conflicted = changes.as_ref().is_ok_and(|all| {
+            all.iter()
+                .any(|change| change.unstaged == Some(Kind::Conflicted))
+        });
+        let operating = snapshot.as_ref().is_ok_and(|s| s.operation.is_some());
+        let sides = match (&git_dir, status) {
+            (Some(git_dir), Ok(status)) if operating || conflicted => {
+                Some(self.side_names(repo, git_dir, status.head))
+            }
+            _ => None,
+        };
+        Inspection {
+            sides,
+            pending: git_dir.as_deref().and_then(crate::ops::pending_message),
+            squash: git_dir.is_some_and(|dir| crate::ops::squash_pending(&dir)),
+            snapshot,
+            changes,
+            references,
+            submodules,
+        }
+    }
+
+    fn dirs(&self, repo: &Path) -> Result<Dirs, String> {
         let dirs = self.read(
             repo,
             &[
@@ -64,51 +147,37 @@ impl Git {
             ],
         )?;
         let mut dirs = dirs.lines().map(PathBuf::from);
-        let (Some(git_dir), Some(common_dir)) = (dirs.next(), dirs.next()) else {
-            return Err("unexpected rev-parse output".into());
-        };
-        let fetched = |dir: &Path| {
-            fs::metadata(dir.join("FETCH_HEAD"))
-                .and_then(|meta| meta.modified())
-                .ok()
-        };
-        let mut branches: Vec<String> = self.refs(repo)?.into_iter().map(|r| r.branch).collect();
-        branches.sort();
-        branches.dedup();
-        let status = self.status(repo).map_err(|error| error.to_string())??;
-        // A broken `.gitmodules` must not hide the rest of the repository.
-        let submodules = self
-            .submodules_among(repo, &status.changed_submodules)
-            .unwrap_or_default();
-        let count = |state| submodules.iter().filter(|one| one.state == state).count() as u32;
-        Ok(Snapshot {
-            submodules_missing: count(crate::SubmoduleState::Missing),
-            submodules_changed: count(crate::SubmoduleState::Changed),
-            status,
-            operation: operation(&git_dir),
-            last_fetch: fetched(&git_dir).max(fetched(&common_dir)),
-            branches,
-        })
+        match (dirs.next(), dirs.next()) {
+            (Some(git_dir), Some(common_dir)) => Ok((git_dir, common_dir)),
+            _ => Err("unexpected rev-parse output".into()),
+        }
     }
 
     /// Outer error: git did not run. Inner error: git refused.
     pub(crate) fn status(&self, repo: &Path) -> Result<Result<Status, String>, GitError> {
+        let output = self.read_status(repo, &["--branch"])?;
+        Ok(output.map(|output| parse_status(&output)))
+    }
+
+    /// `status --porcelain=v2 -z`, with the same errors as [`Git::status`].
+    pub(crate) fn read_status(
+        &self,
+        repo: &Path,
+        more: &[&str],
+    ) -> Result<Result<Vec<u8>, String>, GitError> {
         // No fsmonitor: its value is a program the repository's config can name.
-        let output = self.guarded(
-            repo,
-            &args(&[
-                "-c",
-                "core.fsmonitor=false",
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v2",
-                "--branch",
-                "-z",
-            ]),
-            None,
-        )?;
+        let mut command = args(&[
+            "-c",
+            "core.fsmonitor=false",
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "-z",
+        ]);
+        command.extend(args(more));
+        let output = self.guarded(repo, &command, None)?;
         Ok(if output.success {
-            Ok(parse_status(&output.stdout))
+            Ok(output.stdout)
         } else {
             Err(output.stderr)
         })
@@ -158,6 +227,30 @@ impl Ref {
             remote: Some(remote.into()),
             branch: branch.into(),
         })
+    }
+}
+
+fn snapshot(
+    (git_dir, common_dir): &Dirs,
+    status: Status,
+    mut branches: Vec<String>,
+    submodules: &[Submodule],
+) -> Snapshot {
+    let fetched = |dir: &Path| {
+        fs::metadata(dir.join("FETCH_HEAD"))
+            .and_then(|meta| meta.modified())
+            .ok()
+    };
+    branches.sort();
+    branches.dedup();
+    let count = |state| submodules.iter().filter(|one| one.state == state).count() as u32;
+    Snapshot {
+        submodules_missing: count(SubmoduleState::Missing),
+        submodules_changed: count(SubmoduleState::Changed),
+        status,
+        operation: operation(git_dir),
+        last_fetch: fetched(git_dir).max(fetched(common_dir)),
+        branches,
     }
 }
 

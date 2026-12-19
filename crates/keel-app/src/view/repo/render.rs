@@ -1,8 +1,10 @@
 use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
+use crate::view::style::clickable;
 use crate::view::style::{Lucide, icon};
 use crate::view::style::{loading, nothing, toggle, waiting};
 use crate::view::style::{open_folder, split};
+use std::borrow::Cow;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -19,7 +21,7 @@ use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use keel_git::{Action, Apply, Area, Change, Kind, Line, Operation, PullMode, hunks};
+use keel_git::{Action, Apply, Area, Change, Kind, Line, Operation, PullMode};
 use rust_i18n::t;
 
 use super::history::Page;
@@ -90,7 +92,7 @@ impl RepoView {
                         Entry::Folder(area, row.depth, row.label, path, open)
                     }
                     Node::File(index) => {
-                        Entry::File(area, changes[index].clone(), row.depth, row.label)
+                        Entry::File(area, changes[index].as_ref().clone(), row.depth, row.label)
                     }
                 });
             }
@@ -164,8 +166,7 @@ impl RepoView {
         } else {
             t!("view_list")
         };
-        Button::new("view-toggle")
-            .cursor_pointer()
+        clickable("view-toggle")
             .xsmall()
             .ghost()
             .label(label.to_string())
@@ -195,13 +196,8 @@ impl RepoView {
         let (ahead, behind) = status
             .and_then(|status| status.ahead_behind)
             .unwrap_or_default();
-        let button = |id: &'static str, label: String| {
-            Button::new(id)
-                .cursor_pointer()
-                .small()
-                .label(label)
-                .off_if(self.busy)
-        };
+        let button =
+            |id: &'static str, label: String| clickable(id).small().label(label).off_if(self.busy);
         h_flex()
             .gap_2()
             .child(branch)
@@ -248,8 +244,7 @@ impl RepoView {
             )
             .child(open_folder("repo-open-folder", self.path.clone()))
             .child(
-                Button::new("repo-refresh")
-                    .cursor_pointer()
+                clickable("repo-refresh")
                     .icon(icon(Lucide::RefreshCw))
                     .small()
                     .label(t!("refresh").to_string())
@@ -265,8 +260,7 @@ impl RepoView {
             .small()
             .disabled(self.busy)
             .button(
-                Button::new("repo-pull")
-                    .cursor_pointer()
+                clickable("repo-pull")
                     .icon(icon(Lucide::ArrowDownToLine))
                     .label(t!("pull").to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -306,14 +300,16 @@ impl RepoView {
                     .text_color(cx.theme().muted_foreground)
                     .child(div().flex_1().text_sm().child(title.to_string()))
                     .child(
-                        Button::new(("all", index))
-                            .cursor_pointer()
+                        clickable(("all", index))
                             .xsmall()
                             .ghost()
                             .label(all.to_string())
                             .off_if(self.busy || count == 0)
                             .on_click(cx.listener(move |this, _, _, cx| match area {
-                                Area::Staged => this.unstage(this.listed(area), cx),
+                                Area::Staged => {
+                                    let listed = this.listed(area).into_iter();
+                                    this.unstage(listed.map(Cow::into_owned).collect(), cx)
+                                }
                                 Area::Unstaged => this.stage_all(cx),
                             })),
                     )
@@ -358,8 +354,7 @@ impl RepoView {
                             .child(if dirty { format!("● {label}") } else { label }),
                     )
                     .children((area == Area::Unstaged && !conflicted).then(|| {
-                        Button::new(("discard", index))
-                            .cursor_pointer()
+                        clickable(("discard", index))
                             .xsmall()
                             .ghost()
                             .icon(icon(Lucide::Undo2))
@@ -374,8 +369,7 @@ impl RepoView {
                     // A conflict is settled in its own view: adding it here
                     // would commit the markers.
                     .children((!conflicted).then(|| {
-                        Button::new(("move", index))
-                            .cursor_pointer()
+                        clickable(("move", index))
                             .xsmall()
                             .icon(icon(if area == Area::Staged {
                                 Lucide::Minus
@@ -453,8 +447,7 @@ impl RepoView {
                     )
                     .child(div().flex_1())
                     .child(
-                        Button::new("commit")
-                            .cursor_pointer()
+                        clickable("commit")
                             .icon(icon(Lucide::GitCommitHorizontal))
                             .primary()
                             .label(t!("commit").to_string())
@@ -557,8 +550,7 @@ impl RepoView {
                     .child(path.display().to_string()),
             )
             .children(past.then(|| {
-                Button::new("file-history")
-                    .cursor_pointer()
+                clickable("file-history")
                     .icon(icon(Lucide::RotateCcwClock))
                     .xsmall()
                     .ghost()
@@ -568,8 +560,7 @@ impl RepoView {
                     }))
             }))
             .children(past.then(|| {
-                Button::new("blame")
-                    .cursor_pointer()
+                clickable("blame")
                     .icon(icon(Lucide::UserSearch))
                     .xsmall()
                     .ghost()
@@ -591,8 +582,7 @@ impl RepoView {
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("save")
-                            .cursor_pointer()
+                        clickable("save")
                             .icon(icon(Lucide::Save))
                             .small()
                             .primary()
@@ -602,8 +592,7 @@ impl RepoView {
                             })),
                     )
                     .child(
-                        Button::new("drop-edits")
-                            .cursor_pointer()
+                        clickable("drop-edits")
                             .icon(icon(Lucide::Undo2))
                             .small()
                             .ghost()
@@ -653,8 +642,7 @@ impl RepoView {
             }))
             .children((text && by_line && !whole).then(|| {
                 let lines = lines.clone();
-                Button::new("lines")
-                    .cursor_pointer()
+                clickable("lines")
                     .small()
                     .icon(icon(match area {
                         Area::Staged => Lucide::Minus,
@@ -671,8 +659,7 @@ impl RepoView {
             }))
             .children(
                 (text && by_line && area == Area::Unstaged && !untracked).then(|| {
-                    Button::new("discard-lines")
-                        .cursor_pointer()
+                    clickable("discard-lines")
                         .icon(icon(Lucide::Undo2))
                         .small()
                         .ghost()
@@ -726,9 +713,9 @@ impl RepoView {
             })
         });
         let hunks = if by_hunk {
-            hunks(&text.patch)
+            text.hunks.clone()
         } else {
-            Vec::new()
+            Rc::from([])
         };
         // A button below the last change of every hunk.
         let annotations: Vec<DiffAnnotation> = hunks
@@ -755,8 +742,7 @@ impl RepoView {
                 let lines = found.map(|index| hunks[index].lines.clone());
                 let view = view.clone();
                 h_flex().justify_end().px_2().children(lines.map(|lines| {
-                    Button::new(annotation.id().clone())
-                        .cursor_pointer()
+                    clickable(annotation.id().clone())
                         .xsmall()
                         .label(match area {
                             Area::Staged => t!("unstage_hunk").to_string(),
@@ -825,10 +811,7 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let zoom = |id: &'static str, label: &str, value: Option<f32>| {
-            let button = Button::new(id)
-                .cursor_pointer()
-                .xsmall()
-                .label(label.to_owned());
+            let button = clickable(id).xsmall().label(label.to_owned());
             let button = if self.zoom == value {
                 button.primary()
             } else {
@@ -876,16 +859,20 @@ impl RepoView {
             (None, None) => return div().into_any_element(),
         };
         let rows = self.hex_rows.clone();
+        let count = match rows.len() {
+            0 => new.len().div_ceil(16),
+            compared => compared,
+        };
         let (removed, added) = (tone(Tone::Bad, cx), tone(Tone::Good, cx));
         v_flex()
             .size_full()
             .gap_2()
             .child(summary)
             .child(
-                uniform_list("hex", rows.len(), move |range: Range<usize>, _, _| {
+                uniform_list("hex", count, move |range: Range<usize>, _, _| {
                     range
-                        .filter_map(|index| rows.get(index))
-                        .map(|&(row, side)| {
+                        .map(|index| rows.get(index).copied().unwrap_or((index, Side::Same)))
+                        .map(|(row, side)| {
                             let (sign, bytes, other, color) = match side {
                                 Side::Same => ("  ", &new, &new, None),
                                 Side::Old => ("- ", &old, &new, Some(removed)),

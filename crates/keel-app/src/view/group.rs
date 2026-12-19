@@ -1,5 +1,6 @@
 //! Server groups: a saved list of servers shown as one grid of consoles.
 
+use crate::view::style::clickable;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -388,11 +389,7 @@ impl Keel {
         let servers = group.servers.clone();
         let name = name.to_owned();
         let button = |id: &'static str, glyph: Lucide, label: String| {
-            Button::new(id)
-                .cursor_pointer()
-                .small()
-                .icon(icon(glyph))
-                .label(label)
+            clickable(id).small().icon(icon(glyph)).label(label)
         };
         let title = self.name_field(&Renamed::Group(name.clone()), name.clone(), cx);
         let header = panel(cx).child(
@@ -506,8 +503,7 @@ impl Keel {
         let name = self.server_name(path);
         let id = |what: &str| SharedString::from(format!("{what} {}", path.display()));
         let button = |what: &str, glyph: Lucide, label: String| {
-            Button::new(id(what))
-                .cursor_pointer()
+            clickable(id(what))
                 .ghost()
                 .xsmall()
                 .icon(icon(glyph))
@@ -531,8 +527,7 @@ impl Keel {
                     .collect::<Vec<_>>()
             })
             .map(|(port, url)| {
-                Button::new(id(&format!("port {port}")))
-                    .cursor_pointer()
+                clickable(id(&format!("port {port}")))
                     .link()
                     .xsmall()
                     .label(format!(":{port}"))

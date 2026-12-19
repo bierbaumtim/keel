@@ -1,6 +1,7 @@
 //! What one does inside a single repository: look at changes, stage, commit,
 //! push, and read file contents.
 
+use crate::runner::{LOCAL_TIMEOUT, NETWORK_TIMEOUT};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Write as _;
@@ -85,7 +86,7 @@ fn kind(letter: u8) -> Option<Kind> {
 }
 
 /// `status --porcelain=v2 -z`.
-fn parse_changes(output: &[u8]) -> Vec<Change> {
+pub(crate) fn parse_changes(output: &[u8]) -> Vec<Change> {
     let mut fields = output.split(|&byte| byte == 0);
     let mut changes = Vec::new();
     while let Some(field) = fields.next() {
@@ -166,20 +167,10 @@ pub(crate) const DIFF: [&str; 11] = [
 
 impl Git {
     pub fn changes(&self, repo: &Path) -> Result<Vec<Change>> {
-        let output = self.read_guarded(
-            repo,
-            &args(&[
-                "-c",
-                "core.fsmonitor=false",
-                "--no-optional-locks",
-                "status",
-                "--porcelain=v2",
-                "--untracked-files=all",
-                "-z",
-            ]),
-        )?;
-        let output = succeeded(output)?;
-        Ok(parse_changes(&output.stdout))
+        let output = self
+            .read_status(repo, &["--untracked-files=all"])
+            .map_err(|error| error.to_string())??;
+        Ok(parse_changes(&output))
     }
 
     /// Every file of the working tree that is tracked or not ignored.
@@ -316,7 +307,7 @@ impl Git {
         input: Option<Vec<u8>>,
     ) -> Result<GitOutput> {
         let output = self
-            .local_filtering(repo, args, input)
+            .local_with(repo, args, input, &[], NETWORK_TIMEOUT)
             .map_err(|error| error.to_string())?;
         if output.success {
             Ok(output)
@@ -379,7 +370,13 @@ impl Git {
             command.push("--signoff");
         }
         let output = self
-            .remote_with(repo, &command, Some(message.as_bytes().to_vec()))
+            .remote_with(
+                repo,
+                &command,
+                Some(message.as_bytes().to_vec()),
+                &[],
+                NETWORK_TIMEOUT,
+            )
             .map_err(|error| error.to_string())?;
         said(output)
     }
@@ -408,7 +405,7 @@ impl Git {
             command.extend(["-u", &remote, "HEAD"]);
         }
         let output = self
-            .remote_with(repo, &command, None)
+            .remote(repo, &command)
             .map_err(|error| error.to_string())?;
         said(output)
     }
@@ -534,7 +531,7 @@ impl Git {
         args: &[OsString],
         input: Option<Vec<u8>>,
     ) -> Result<GitOutput> {
-        self.local_with(repo, args, input)
+        self.local_with(repo, args, input, &[], LOCAL_TIMEOUT)
             .map_err(|error| error.to_string())
     }
 

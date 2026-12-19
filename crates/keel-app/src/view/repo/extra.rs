@@ -2,12 +2,12 @@
 
 use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
+use crate::view::style::clickable;
 use crate::view::style::{Lucide, icon};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::component::button::Button;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -221,8 +221,7 @@ impl RepoView {
                     .then(|| self.preview_toggle(cx).small()),
             )
             .child(
-                Button::new("close-inspect")
-                    .cursor_pointer()
+                clickable("close-inspect")
                     .icon(icon(Lucide::X))
                     .small()
                     .label(t!("close").to_string())
@@ -388,8 +387,7 @@ impl RepoView {
         let main = list.first().map(|tree| tree.path.clone());
         let here = keel_git::normalize(&self.path);
         let small = |id: &'static str, index: usize, label: String| {
-            Button::new((id, index))
-                .cursor_pointer()
+            clickable((id, index))
                 .xsmall()
                 .label(label)
                 .off_if(self.busy)
@@ -476,8 +474,7 @@ impl RepoView {
         let actions = h_flex()
             .gap_2()
             .child(
-                Button::new("new-worktree")
-                    .cursor_pointer()
+                clickable("new-worktree")
                     .icon(icon(Lucide::Plus))
                     .small()
                     .label(t!("new_worktree").to_string())
@@ -487,8 +484,7 @@ impl RepoView {
                     })),
             )
             .child(
-                Button::new("prune-worktrees")
-                    .cursor_pointer()
+                clickable("prune-worktrees")
                     .icon(icon(Lucide::BrushCleaning))
                     .small()
                     .label(t!("prune_worktrees").to_string())
@@ -535,8 +531,7 @@ impl RepoView {
                         .child(state.to_string()),
                 )
                 .children((module.state != SubmoduleState::Missing).then(|| {
-                    Button::new(("open-module", index))
-                        .cursor_pointer()
+                    clickable(("open-module", index))
                         .icon(icon(Lucide::FolderOpen))
                         .xsmall()
                         .label(t!("open_as_repo").to_string())
@@ -561,8 +556,7 @@ impl RepoView {
             .gap_2()
             .child(
                 h_flex().child(
-                    Button::new("update-submodules")
-                        .cursor_pointer()
+                    clickable("update-submodules")
                         .icon(icon(Lucide::RefreshCw))
                         .small()
                         .label(t!("update_submodules").to_string())

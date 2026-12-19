@@ -2,6 +2,7 @@
 //! status`, `diff`, `blame` and `cat-file --filters` run content filters, so
 //! those the repository defines itself are switched off for reads.
 
+use crate::runner::LOCAL_TIMEOUT;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::Path;
@@ -70,7 +71,8 @@ impl Git {
         input: Option<Vec<u8>>,
     ) -> Result<GitOutput, GitError> {
         let guard = self.guard(repo)?;
-        self.local_env(repo, arguments, input, &guard.env(self.config_count()))
+        let env = guard.env(self.config_count());
+        self.local_with(repo, arguments, input, &env, LOCAL_TIMEOUT)
     }
 
     /// Whether `path` goes through a filter that reads leave out.
@@ -78,7 +80,7 @@ impl Git {
         let guard = self.guard(repo)?;
         let mut command = args(&["check-attr", "-z", "filter", "--"]);
         command.push(path.into());
-        let output = self.local_env(repo, &command, None, &[])?;
+        let output = self.local_with(repo, &command, None, &[], LOCAL_TIMEOUT)?;
         // `<path>\0filter\0<name>\0`
         Ok(output
             .stdout

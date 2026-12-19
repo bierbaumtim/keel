@@ -41,8 +41,9 @@ pub(crate) fn run(
     let stdout = drain(child.stdout.take().expect("piped"), done.clone());
     let stderr = drain(child.stderr.take().expect("piped"), done);
 
-    let mut deadline = Instant::now() + timeout;
-    let mut checked = Instant::now();
+    let started = Instant::now();
+    let mut deadline = started + timeout;
+    let mut checked = started;
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break Some(status);
@@ -55,7 +56,9 @@ pub(crate) fn run(
             keel_process::stop(&mut child, Duration::from_secs(2))?;
             break None;
         }
-        thread::sleep(Duration::from_millis(10));
+        // Most calls take a few milliseconds: look often at first, then less.
+        let pause = started.elapsed() / 8;
+        thread::sleep(pause.clamp(Duration::from_micros(200), Duration::from_millis(10)));
     };
 
     // A daemonized grandchild (ssh ControlPersist, a credential cache) may keep

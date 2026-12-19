@@ -1,6 +1,7 @@
 //! Tags and what their releases hold.
 
 use super::*;
+use crate::view::style::clickable;
 use crate::view::style::{loading, nothing, waiting};
 
 /// What is loaded for the selected tag.
@@ -293,13 +294,21 @@ impl RepoView {
 
     /// Newest first.
     pub(in crate::view::repo) fn sorted_tags(&self) -> Vec<&Reference> {
-        let mut tags: Vec<_> = self
-            .refs()
-            .iter()
-            .filter(|reference| reference.kind == RefKind::Tag)
+        let refs = self.refs();
+        self.tag_order().into_iter().map(|at| &refs[at]).collect()
+    }
+
+    /// Where the tags stand in [`RepoView::refs`], newest first.
+    fn tag_order(&self) -> Vec<usize> {
+        let refs = self.refs();
+        let mut order: Vec<usize> = (0..refs.len())
+            .filter(|&at| refs[at].kind == RefKind::Tag)
             .collect();
-        tags.sort_by(|a, b| b.time.cmp(&a.time).then_with(|| b.name.cmp(&a.name)));
-        tags
+        order.sort_by(|&a, &b| {
+            let (a, b) = (&refs[a], &refs[b]);
+            b.time.cmp(&a.time).then_with(|| b.name.cmp(&a.name))
+        });
+        order
     }
 
     pub(in crate::view::repo) fn tags_page(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -314,15 +323,14 @@ impl RepoView {
             None if tags.is_empty() => div(),
             None => div().child(self.note(t!("select_tag").into(), cx)),
         };
-        let order: Vec<String> = tags.iter().map(|tag| tag.full.clone()).collect();
+        let order = self.tag_order();
         let rows = uniform_list(
             "tags",
             order.len(),
             cx.processor(move |this, range: Range<usize>, _, cx| {
                 range
                     .filter_map(|index| {
-                        let full = order.get(index)?;
-                        let tag = this.refs().iter().find(|tag| tag.full == *full)?.clone();
+                        let tag = this.refs().get(*order.get(index)?)?.clone();
                         Some(this.tag_row(index, &tag, cx))
                     })
                     .collect()
@@ -350,8 +358,7 @@ impl RepoView {
                     })),
             )
             .child(
-                Button::new("releases")
-                    .cursor_pointer()
+                clickable("releases")
                     .icon(icon(Lucide::RefreshCw))
                     .xsmall()
                     .label(t!("reload_releases").to_string())

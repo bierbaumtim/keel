@@ -2,11 +2,12 @@
 
 use super::DRAFTS;
 use crate::config::save_drafts;
+use crate::view::style::clickable;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use gpui_kit::component::TitleBar;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::notification::Notification;
@@ -307,8 +308,7 @@ impl Keel {
             .gap_2()
             .child(name)
             .child(
-                Button::new("rename-server")
-                    .cursor_pointer()
+                clickable("rename-server")
                     .ghost()
                     .xsmall()
                     .icon(icon(Lucide::Pencil))
@@ -467,11 +467,10 @@ impl Keel {
                                         .map(|shade| div().text_color(tone(shade, cx)).child("●")),
                                 )
                                 .child(
-                                    Button::new(SharedString::from(format!(
+                                    clickable(SharedString::from(format!(
                                         "run {}",
                                         path.display()
                                     )))
-                                    .cursor_pointer()
                                     .ghost()
                                     .xsmall()
                                     .icon(icon(glyph))
@@ -582,8 +581,7 @@ impl Keel {
     /// In place of the system's: the window is moved by what has no button.
     fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let hidden = self.config.sidebar_hidden;
-        let toggle = Button::new("collapse")
-            .cursor_pointer()
+        let toggle = clickable("collapse")
             .ghost()
             .small()
             .icon(if hidden {
@@ -601,8 +599,7 @@ impl Keel {
                 cx.notify();
             }));
         let button = |id: &'static str, icon: IconName, label: String| {
-            Button::new(id)
-                .cursor_pointer()
+            clickable(id)
                 .ghost()
                 .small()
                 .icon(icon)
@@ -722,8 +719,7 @@ impl Keel {
                         title,
                         index == self.active,
                         Some(
-                            Button::new(("close", index))
-                                .cursor_pointer()
+                            clickable(("close", index))
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::Close)
@@ -843,7 +839,7 @@ impl Keel {
     pub(super) fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let dotnet = self.dotnet_field(window, cx);
         let choice = |id: &'static str, label: String, chosen: bool| {
-            let button = Button::new(id).cursor_pointer().label(label);
+            let button = clickable(id).label(label);
             if chosen { button.primary() } else { button }
         };
         let theme = |id: &'static str, value: &'static str, label: String| {

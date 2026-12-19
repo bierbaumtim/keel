@@ -27,7 +27,7 @@ pub use ops::{MergeMode, Preview, Proceed, RebaseAction, RebaseStep};
 pub use patch::{Hunk, Line, hunks, lines_between};
 pub use pool::run_pool;
 pub use scan::{Found, MAX_DEPTH, normalize, scan};
-pub use status::{Head, Operation, Snapshot, Status};
+pub use status::{Head, Inspection, Operation, Snapshot, Status};
 pub use work::{Apply, Area, Change, Kind, MAX_CONTENT, Saved};
 
 pub use env::login_env;

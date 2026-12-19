@@ -1,6 +1,7 @@
 //! Adding a repository that is not there yet: by cloning or `git init`.
 
 use super::style::OffIf as _;
+use crate::view::style::clickable;
 use crate::view::style::{Lucide, icon};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -224,8 +225,7 @@ impl Keel {
             .child(field(t!("clone_folder").into(), &dialog.folder))
             .child(
                 h_flex().child(
-                    Button::new("clone-pick")
-                        .cursor_pointer()
+                    clickable("clone-pick")
                         .icon(icon(Lucide::FolderOpen))
                         .label(t!("choose_folder").to_string())
                         .off_if(running)

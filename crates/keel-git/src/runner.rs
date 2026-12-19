@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
@@ -17,11 +17,11 @@ pub const MIN_VERSION: (u32, u32) = (2, 38);
 pub const PROMPT_MARKER: &str = "keel-askpass: ";
 
 const HOST_TIMEOUT: Duration = Duration::from_secs(30);
-const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
-const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
 /// For clones and submodules, which may rightly take hours; they can be
 /// cancelled.
-const LONG_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
+pub(crate) const LONG_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
 
 #[derive(Debug)]
 pub struct GitOutput {
@@ -101,7 +101,7 @@ pub struct Git {
 
 #[derive(Default)]
 struct Locks {
-    held: Mutex<HashMap<PathBuf, ()>>,
+    held: Mutex<HashSet<PathBuf>>,
     released: Condvar,
 }
 
@@ -184,37 +184,14 @@ impl Git {
             .map(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
             .unwrap_or_else(|| repo.to_owned());
         let mut held = self.locks.held.lock().unwrap();
-        while held.contains_key(&family) {
+        while held.contains(&family) {
             held = self.locks.released.wait(held).unwrap();
         }
-        held.insert(family.clone(), ());
+        held.insert(family.clone());
         Lock {
             locks: self.locks.clone(),
             family,
         }
-    }
-
-    pub(crate) fn local_with(
-        &self,
-        repo: &Path,
-        args: &[impl AsRef<OsStr>],
-        input: Option<Vec<u8>>,
-    ) -> Result<GitOutput, GitError> {
-        let command = self.command(Some(repo), args);
-        self.exec_asking(command, input, LOCAL_TIMEOUT, None)
-    }
-
-    /// A command on disk that may still take as long as one on the network.
-    pub(crate) fn local_env(
-        &self,
-        repo: &Path,
-        args: &[impl AsRef<OsStr>],
-        input: Option<Vec<u8>>,
-        env: &[(String, String)],
-    ) -> Result<GitOutput, GitError> {
-        let mut command = self.command(Some(repo), args);
-        command.envs(env.iter().map(|(name, value)| (name, value)));
-        self.exec_asking(command, input, LOCAL_TIMEOUT, None)
     }
 
     /// How many `GIT_CONFIG_KEY_n` the environment already has.
@@ -227,48 +204,6 @@ impl Git {
             .or_else(|| std::env::var_os(name))
             .and_then(|value| value.to_str()?.parse().ok())
             .unwrap_or(0)
-    }
-
-    pub(crate) fn local_filtering(
-        &self,
-        repo: &Path,
-        args: &[impl AsRef<OsStr>],
-        input: Option<Vec<u8>>,
-    ) -> Result<GitOutput, GitError> {
-        let command = self.command(Some(repo), args);
-        self.exec_asking(command, input, NETWORK_TIMEOUT, None)
-    }
-
-    /// Like [`Git::remote`], for what downloads whole repositories.
-    pub(crate) fn remote_long(&self, repo: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
-        let mut command = self.command(Some(repo), args);
-        let server = self.set_askpass(&mut command, repo)?;
-        self.exec_asking(command, None, LONG_TIMEOUT, server.as_ref())
-    }
-
-    /// Like [`Git::remote`], with more environment variables.
-    pub(crate) fn remote_env(
-        &self,
-        repo: &Path,
-        args: &[&str],
-        env: &[(&str, &OsStr)],
-    ) -> Result<GitOutput, GitError> {
-        let mut command = self.command(Some(repo), args);
-        command.envs(env.iter().copied());
-        let server = self.set_askpass(&mut command, repo)?;
-        self.exec_asking(command, None, NETWORK_TIMEOUT, server.as_ref())
-    }
-
-    /// Like [`Git::remote`], with `input` on stdin.
-    pub(crate) fn remote_with(
-        &self,
-        repo: &Path,
-        args: &[&str],
-        input: Option<Vec<u8>>,
-    ) -> Result<GitOutput, GitError> {
-        let mut command = self.command(Some(repo), args);
-        let server = self.set_askpass(&mut command, repo)?;
-        self.exec_asking(command, input, NETWORK_TIMEOUT, server.as_ref())
     }
 
     /// The CLI of a hosting service, with whatever login it already has. Runs
@@ -292,7 +227,36 @@ impl Git {
     /// A command that may talk to a remote (also through a checkout filter) and
     /// therefore may be asked to log in, or that must not be cut off early.
     pub(crate) fn remote(&self, repo: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
-        self.remote_with(repo, args, None)
+        self.remote_with(repo, args, None, &[], NETWORK_TIMEOUT)
+    }
+
+    /// [`Git::local`] with `input` on stdin, more variables and another limit.
+    pub(crate) fn local_with(
+        &self,
+        repo: &Path,
+        args: &[impl AsRef<OsStr>],
+        input: Option<Vec<u8>>,
+        env: &[(String, String)],
+        timeout: Duration,
+    ) -> Result<GitOutput, GitError> {
+        let mut command = self.command(Some(repo), args);
+        command.envs(env.iter().map(|(name, value)| (name, value)));
+        self.exec_asking(command, input, timeout, None)
+    }
+
+    /// [`Git::remote`] with `input` on stdin, more variables and another limit.
+    pub(crate) fn remote_with(
+        &self,
+        repo: &Path,
+        args: &[&str],
+        input: Option<Vec<u8>>,
+        env: &[(&str, &OsStr)],
+        timeout: Duration,
+    ) -> Result<GitOutput, GitError> {
+        let mut command = self.command(Some(repo), args);
+        command.envs(env.iter().copied());
+        let server = self.set_askpass(&mut command, repo)?;
+        self.exec_asking(command, input, timeout, server.as_ref())
     }
 
     fn command(&self, repo: Option<&Path>, args: &[impl AsRef<OsStr>]) -> Command {

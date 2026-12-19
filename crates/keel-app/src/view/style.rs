@@ -140,10 +140,14 @@ pub trait OffIf: Disableable + Styled + Sized {
 
 impl<T: Disableable + Styled> OffIf for T {}
 
+/// A button with the hand cursor, which the library leaves out.
+pub fn clickable(id: impl Into<ElementId>) -> Button {
+    Button::new(id).cursor_pointer()
+}
+
 /// An icon button that stays lit while its way of viewing is on.
 pub fn toggle(id: &'static str, glyph: Lucide, label: String, on: bool) -> Button {
-    let button = Button::new(id)
-        .cursor_pointer()
+    let button = clickable(id)
         .icon(icon(glyph))
         .accessibility_label(label.clone())
         .tooltip(label)
@@ -158,8 +162,7 @@ pub fn open_folder(id: &'static str, path: std::path::PathBuf) -> Button {
     } else {
         t!("open_folder")
     };
-    Button::new(id)
-        .cursor_pointer()
+    clickable(id)
         .small()
         .icon(icon(Lucide::FolderOpen))
         .label(label.to_string())

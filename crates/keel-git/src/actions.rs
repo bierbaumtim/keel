@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::runner::LONG_TIMEOUT;
 use crate::runner::{Git, GitError, GitOutput};
 use crate::status::{Head, Operation, Status};
 
@@ -121,7 +122,7 @@ impl Git {
         let args = ["submodule", "update", "--init", "--recursive"];
         // Without a way to cancel it, a stalled download must not hang for hours.
         Ok(finish(match self.can_cancel() {
-            true => self.remote_long(repo, &args)?,
+            true => self.remote_with(repo, &args, None, &[], LONG_TIMEOUT)?,
             false => self.remote(repo, &args)?,
         }))
     }

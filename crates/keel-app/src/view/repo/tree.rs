@@ -1,6 +1,6 @@
 //! A list of files as the rows of a folder tree, or one below the other.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -25,7 +25,7 @@ pub struct Row {
 #[derive(Default)]
 struct Folder<'a> {
     folders: BTreeMap<&'a OsStr, Folder<'a>>,
-    files: BTreeMap<(&'a OsStr, usize), ()>,
+    files: BTreeSet<(&'a OsStr, usize)>,
 }
 
 fn walk(
@@ -50,7 +50,7 @@ fn walk(
             walk(child, &path, depth + 1, closed, out);
         }
     }
-    for &(name, index) in folder.files.keys() {
+    for &(name, index) in folder.files.iter() {
         out.push(Row {
             depth,
             label: name.to_string_lossy().into_owned(),
@@ -80,7 +80,7 @@ pub fn rows(paths: &[&Path], as_list: bool, closed: &dyn Fn(&Path) -> bool) -> V
             folder = folder.folders.entry(part).or_default();
         }
         let name = path.file_name().unwrap_or(path.as_os_str());
-        folder.files.insert((name, index), ());
+        folder.files.insert((name, index));
     }
     let mut out = Vec::new();
     walk(&root, Path::new(""), 0, closed, &mut out);

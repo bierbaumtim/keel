@@ -1,5 +1,6 @@
 //! Merging, rebasing and cherry-picking, and getting through their conflicts.
 
+use crate::runner::NETWORK_TIMEOUT;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -355,13 +356,15 @@ impl crate::Git {
         }
         let list = directory.join("todo");
         let output = self
-            .remote_env(
+            .remote_with(
                 repo,
                 &command,
+                None,
                 &[
                     ("GIT_SEQUENCE_EDITOR", "cp \"$KEEL_TODO\"".as_ref()),
                     ("KEEL_TODO", list.as_os_str()),
                 ],
+                NETWORK_TIMEOUT,
             )
             .map_err(|error| error.to_string())?;
         said(output)
@@ -391,8 +394,7 @@ impl crate::Git {
 
     /// Whether a squash merge is waiting to be committed.
     pub fn squash_pending(&self, repo: &Path) -> bool {
-        self.git_dir(repo)
-            .is_ok_and(|dir| dir.join("SQUASH_MSG").exists())
+        self.git_dir(repo).is_ok_and(|dir| squash_pending(&dir))
     }
 
     /// Back to before the squash merge; unstaged edits of other files stay.
@@ -559,6 +561,12 @@ impl crate::Git {
 
     /// What to call the two sides of a conflict: names, never "ours/theirs".
     pub fn conflict_labels(&self, repo: &Path) -> Result<(String, String)> {
+        let head = self.status(repo).map_err(|error| error.to_string())??.head;
+        Ok(self.side_names(repo, &self.git_dir(repo)?, head))
+    }
+
+    /// [`Git::conflict_labels`] for a caller that knows where things stand.
+    pub(crate) fn side_names(&self, repo: &Path, git_dir: &Path, head: Head) -> (String, String) {
         let describe = |revision: &str| {
             self.line(
                 repo,
@@ -572,12 +580,11 @@ impl crate::Git {
             )
             .unwrap_or_else(|_| revision.to_owned())
         };
-        let branch = match self.status(repo).map_err(|error| error.to_string())??.head {
+        let branch = match head {
             Head::Branch(name) => name,
             Head::Detached(_) => describe("HEAD"),
         };
-        let git_dir = self.git_dir(repo)?;
-        Ok(match crate::status::operation(&git_dir) {
+        match crate::status::operation(git_dir) {
             // While rebasing, "current" is what one rebases onto.
             Some(Operation::Rebase) => {
                 let onto = ["rebase-merge/onto", "rebase-apply/onto"]
@@ -593,7 +600,7 @@ impl crate::Git {
             Some(Operation::Revert) => (branch, format!("Revert: {}", describe("REVERT_HEAD"))),
             // A stash that did not apply cleanly.
             None => (branch, "Stash".into()),
-        })
+        }
     }
 
     /// Settles a conflicted file with one side as a whole, also when that side
@@ -626,13 +633,21 @@ impl crate::Git {
 
     /// The message git has ready for the next commit, after a merge or squash.
     pub fn pending_message(&self, repo: &Path) -> Option<String> {
-        let git_dir = self.git_dir(repo).ok()?;
-        let text = ["SQUASH_MSG", "MERGE_MSG"]
-            .iter()
-            .find_map(|file| fs::read_to_string(git_dir.join(file)).ok())?;
-        let text: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
-        Some(text.join("\n").trim().to_owned())
+        pending_message(&self.git_dir(repo).ok()?)
     }
+}
+
+pub(crate) fn squash_pending(git_dir: &Path) -> bool {
+    git_dir.join("SQUASH_MSG").exists()
+}
+
+/// The message git proposes for the commit that ends what is under way.
+pub(crate) fn pending_message(git_dir: &Path) -> Option<String> {
+    let text = ["SQUASH_MSG", "MERGE_MSG"]
+        .iter()
+        .find_map(|file| fs::read_to_string(git_dir.join(file)).ok())?;
+    let text: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
+    Some(text.join("\n").trim().to_owned())
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 
 use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
+use crate::view::style::clickable;
 use crate::view::style::{Lucide, icon};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -395,8 +396,7 @@ impl RepoView {
                 .bg(cx.theme().background)
                 .child(div().flex_1().child(t!("squash_pending").to_string()))
                 .child(
-                    Button::new("abort-squash")
-                        .cursor_pointer()
+                    clickable("abort-squash")
                         .icon(icon(Lucide::X))
                         .small()
                         .danger()
@@ -433,8 +433,7 @@ impl RepoView {
                 .bg(cx.theme().background)
                 .child(div().flex_1().child(t!("stash_left").to_string()))
                 .child(
-                    Button::new("drop-autostash")
-                        .cursor_pointer()
+                    clickable("drop-autostash")
                         .icon(icon(Lucide::X))
                         .small()
                         .label(t!("delete_stash").to_string())
@@ -458,13 +457,8 @@ impl RepoView {
             .filter(|change| change.unstaged == Some(Kind::Conflicted))
             .count();
         let (current, incoming) = self.labels_of_sides();
-        let button = |id: &'static str, label: String| {
-            Button::new(id)
-                .cursor_pointer()
-                .small()
-                .label(label)
-                .off_if(self.busy)
-        };
+        let button =
+            |id: &'static str, label: String| clickable(id).small().label(label).off_if(self.busy);
         Some(
             h_flex()
                 .gap_2()
@@ -530,13 +524,8 @@ impl RepoView {
         let read = self.versions.as_ref().filter(|(of, _)| *of == path);
         let change = self.change(&path, area)?;
         let conflict = self.conflict.as_ref().filter(|c| c.path == path);
-        let button = |id: &'static str, label: String| {
-            Button::new(id)
-                .cursor_pointer()
-                .small()
-                .label(label)
-                .off_if(self.busy)
-        };
+        let button =
+            |id: &'static str, label: String| clickable(id).small().label(label).off_if(self.busy);
         let side = |incoming: bool| {
             let path = path.clone();
             cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
@@ -645,10 +634,7 @@ impl RepoView {
             Some(&Piece::Head(block)) => {
                 let choice = conflict.choices[block];
                 let pick = |id: &'static str, label: String, value: Option<Choice>| {
-                    let button = Button::new((id, block))
-                        .cursor_pointer()
-                        .xsmall()
-                        .label(label);
+                    let button = clickable((id, block)).xsmall().label(label);
                     let button = if choice == value && value.is_some() {
                         button.primary()
                     } else {
@@ -706,7 +692,7 @@ impl RepoView {
         };
         let muted = cx.theme().muted_foreground;
         let mode = |id: &'static str, label: String, value: MergeMode| {
-            let button = Button::new(id).cursor_pointer().small().label(label);
+            let button = clickable(id).small().label(label);
             let button = if dialog.mode == value {
                 button.primary()
             } else {
@@ -872,8 +858,7 @@ impl RepoView {
             .enumerate()
             .map(|(index, step)| {
                 let actions = ACTIONS.map(|(action, name)| {
-                    let button = Button::new(SharedString::from(format!("{name}-{index}")))
-                        .cursor_pointer()
+                    let button = clickable(SharedString::from(format!("{name}-{index}")))
                         .xsmall()
                         .label(name);
                     let button = if step.action == action {
@@ -886,8 +871,7 @@ impl RepoView {
                     }))
                 });
                 let arrow = |id: &'static str, sign: Lucide, to: Option<usize>| {
-                    Button::new((id, index))
-                        .cursor_pointer()
+                    clickable((id, index))
                         .xsmall()
                         .ghost()
                         .icon(icon(sign))

@@ -1,6 +1,7 @@
 //! The overview page: a switch between the repositories and the servers, and
 //! the table of the servers with what can be done to several of them.
 
+use crate::view::style::clickable;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -417,8 +418,7 @@ impl Keel {
                         .w(px(PORTS_WIDTH))
                         .gap_1()
                         .children(ports.into_iter().map(|(port, url)| {
-                            Button::new(("row-port", index * 65536 + usize::from(port)))
-                                .cursor_pointer()
+                            clickable(("row-port", index * 65536 + usize::from(port)))
                                 .link()
                                 .xsmall()
                                 .label(format!(":{port}"))

@@ -1,5 +1,6 @@
 //! Worktrees, submodules, blame, the history of one file, and cloning.
 
+use crate::runner::LONG_TIMEOUT;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -307,7 +308,7 @@ impl crate::Git {
             return Err(format!("{} already exists", target.display()));
         }
         let output = self
-            .remote_long(parent, &["clone", "--", url, name])
+            .remote_with(parent, &["clone", "--", url, name], None, &[], LONG_TIMEOUT)
             .map_err(|error| error.to_string());
         let result = output.and_then(said);
         if result.is_err() {

@@ -508,13 +508,7 @@ impl Keel {
         if !checked.is_empty() {
             return checked;
         }
-        self.lines
-            .iter()
-            .filter_map(|line| match line {
-                Line::Repo(index) => Some(*index),
-                Line::Group(_) => None,
-            })
-            .collect()
+        self.targets_visible()
     }
 
     /// Runs `action` on the repositories. `batch` keeps the credential manager
@@ -633,6 +627,15 @@ impl Keel {
     }
 
     fn pick_folders(&mut self, cx: &mut Context<Self>) {
+        self.pick(Self::add_folders, cx);
+    }
+
+    /// Asks for folders and hands them to `then`.
+    fn pick(
+        &mut self,
+        then: fn(&mut Self, Vec<PathBuf>, &mut Context<Self>),
+        cx: &mut Context<Self>,
+    ) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -643,7 +646,7 @@ impl Keel {
             let Ok(Ok(Some(paths))) = paths.await else {
                 return Ok(());
             };
-            this.update(cx, |this, cx| this.add_folders(paths, cx))
+            this.update(cx, |this, cx| then(this, paths, cx))
         })
         .detach();
     }
@@ -659,28 +662,10 @@ impl Keel {
     }
 
     fn scan_folders(&mut self, folders: Vec<PathBuf>, direct: bool, cx: &mut Context<Self>) {
-        if self.scanning {
-            return;
-        }
-        self.scanning = true;
-        self.notice = None;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_spawn(async move {
-                    folders
-                        .into_iter()
-                        .filter(|folder| folder.is_dir())
-                        .map(|folder| {
-                            let folder = normalize(&folder);
-                            let found = scan(&folder, keel_git::MAX_DEPTH);
-                            (folder, found)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                this.scanning = false;
+        self.scan_in_background(
+            folders,
+            |folder| scan(folder, keel_git::MAX_DEPTH),
+            move |this, found, cx| {
                 let mut known: HashSet<PathBuf> =
                     this.rows.iter().map(|row| row.entry.path.clone()).collect();
                 let mut added = Vec::new();
@@ -715,6 +700,43 @@ impl Keel {
                     this.show_side(false, cx);
                 }
                 cx.notify();
+            },
+            cx,
+        );
+    }
+
+    /// Runs `scan` on each of the folders that exists, off the UI thread, one
+    /// scan at a time, and hands the results by folder to `done`.
+    fn scan_in_background<T: Send + 'static>(
+        &mut self,
+        folders: Vec<PathBuf>,
+        scan: fn(&Path) -> T,
+        done: impl FnOnce(&mut Self, Vec<(PathBuf, T)>, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        if self.scanning {
+            return;
+        }
+        self.scanning = true;
+        self.notice = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move {
+                    folders
+                        .into_iter()
+                        .filter(|folder| folder.is_dir())
+                        .map(|folder| {
+                            let folder = normalize(&folder);
+                            let found = scan(&folder);
+                            (folder, found)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.scanning = false;
+                done(this, found, cx);
             })
         })
         .detach();
@@ -753,45 +775,15 @@ impl Keel {
     }
 
     fn pick_project_folders(&mut self, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: true,
-            prompt: None,
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else {
-                return Ok(());
-            };
-            this.update(cx, |this, cx| this.scan_projects(paths, cx))
-        })
-        .detach();
+        self.pick(Self::scan_projects, cx);
     }
 
     /// Offers the projects in these folders that are not listed yet.
     fn scan_projects(&mut self, folders: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if self.scanning {
-            return;
-        }
-        self.scanning = true;
-        self.notice = None;
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let found = cx
-                .background_spawn(async move {
-                    folders
-                        .into_iter()
-                        .filter(|folder| folder.is_dir())
-                        .map(|folder| {
-                            let folder = normalize(&folder);
-                            let found = keel_dotnet::projects(&folder, keel_dotnet::MAX_DEPTH);
-                            (folder, found)
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                this.scanning = false;
+        self.scan_in_background(
+            folders,
+            |folder| keel_dotnet::projects(folder, keel_dotnet::MAX_DEPTH),
+            move |this, found, cx| {
                 let mut known: HashSet<PathBuf> = this
                     .config
                     .servers
@@ -821,9 +813,9 @@ impl Keel {
                     this.show_side(true, cx);
                 }
                 cx.notify();
-            })
-        })
-        .detach();
+            },
+            cx,
+        );
     }
 
     fn add_servers(&mut self, entries: Vec<ServerEntry>) {

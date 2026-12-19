@@ -88,12 +88,15 @@ pub enum Reset {
     Hard,
 }
 
-fn fields(output: &[u8], width: usize) -> Vec<Vec<String>> {
-    let parts: Vec<String> = output
+/// NUL separated output as records of `N` fields.
+fn fields<const N: usize>(output: &[u8]) -> impl Iterator<Item = [String; N]> {
+    let mut parts = output
         .split(|&byte| byte == 0)
-        .map(|part| String::from_utf8_lossy(part).into_owned())
-        .collect();
-    parts.chunks_exact(width).map(<[String]>::to_vec).collect()
+        .map(|part| String::from_utf8_lossy(part).into_owned());
+    std::iter::from_fn(move || {
+        let record: Vec<String> = parts.by_ref().take(N).collect();
+        record.try_into().ok()
+    })
 }
 
 /// Git would read a leading `-` as an option.
@@ -161,15 +164,14 @@ impl crate::Git {
         command.push("--".into());
         command.extend(path.map(OsString::from));
         let output = self.checked(repo, &command)?;
-        Ok(fields(&output.stdout, 6)
-            .into_iter()
-            .map(|field| Commit {
-                oid: field[0].clone(),
-                parents: words(&field[1]),
-                author: field[2].clone(),
-                email: field[3].clone(),
-                time: field[4].parse().unwrap_or_default(),
-                subject: field[5].clone(),
+        Ok(fields(&output.stdout)
+            .map(|[oid, parents, author, email, time, subject]| Commit {
+                oid,
+                parents: words(&parents),
+                author,
+                email,
+                time: time.parse().unwrap_or_default(),
+                subject,
             })
             .collect())
     }
@@ -197,11 +199,23 @@ impl crate::Git {
                 "refs/tags",
             ]),
         )?;
-        Ok(fields(&output.stdout, 11)
-            .into_iter()
-            .filter_map(|field| {
+        Ok(fields(&output.stdout)
+            .filter_map(|record| {
+                let [
+                    full,
+                    oid,
+                    peeled,
+                    upstream,
+                    track,
+                    head,
+                    symref,
+                    subject,
+                    time,
+                    author,
+                    tagger,
+                ] = record;
                 // Records are separated by a newline after the last NUL.
-                let full = field[0].trim_start_matches('\n').to_owned();
+                let full = full.trim_start_matches('\n').to_owned();
                 let (kind, name) = if let Some(name) = full.strip_prefix("refs/heads/") {
                     (RefKind::Branch, name)
                 } else if let Some(name) = full.strip_prefix("refs/remotes/") {
@@ -210,28 +224,20 @@ impl crate::Git {
                     (RefKind::Tag, full.strip_prefix("refs/tags/")?)
                 };
                 // `origin/HEAD` only points at another one.
-                if !field[6].is_empty() {
+                if !symref.is_empty() {
                     return None;
                 }
                 Some(Reference {
                     name: name.to_owned(),
                     kind,
-                    oid: if field[2].is_empty() {
-                        field[1].clone()
-                    } else {
-                        field[2].clone()
-                    },
-                    upstream: (!field[3].is_empty()).then(|| field[3].clone()),
-                    track: field[4].clone(),
-                    head: field[5] == "*",
-                    subject: field[7].clone(),
-                    time: field[8].parse().unwrap_or_default(),
+                    oid: if peeled.is_empty() { oid } else { peeled },
+                    upstream: (!upstream.is_empty()).then_some(upstream),
+                    track,
+                    head: head == "*",
+                    subject,
+                    time: time.parse().unwrap_or_default(),
                     // An annotated tag names who tagged, anything else who wrote.
-                    author: if field[10].is_empty() {
-                        field[9].clone()
-                    } else {
-                        field[10].clone()
-                    },
+                    author: if tagger.is_empty() { author } else { tagger },
                     full,
                 })
             })
@@ -250,14 +256,13 @@ impl crate::Git {
                 "--format=%gd%x00%H%x00%P%x00%ct%x00%gs",
             ]),
         )?;
-        Ok(fields(&output.stdout, 5)
-            .into_iter()
-            .map(|field| Stash {
-                selector: field[0].clone(),
-                oid: field[1].clone(),
-                parents: words(&field[2]),
-                time: field[3].parse().unwrap_or_default(),
-                message: field[4].clone(),
+        Ok(fields(&output.stdout)
+            .map(|[selector, oid, parents, time, message]| Stash {
+                selector,
+                oid,
+                parents: words(&parents),
+                time: time.parse().unwrap_or_default(),
+                message,
             })
             .collect())
     }

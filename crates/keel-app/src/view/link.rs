@@ -1,6 +1,7 @@
 //! Where servers and repositories meet: the repository a project lies in, and
 //! the question before git changes the files under a running server.
 
+use crate::view::style::clickable;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -57,8 +58,7 @@ impl Keel {
                 .min_w_0()
                 .text_xs()
                 .child(
-                    Button::new(SharedString::from(format!("repo {}", project.display())))
-                        .cursor_pointer()
+                    clickable(SharedString::from(format!("repo {}", project.display())))
                         .link()
                         .xsmall()
                         .label(label)

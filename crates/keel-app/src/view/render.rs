@@ -1,4 +1,5 @@
 use super::style::OffIf as _;
+use crate::view::style::clickable;
 use crate::view::style::{Lucide, icon};
 use std::ops::Range;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -148,8 +149,7 @@ impl Keel {
         h_flex()
             .gap_2()
             .child(
-                Button::new("add")
-                    .cursor_pointer()
+                clickable("add")
                     .icon(icon(Lucide::FolderPlus))
                     .primary()
                     .label(t!("add_folders").to_string())
@@ -157,16 +157,14 @@ impl Keel {
                     .on_click(cx.listener(|this, _, _, cx| this.pick_folders(cx))),
             )
             .child(
-                Button::new("clone")
-                    .cursor_pointer()
+                clickable("clone")
                     .icon(icon(Lucide::Download))
                     .label(t!("clone_action").to_string())
                     .off_if(self.git().is_none())
                     .on_click(cx.listener(|this, _, window, cx| this.open_clone(window, cx))),
             )
             .child(
-                Button::new("init")
-                    .cursor_pointer()
+                clickable("init")
                     .icon(icon(Lucide::FolderGit2))
                     .label(t!("init_action").to_string())
                     .off_if(self.git().is_none())
@@ -175,8 +173,7 @@ impl Keel {
                     })),
             )
             .child(
-                Button::new("rescan")
-                    .cursor_pointer()
+                clickable("rescan")
                     .ghost()
                     .icon(icon(Lucide::FolderSync))
                     .label(t!("rescan").to_string())
@@ -188,8 +185,7 @@ impl Keel {
                     .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
             )
             .child(
-                Button::new("refresh")
-                    .cursor_pointer()
+                clickable("refresh")
                     .ghost()
                     .icon(icon(Lucide::RefreshCw))
                     .label(t!("refresh").to_string())
@@ -236,8 +232,7 @@ impl Keel {
                     .child(scope.to_string()),
             )
             .child(
-                Button::new("fetch")
-                    .cursor_pointer()
+                clickable("fetch")
                     .icon(icon(Lucide::CloudDownload))
                     .label(t!("fetch").to_string())
                     .off_if(!idle)
@@ -258,8 +253,7 @@ impl Keel {
                     })),
             )
             .child(
-                Button::new("pull")
-                    .cursor_pointer()
+                clickable("pull")
                     .icon(icon(Lucide::ArrowDownToLine))
                     .label(t!("pull").to_string())
                     .off_if(!idle)
@@ -269,8 +263,7 @@ impl Keel {
                     })),
             )
             .child(
-                Button::new("pull-mode")
-                    .cursor_pointer()
+                clickable("pull-mode")
                     .ghost()
                     .label(mode.to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -286,8 +279,7 @@ impl Keel {
             )
             .child(div().w(px(220.)).child(Input::new(&self.branch)))
             .child(
-                Button::new("switch")
-                    .cursor_pointer()
+                clickable("switch")
                     .icon(icon(Lucide::GitBranch))
                     .label(t!("switch").to_string())
                     .off_if(!idle || branch.is_empty())
@@ -297,8 +289,7 @@ impl Keel {
                     })),
             )
             .child(
-                Button::new("submodules")
-                    .cursor_pointer()
+                clickable("submodules")
                     .icon(icon(Lucide::Package))
                     .label(t!("update_submodules").to_string())
                     .off_if(!idle)
@@ -307,8 +298,7 @@ impl Keel {
                     })),
             )
             .children((checked > 0).then(|| {
-                Button::new("remove")
-                    .cursor_pointer()
+                clickable("remove")
                     .icon(icon(Lucide::Trash))
                     .label(t!("remove").to_string())
                     .off_if(self.running.is_some())
@@ -319,8 +309,7 @@ impl Keel {
                     .gap_2()
                     .child(format!("{}/{}", running.done, running.total))
                     .child(
-                        Button::new("cancel")
-                            .cursor_pointer()
+                        clickable("cancel")
                             .icon(icon(Lucide::X))
                             .label(t!("cancel").to_string())
                             .on_click(cx.listener(|this, _, _, _| this.cancel())),
@@ -352,8 +341,7 @@ impl Keel {
                 .flex_wrap()
                 .children(names.into_iter().take(12).enumerate().map(|(index, name)| {
                     let name = name.clone();
-                    Button::new(("branch", index))
-                        .cursor_pointer()
+                    clickable(("branch", index))
                         .small()
                         .ghost()
                         .label(name.clone())
@@ -603,8 +591,7 @@ impl Keel {
         let mut actions = h_flex()
             .gap_2()
             .child(
-                Button::new("open")
-                    .cursor_pointer()
+                clickable("open")
                     .small()
                     .primary()
                     .icon(icon(Lucide::FolderGit2))
@@ -819,8 +806,7 @@ impl Keel {
                 h_flex()
                     .gap_2()
                     .child(
-                        Button::new("accept")
-                            .cursor_pointer()
+                        clickable("accept")
                             .icon(icon(Lucide::Check))
                             .primary()
                             .label(t!("add_selected", n = selected).to_string())
@@ -828,8 +814,7 @@ impl Keel {
                             .on_click(cx.listener(|this, _, _, cx| this.accept_pending(cx))),
                     )
                     .child(
-                        Button::new("discard")
-                            .cursor_pointer()
+                        clickable("discard")
                             .label(t!("cancel").to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.pending = None;
