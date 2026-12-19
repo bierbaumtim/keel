@@ -575,7 +575,7 @@ impl Keel {
                 // Or a second click would zoom the window.
                 cx.stop_propagation();
                 this.config.sidebar_hidden = !this.config.sidebar_hidden;
-                this.peek = false;
+                this.peek.update(cx, |peek, cx| peek.close(cx));
                 this.save();
                 cx.notify();
             }));
@@ -597,10 +597,8 @@ impl Keel {
                     div()
                         .id("sidebar-toggle")
                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                            if *hovered && hidden {
-                                this.peek = true;
-                                cx.notify();
-                            }
+                            this.peek
+                                .update(cx, |peek, cx| peek.hover(*hovered && hidden, cx));
                         }))
                         .child(toggle),
                 )
@@ -889,7 +887,7 @@ impl Render for Keel {
             .try_global::<Panes>()
             .and_then(|panes| panes.0.get("sidebar").copied())
             .unwrap_or(SIDEBAR_WIDTH);
-        let peek = (hidden && self.peek).then(|| {
+        let peek = (hidden && self.peek.read(cx).is_open()).then(|| {
             div()
                 .id("sidebar-peek")
                 .absolute()
@@ -920,9 +918,8 @@ impl Render for Keel {
             // Here and not on the overlay: the pointer is past it when it closes.
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 // The overlay, and the margin on both sides of it.
-                if this.peek && event.position.x > px(width + 16.) {
-                    this.peek = false;
-                    cx.notify();
+                if this.peek.read(cx).is_open() && event.position.x > px(width + 16.) {
+                    this.peek.update(cx, |peek, cx| peek.close(cx));
                 }
             }))
             .relative()

@@ -6,6 +6,7 @@ mod link;
 mod modal;
 mod outline;
 mod overview;
+mod peek;
 mod prompt;
 mod render;
 mod repo;
@@ -140,9 +141,9 @@ pub struct Keel {
     notice: Option<String>,
     /// The status bar's message is shown in full.
     message_open: bool,
-    /// The hidden sidebar is shown over the page: from hovering its button until the
-    /// pointer passes its right edge.
-    peek: bool,
+    /// The hidden sidebar is shown over the page: from resting on its button
+    /// until the pointer passes its right edge.
+    peek: Entity<peek::Peek>,
     /// The command center, while it is open.
     palette: Option<command::Palette>,
     /// Where keys go while no field has them.
@@ -314,7 +315,7 @@ impl Keel {
             drafts,
             notice,
             message_open: false,
-            peek: false,
+            peek: cx.new(|_| Default::default()),
             palette: None,
             focus: cx.focus_handle(),
             tabs,

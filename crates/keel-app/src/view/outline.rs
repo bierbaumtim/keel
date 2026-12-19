@@ -1,7 +1,6 @@
 //! A rendered Markdown document with a sidebar of its headings.
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use gpui_kit::base::text::editor_host::{BlockNode, parse_markdown};
 use gpui_kit::component::h_flex;
@@ -12,6 +11,7 @@ use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::*;
 use rust_i18n::t;
 
+use super::peek::Peek;
 use super::viewer::document;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,40 +99,6 @@ pub fn sidebar(
     )
 }
 
-/// How long the pointer has to rest on the button for the overlay.
-const PEEK_DELAY: Duration = Duration::from_millis(300);
-
-/// Whether the folded outline is shown over the document, as the app's hidden
-/// sidebar is: from resting on its button until the pointer passes its side.
-#[derive(Default)]
-pub struct Peek {
-    open: bool,
-    /// Dropped, and so called off, when the pointer leaves in time.
-    pending: Option<Task<()>>,
-}
-
-impl Peek {
-    fn hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
-        self.pending = (hovered && !self.open).then(|| {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(PEEK_DELAY).await;
-                // Gone with its view: nothing to show.
-                let _ = this.update(cx, |this, cx| {
-                    this.open = true;
-                    cx.notify();
-                });
-            })
-        });
-    }
-
-    fn close(&mut self, cx: &mut Context<Self>) {
-        self.pending = None;
-        if std::mem::take(&mut self.open) {
-            cx.notify();
-        }
-    }
-}
-
 /// The button that folds the sidebar away and back; while it is folded,
 /// resting on it opens `peek`.
 pub fn fold_button(
@@ -166,7 +132,7 @@ pub fn overlay(
     peek: &Entity<Peek>,
     cx: &App,
 ) -> Option<impl IntoElement> {
-    if !peek.read(cx).open {
+    if !peek.read(cx).is_open() {
         return None;
     }
     let outline = sidebar("markdown-outline-peek", headings, state)?;

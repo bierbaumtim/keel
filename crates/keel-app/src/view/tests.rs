@@ -541,7 +541,7 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|cx| assert!(view.read(cx).config.sidebar_hidden));
 
-    // Hovering the button shows the hidden sidebar, until the pointer leaves.
+    // Resting on the button shows the hidden sidebar, until the pointer leaves.
     let hover = |cx: &mut TestAppContext, id: &'static str| {
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -550,11 +550,35 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
         .unwrap();
         cx.run_until_parked();
     };
+    let peeks = |cx: &mut TestAppContext, after| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(after));
+        cx.run_until_parked();
+        cx.update(|cx| view.read(cx).peek.read(cx).is_open())
+    };
     hover(cx, "repo-refresh");
+    // Passing over it is not enough.
     hover(cx, "collapse");
-    cx.update(|cx| assert!(view.read(cx).peek));
+    assert!(!peeks(cx, 100));
     hover(cx, "repo-refresh");
-    cx.update(|cx| assert!(!view.read(cx).peek));
+    assert!(!peeks(cx, 400));
+    hover(cx, "collapse");
+    assert!(peeks(cx, 400));
+    // Past the sidebar, and clear of anything that lies over the page's top.
+    cx.update_window(window, |_, window, cx| {
+        use gpui_kit::InputEvent as _;
+        window.render_frame(cx);
+        window.dispatch_event(
+            gpui_kit::MouseMoveEvent {
+                position: gpui_kit::point(gpui_kit::px(900.), gpui_kit::px(600.)),
+                ..Default::default()
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    assert!(!peeks(cx, 0));
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.click("collapse", cx);

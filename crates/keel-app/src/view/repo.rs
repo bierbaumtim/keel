@@ -197,7 +197,7 @@ pub struct RepoView {
     rendered_diff: bool,
     /// The outline of rendered Markdown is hidden.
     outline_folded: bool,
-    outline_peek: Entity<super::outline::Peek>,
+    outline_peek: Entity<super::peek::Peek>,
     /// Whether the two rendered sides scroll together.
     sync_scroll: bool,
     /// The pending message last put into the commit field.

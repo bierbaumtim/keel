@@ -13,7 +13,8 @@ use rust_i18n::t;
 use similar::{ChangeTag, TextDiff};
 
 use super::RepoView;
-use crate::view::outline::{self, Heading, Outlined, Peek, headings};
+use crate::view::outline::{self, Heading, Outlined, headings};
+use crate::view::peek::Peek;
 use crate::view::style::{Tone, tone};
 use crate::view::viewer::{Rendered, document};
 
