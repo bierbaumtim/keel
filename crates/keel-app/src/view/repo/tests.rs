@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::diff::{DiffLineRange, DiffSide};
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, Entity, TestAppContext, WindowOptions, point, px};
+use gpui_kit::{
+    AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, WindowOptions, point, px,
+};
 use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent};
 use keel_git::{Area, Git, Line};
 
@@ -162,6 +164,43 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
     }
     cx.update(|cx| assert_eq!(tip.read(cx).body.as_deref(), Some("because")));
     frame(cx);
+    // It stays while the pointer is on it.
+    let visual = &mut VisualTestContext::from_window(window, cx);
+    let rest = |visual: &mut VisualTestContext| {
+        visual.executor().advance_clock(Duration::from_secs(2));
+        visual.run_until_parked();
+    };
+    let row = visual
+        .debug_bounds("commit-row-0")
+        .expect("no row")
+        .center();
+    visual.simulate_mouse_move(row, None, Modifiers::default());
+    rest(visual);
+    let shown = visual.debug_bounds("commit-tip").expect("no hover");
+    // The space around the card does not take the row's clicks.
+    visual.simulate_click(row + point(px(4.), px(4.)), Modifiers::default());
+    assert!(cx.update(|cx| view.read(cx).history.opened.is_some()));
+    let visual = &mut VisualTestContext::from_window(window, cx);
+    visual.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::default());
+    rest(visual);
+    visual.simulate_mouse_move(row, None, Modifiers::default());
+    rest(visual);
+    // There in steps, as a pointer goes.
+    for step in 1..=4 {
+        let to = row + (shown.center() - row) * (step as f32 / 4.);
+        visual.simulate_mouse_move(to, None, Modifiers::default());
+    }
+    rest(visual);
+    assert!(
+        visual.debug_bounds("commit-tip").is_some(),
+        "gone under the pointer"
+    );
+    visual.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::default());
+    rest(visual);
+    assert!(
+        visual.debug_bounds("commit-tip").is_none(),
+        "stayed after leaving"
+    );
     view.update(cx, |view, cx| {
         let newest = view.commits()[0].oid.clone();
         view.open_commit(newest, "two".into(), cx);

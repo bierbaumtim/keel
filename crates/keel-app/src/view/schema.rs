@@ -29,7 +29,7 @@ pub fn markdown(path: &Path, text: &str) -> Option<String> {
 }
 
 /// Text on one line, with nothing in it read as Markdown.
-fn escape(text: &str) -> String {
+pub(super) fn escape(text: &str) -> String {
     let mut out = String::new();
     for (i, word) in text.split_whitespace().enumerate() {
         if i > 0 {

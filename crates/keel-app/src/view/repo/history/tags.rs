@@ -195,7 +195,7 @@ impl RepoView {
             h_flex()
                 .id(SharedString::from(commit.oid.clone()))
                 .cursor_pointer()
-                .tooltip(self.commit_tip(commit))
+                .hoverable_tooltip(self.commit_tip(commit))
                 .flex_shrink_0()
                 .h(px(ROW_HEIGHT))
                 .gap_3()

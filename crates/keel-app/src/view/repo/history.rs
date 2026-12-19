@@ -630,9 +630,10 @@ impl RepoView {
         Some(
             h_flex()
                 .id(("commit", index))
+                .debug_selector(move || format!("commit-row-{index}"))
                 .cursor_pointer()
                 .w_full()
-                .tooltip(hover)
+                .hoverable_tooltip(hover)
                 .h(px(ROW_HEIGHT))
                 .gap_3()
                 .px_1()
