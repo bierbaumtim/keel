@@ -86,10 +86,11 @@ impl RepoView {
             .extension()
             .map_or_else(String::new, |e| e.to_string_lossy().into_owned());
         let text = text.clone();
+        let wrap = self.wrap;
         self.file_view = Some(cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language)
-                .soft_wrap(false)
+                .soft_wrap(wrap)
                 .default_value(text)
         }));
     }

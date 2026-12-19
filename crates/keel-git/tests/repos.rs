@@ -269,7 +269,7 @@ fn scan_finds_repositories_and_worktrees_but_not_submodules() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(root, root.join("loop")).unwrap();
 
-    let found = keel_git::scan(root, keel_git::MAX_DEPTH);
+    let found = keel_git::scan(root, keel_git::MAX_DEPTH, &[]);
     let paths: Vec<_> = found.iter().map(|r| r.path.clone()).collect();
     assert_eq!(paths, [clone.clone(), origin, root.join("wt")]);
     assert_eq!(found[2].main, Some(clone));

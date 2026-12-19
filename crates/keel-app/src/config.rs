@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use keel_git::PullMode;
 use serde::{Deserialize, Serialize};
@@ -110,7 +111,37 @@ pub struct Config {
     pub dotnet: Option<String>,
     /// The sizes dragged dividers were left at, the same for every repository.
     pub panes: BTreeMap<String, f32>,
+    // `None` below follows the built-in default, also one that changes later.
+    /// Folder levels searched by both scans.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan_depth: Option<usize>,
+    /// Folder names both scans leave out besides the built-in ones.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scan_skip: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refresh_on_focus: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signoff: Option<bool>,
+    /// Seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network_timeout: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git_jobs: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub console_lines: Option<usize>,
+    /// Seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_grace: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrap_files: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_font: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code_size: Option<f32>,
 }
+
+pub const JOBS: usize = 8;
+pub const CONSOLE_LINES: usize = 10_000;
 
 impl Default for Config {
     fn default() -> Self {
@@ -133,6 +164,17 @@ impl Default for Config {
             groups: Vec::new(),
             dotnet: None,
             panes: BTreeMap::new(),
+            scan_depth: None,
+            scan_skip: Vec::new(),
+            refresh_on_focus: None,
+            signoff: None,
+            network_timeout: None,
+            git_jobs: None,
+            console_lines: None,
+            stop_grace: None,
+            wrap_files: None,
+            code_font: None,
+            code_size: None,
         }
     }
 }
@@ -155,6 +197,30 @@ impl Config {
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let text = toml::to_string_pretty(self).map_err(|error| error.to_string())?;
         write(path, &text)
+    }
+
+    // The file may be edited by hand, so every number is kept in bounds.
+    pub fn depth(&self) -> usize {
+        self.scan_depth.unwrap_or(keel_git::MAX_DEPTH).clamp(1, 32)
+    }
+
+    pub fn jobs(&self) -> usize {
+        self.git_jobs.unwrap_or(JOBS).clamp(1, 64)
+    }
+
+    pub fn max_lines(&self) -> usize {
+        self.console_lines
+            .unwrap_or(CONSOLE_LINES)
+            .clamp(100, 1_000_000)
+    }
+
+    pub fn network_seconds(&self) -> Option<u64> {
+        self.network_timeout.map(|s| s.clamp(10, 3600))
+    }
+
+    pub fn grace(&self) -> Duration {
+        self.stop_grace
+            .map_or(keel_dotnet::GRACE, |s| Duration::from_secs(s.min(60)))
     }
 
     pub fn pull_mode(&self) -> PullMode {
@@ -262,6 +328,10 @@ mod tests {
             tabs: vec![Tab::Overview, Tab::Repo("/a b/ü".into())],
             active_tab: 1,
             sidebar_hidden: true,
+            scan_depth: Some(3),
+            scan_skip: vec!["dist".into()],
+            signoff: Some(true),
+            code_size: Some(15.),
             panes: [("sidebar".into(), 312.5)].into(),
             groups: vec![ServerGroup {
                 name: "All".into(),
@@ -281,6 +351,10 @@ mod tests {
             }],
             ..Config::default()
         };
+        // What was never changed is not written.
+        Config::default().save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("scan_depth") && !text.contains("code_"));
         config.save(&path).unwrap();
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), config);

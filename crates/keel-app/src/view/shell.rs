@@ -8,7 +8,6 @@ use std::sync::{Arc, LazyLock};
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
@@ -72,6 +71,22 @@ impl Keel {
             _ => Theme::sync_system_appearance(Some(window), cx),
         }
         recolor(cx);
+        // Loading a theme keeps a font set before, so the first one is kept to
+        // go back to.
+        let theme = cx.theme();
+        let (family, size) = self
+            .code_font
+            .get_or_insert_with(|| (theme.mono_font_family.clone(), theme.mono_font_size))
+            .clone();
+        let family = self.config.code_font.clone().map_or(family, Into::into);
+        let size = self
+            .config
+            .code_size
+            .map_or(size, |size| px(size.clamp(8., 32.)));
+        Theme::update(cx, |theme| {
+            theme.mono_font_family = family;
+            theme.mono_font_size = size;
+        });
     }
 
     /// Shows the tab for `tab`, opening it if there is none yet.
@@ -219,8 +234,12 @@ impl Keel {
         }
         let view = self.repo_tabs[&path].0.clone();
         let (mode, as_list) = (self.config.pull_mode(), self.config.file_list);
+        let wrap = self.config.wrap_files;
+        let signoff = self.config.signoff;
         view.update(cx, |view, _| {
             view.pull_mode = mode;
+            view.signoff_default = signoff.unwrap_or(false);
+            view.set_wrap(wrap.unwrap_or(false));
             view.as_list = as_list;
         });
         view.into_any_element()
@@ -665,7 +684,7 @@ impl Keel {
         )
     }
 
-    fn set_theme(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_theme(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.config.theme = value.into();
         self.apply_theme(window, cx);
         self.save();
@@ -834,57 +853,6 @@ impl Keel {
                 )
             }))
             .child(panel(cx).py_1().child(bar))
-    }
-
-    pub(super) fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let dotnet = self.dotnet_field(window, cx);
-        let choice = |id: &'static str, label: String, chosen: bool| {
-            let button = clickable(id).label(label);
-            if chosen { button.primary() } else { button }
-        };
-        let theme = |id: &'static str, value: &'static str, label: String| {
-            choice(id, label, self.config.theme == value)
-                .on_click(cx.listener(move |this, _, window, cx| this.set_theme(value, window, cx)))
-        };
-        let language = |id: &'static str, value: &'static str, label: &str| {
-            choice(id, label.into(), &*rust_i18n::locale() == value).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    rust_i18n::set_locale(value);
-                    this.config.language = Some(value.into());
-                    this.save();
-                    cx.notify();
-                },
-            ))
-        };
-        v_flex()
-            .gap_2()
-            .child(
-                panel(cx).gap_2().child(t!("appearance").to_string()).child(
-                    h_flex()
-                        .gap_2()
-                        .child(theme("theme-system", "system", t!("theme_system").into()))
-                        .child(theme("theme-light", "light", t!("theme_light").into()))
-                        .child(theme("theme-dark", "dark", t!("theme_dark").into())),
-                ),
-            )
-            .child(
-                panel(cx)
-                    .gap_2()
-                    .child(t!("language_label").to_string())
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(language("language-de", "de", "Deutsch"))
-                            .child(language("language-en", "en", "English")),
-                    ),
-            )
-            .child(
-                panel(cx)
-                    .gap_2()
-                    .child(t!("dotnet_path").to_string())
-                    .child(div().w(px(420.)).child(Input::new(&dotnet))),
-            )
-            .into_any_element()
     }
 }
 

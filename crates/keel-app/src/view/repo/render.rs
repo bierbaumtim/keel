@@ -439,9 +439,9 @@ impl RepoView {
                         Checkbox::new("signoff")
                             .cursor_pointer()
                             .label("Sign-off")
-                            .checked(self.signoff)
+                            .checked(self.signoff.unwrap_or(self.signoff_default))
                             .on_click(cx.listener(|this, checked, _, cx| {
-                                this.signoff = *checked;
+                                this.signoff = Some(*checked);
                                 cx.notify();
                             })),
                     )

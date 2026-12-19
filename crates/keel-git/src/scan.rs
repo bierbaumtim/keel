@@ -26,14 +26,15 @@ pub fn normalize(path: &Path) -> PathBuf {
 
 /// All repositories in `root` and below, sorted. Submodules and bare
 /// repositories are left out; symlinks are not followed, which also rules out loops.
-pub fn scan(root: &Path, max_depth: usize) -> Vec<Found> {
+/// `skip` names directories left out besides the built-in ones.
+pub fn scan(root: &Path, max_depth: usize, skip: &[String]) -> Vec<Found> {
     let mut found = Vec::new();
-    visit(&normalize(root), max_depth, &mut found);
+    visit(&normalize(root), max_depth, skip, &mut found);
     found.sort_by(|a, b| a.path.cmp(&b.path));
     found
 }
 
-fn visit(dir: &Path, depth: usize, found: &mut Vec<Found>) {
+fn visit(dir: &Path, depth: usize, skip: &[String], found: &mut Vec<Found>) {
     found.extend(classify(dir));
     if depth == 0 {
         return;
@@ -43,12 +44,12 @@ fn visit(dir: &Path, depth: usize, found: &mut Vec<Found>) {
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let skipped = name
-            .to_str()
-            .is_some_and(|name| name.starts_with('.') || SKIPPED.contains(&name));
+        let skipped = name.to_str().is_some_and(|name| {
+            name.starts_with('.') || SKIPPED.contains(&name) || skip.iter().any(|s| s == name)
+        });
         // `file_type` does not follow symlinks.
         if !skipped && entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            visit(&entry.path(), depth - 1, found);
+            visit(&entry.path(), depth - 1, skip, found);
         }
     }
 }

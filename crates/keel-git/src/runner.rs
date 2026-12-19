@@ -4,7 +4,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -18,7 +18,7 @@ pub const PROMPT_MARKER: &str = "keel-askpass: ";
 
 const HOST_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) const LOCAL_TIMEOUT: Duration = Duration::from_secs(30);
-pub(crate) const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
+pub const NETWORK_TIMEOUT: Duration = Duration::from_secs(300);
 /// For clones and submodules, which may rightly take hours; they can be
 /// cancelled.
 pub(crate) const LONG_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
@@ -97,6 +97,8 @@ pub struct Git {
     asker: Option<Asker>,
     /// Shared by all clones: one writing action per repository at a time.
     locks: Arc<Locks>,
+    /// Seconds, shared by all clones; 0 is [`NETWORK_TIMEOUT`].
+    network: Arc<AtomicU64>,
 }
 
 #[derive(Default)]
@@ -134,6 +136,19 @@ impl Git {
         Self {
             cancel: Some(cancel),
             ..self.clone()
+        }
+    }
+
+    /// The limit of commands that talk to a remote, also for runners already
+    /// handed out. `None` is [`NETWORK_TIMEOUT`].
+    pub fn set_network_timeout(&self, seconds: Option<u64>) {
+        self.network.store(seconds.unwrap_or(0), Ordering::Relaxed);
+    }
+
+    pub(crate) fn network_timeout(&self) -> Duration {
+        match self.network.load(Ordering::Relaxed) {
+            0 => NETWORK_TIMEOUT,
+            seconds => Duration::from_secs(seconds),
         }
     }
 
@@ -227,7 +242,7 @@ impl Git {
     /// A command that may talk to a remote (also through a checkout filter) and
     /// therefore may be asked to log in, or that must not be cut off early.
     pub(crate) fn remote(&self, repo: &Path, args: &[&str]) -> Result<GitOutput, GitError> {
-        self.remote_with(repo, args, None, &[], NETWORK_TIMEOUT)
+        self.remote_with(repo, args, None, &[], self.network_timeout())
     }
 
     /// [`Git::local`] with `input` on stdin, more variables and another limit.

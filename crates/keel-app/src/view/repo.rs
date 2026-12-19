@@ -166,6 +166,9 @@ enum Confirm {
 pub struct RepoView {
     /// As chosen in the overview.
     pub pull_mode: PullMode,
+    /// From the settings, like `pull_mode`.
+    pub signoff_default: bool,
+    pub wrap: bool,
     /// The stashes there were before a pull that set changes aside; a new one
     /// left behind could not be restored cleanly.
     stashed_before: Option<Vec<String>>,
@@ -188,7 +191,8 @@ pub struct RepoView {
     zoom: Option<f32>,
     message: Entity<TextareaState>,
     amend: bool,
-    signoff: bool,
+    /// `None` until ticked or unticked here.
+    signoff: Option<bool>,
     busy: bool,
     /// Result of the last action.
     output: String,
@@ -260,6 +264,8 @@ impl RepoView {
         });
         let mut this = Self {
             pull_mode: PullMode::FfOnly,
+            signoff_default: false,
+            wrap: false,
             stashed_before: None,
             git,
             path,
@@ -276,7 +282,7 @@ impl RepoView {
             zoom: None,
             message,
             amend: false,
-            signoff: false,
+            signoff: None,
             busy: false,
             output: String::new(),
             confirm: None,
@@ -322,6 +328,15 @@ impl RepoView {
             ahead_behind: status.and_then(|status| status.ahead_behind),
             busy: self.busy,
             output: self.output.clone(),
+        }
+    }
+
+    /// Whether the file viewer wraps long lines.
+    pub fn set_wrap(&mut self, wrap: bool) {
+        if self.wrap != wrap {
+            self.wrap = wrap;
+            // Built again when it is next drawn.
+            self.file_view = None;
         }
     }
 
@@ -765,7 +780,8 @@ impl RepoView {
 
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let message = self.message.read(cx).value().to_string();
-        let (amend, signoff) = (self.amend, self.signoff);
+        let amend = self.amend;
+        let signoff = self.signoff.unwrap_or(self.signoff_default);
         let handle = window.window_handle();
         self.act(
             cx,

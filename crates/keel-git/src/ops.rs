@@ -1,6 +1,5 @@
 //! Merging, rebasing and cherry-picking, and getting through their conflicts.
 
-use crate::runner::NETWORK_TIMEOUT;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -368,7 +367,7 @@ impl crate::Git {
                     ("GIT_SEQUENCE_EDITOR", "cp \"$KEEL_TODO\"".as_ref()),
                     ("KEEL_TODO", list.as_os_str()),
                 ],
-                NETWORK_TIMEOUT,
+                self.network_timeout(),
             )
             .map_err(|error| error.to_string())?;
         said(output)

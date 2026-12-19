@@ -16,14 +16,15 @@ const SKIPPED: [&str; 7] = [
 
 /// Every `.csproj` in `root` and below, sorted. Only names are read; symlinks
 /// are not followed, which also rules out loops.
-pub fn projects(root: &Path, max_depth: usize) -> Vec<PathBuf> {
+/// `skip` names directories left out besides the built-in ones.
+pub fn projects(root: &Path, max_depth: usize, skip: &[String]) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    visit(root, max_depth, &mut found);
+    visit(root, max_depth, skip, &mut found);
     found.sort();
     found
 }
 
-fn visit(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+fn visit(dir: &Path, depth: usize, skip: &[String], found: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -36,11 +37,11 @@ fn visit(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) {
         if kind.is_file() && path.extension().is_some_and(|ext| ext == "csproj") {
             found.push(path);
         } else if kind.is_dir() && depth > 0 {
-            let skipped = name
-                .to_str()
-                .is_some_and(|name| name.starts_with('.') || SKIPPED.contains(&name));
+            let skipped = name.to_str().is_some_and(|name| {
+                name.starts_with('.') || SKIPPED.contains(&name) || skip.iter().any(|s| s == name)
+            });
             if !skipped {
-                visit(&path, depth - 1, found);
+                visit(&path, depth - 1, skip, found);
             }
         }
     }
@@ -66,10 +67,11 @@ mod tests {
             fs::write(path, "").unwrap();
         }
         assert_eq!(
-            projects(&root, MAX_DEPTH),
+            projects(&root, MAX_DEPTH, &[]),
             [root.join("a/a.csproj"), root.join("b/deep/b.csproj")]
         );
-        assert_eq!(projects(&root, 1), [root.join("a/a.csproj")]);
+        assert_eq!(projects(&root, 1, &[]), [root.join("a/a.csproj")]);
+        assert!(projects(&root, 1, &["a".into()]).is_empty());
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -13,6 +13,7 @@ mod repo;
 mod schema;
 mod server;
 mod servers;
+mod settings;
 mod shell;
 mod style;
 #[cfg(test)]
@@ -41,9 +42,6 @@ use crate::model::{Column, Job, Line, Row};
 
 /// File beside the settings that holds unsaved editor text.
 const DRAFTS: &str = "drafts.toml";
-
-/// Repositories worked on at the same time.
-const WORKERS: usize = 8;
 
 /// Commits listed in the detail panel.
 const COMMITS: usize = 15;
@@ -178,8 +176,10 @@ pub struct Keel {
     watching_ports: bool,
     /// A bulk action asked about because servers run.
     confirm: Option<link::Confirm>,
-    /// The field for the `dotnet` path, once the settings are shown.
-    dotnet_field: Option<(Entity<InputState>, Subscription)>,
+    /// The theme's own code font and size.
+    code_font: Option<(SharedString, Pixels)>,
+    /// The text fields of the settings, once they are shown.
+    fields: std::collections::HashMap<settings::Field, (Entity<InputState>, Subscription)>,
     /// Asked whether to stop the servers and quit.
     quit_asked: bool,
     /// Quits once no server is left.
@@ -274,7 +274,7 @@ impl Keel {
             }),
             // Repositories change behind the app's back, in a terminal or editor.
             cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active() {
+                if window.is_window_active() && this.config.refresh_on_focus.unwrap_or(true) {
                     this.refresh_all(cx);
                     this.refresh_repo_tab(cx);
                 }
@@ -292,6 +292,7 @@ impl Keel {
         cx.spawn(async move |this, cx| {
             let setup = cx.background_spawn(async move { load() }).await;
             this.update(cx, |this, cx| {
+                setup.git.set_network_timeout(this.config.network_seconds());
                 this.setup = Some(setup);
                 this.refresh_all(cx);
                 cx.notify();
@@ -347,7 +348,8 @@ impl Keel {
             picking: None,
             watching_ports: false,
             confirm: None,
-            dotnet_field: None,
+            code_font: None,
+            fields: Default::default(),
             quit_asked: false,
             quitting: false,
             filter,
@@ -438,8 +440,9 @@ impl Keel {
         }
         self.reads += paths.len();
         let (sender, receiver) = async_channel::unbounded::<(PathBuf, Result<Snapshot, String>)>();
+        let jobs = self.config.jobs();
         thread::spawn(move || {
-            run_pool(paths, WORKERS, |path| {
+            run_pool(paths, jobs, |path| {
                 let snapshot = git.snapshot(&path);
                 let _ = sender.send_blocking((path, snapshot));
             });
@@ -548,8 +551,9 @@ impl Keel {
 
         let (sender, receiver) = async_channel::unbounded();
         let work = action.clone();
+        let workers = self.config.jobs();
         thread::spawn(move || {
-            run_pool(jobs, WORKERS, |family| {
+            run_pool(jobs, workers, |family| {
                 let send = |progress| drop(sender.send_blocking(progress));
                 // One fetch covers all worktrees of a repository.
                 let mut fetched = None;
@@ -662,9 +666,10 @@ impl Keel {
     }
 
     fn scan_folders(&mut self, folders: Vec<PathBuf>, direct: bool, cx: &mut Context<Self>) {
+        let (depth, skip) = (self.config.depth(), self.config.scan_skip.clone());
         self.scan_in_background(
             folders,
-            |folder| scan(folder, keel_git::MAX_DEPTH),
+            move |folder| scan(folder, depth, &skip),
             move |this, found, cx| {
                 let mut known: HashSet<PathBuf> =
                     this.rows.iter().map(|row| row.entry.path.clone()).collect();
@@ -710,7 +715,7 @@ impl Keel {
     fn scan_in_background<T: Send + 'static>(
         &mut self,
         folders: Vec<PathBuf>,
-        scan: fn(&Path) -> T,
+        scan: impl Fn(&Path) -> T + Send + 'static,
         done: impl FnOnce(&mut Self, Vec<(PathBuf, T)>, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
@@ -780,9 +785,10 @@ impl Keel {
 
     /// Offers the projects in these folders that are not listed yet.
     fn scan_projects(&mut self, folders: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let (depth, skip) = (self.config.depth(), self.config.scan_skip.clone());
         self.scan_in_background(
             folders,
-            |folder| keel_dotnet::projects(folder, keel_dotnet::MAX_DEPTH),
+            move |folder| keel_dotnet::projects(folder, depth, &skip),
             move |this, found, cx| {
                 let mut known: HashSet<PathBuf> = this
                     .config

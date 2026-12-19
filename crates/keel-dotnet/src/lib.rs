@@ -22,7 +22,7 @@ use std::sync::Arc;
 use keel_process::Job;
 
 /// How long a server has to shut down before it is killed.
-const GRACE: Duration = Duration::from_secs(10);
+pub const GRACE: Duration = Duration::from_secs(10);
 
 /// Bytes of one output line that are kept.
 const MAX_LINE: usize = 8 * 1024;
@@ -42,6 +42,7 @@ const ENV: [(&str, &str); 3] = [
 pub struct Dotnet {
     program: PathBuf,
     env: Vec<(OsString, OsString)>,
+    grace: Duration,
 }
 
 impl Dotnet {
@@ -49,7 +50,13 @@ impl Dotnet {
         Self {
             program: program.into(),
             env,
+            grace: GRACE,
         }
+    }
+
+    /// How long the tasks started from now on have to stop.
+    pub fn with_grace(self, grace: Duration) -> Self {
+        Self { grace, ..self }
     }
 
     /// The major version of the SDK used for `project`, which `global.json`
@@ -124,6 +131,7 @@ impl Dotnet {
         stream(child.stderr.take().expect("piped"), output);
         Ok(Task {
             child,
+            grace: self.grace,
             #[cfg(windows)]
             job: None,
         })
@@ -135,6 +143,7 @@ impl Dotnet {
 #[derive(Debug)]
 pub struct Task {
     child: Child,
+    grace: Duration,
     #[cfg(windows)]
     job: Option<Arc<Job>>,
 }
@@ -179,7 +188,7 @@ impl Task {
 
     /// Blocks until everything is gone, so keep it off the UI thread.
     pub fn stop(mut self) -> io::Result<()> {
-        self.end(GRACE)
+        self.end(self.grace)
     }
 
     /// Leaves an ended process alone: its ID may be someone else's by now, and

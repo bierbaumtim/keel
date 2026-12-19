@@ -1,7 +1,7 @@
 //! What one does inside a single repository: look at changes, stage, commit,
 //! push, and read file contents.
 
-use crate::runner::{LOCAL_TIMEOUT, NETWORK_TIMEOUT};
+use crate::runner::LOCAL_TIMEOUT;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Write as _;
@@ -307,7 +307,7 @@ impl Git {
         input: Option<Vec<u8>>,
     ) -> Result<GitOutput> {
         let output = self
-            .local_with(repo, args, input, &[], NETWORK_TIMEOUT)
+            .local_with(repo, args, input, &[], self.network_timeout())
             .map_err(|error| error.to_string())?;
         if output.success {
             Ok(output)
@@ -375,7 +375,7 @@ impl Git {
                 &command,
                 Some(message.as_bytes().to_vec()),
                 &[],
-                NETWORK_TIMEOUT,
+                self.network_timeout(),
             )
             .map_err(|error| error.to_string())?;
         said(output)

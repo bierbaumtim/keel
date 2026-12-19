@@ -963,8 +963,8 @@ filter_output:
   en: "Filter output"
   de: "Ausgabe filtern"
 dotnet_path:
-  en: "Path to dotnet (empty: found on the PATH)"
-  de: "Pfad zu dotnet (leer: aus dem PATH)"
+  en: "Path to dotnet"
+  de: "Pfad zu dotnet"
 add_to_group:
   en: "Add to %{name}"
   de: "Zu %{name} hinzufügen"
@@ -1082,3 +1082,57 @@ stash_left:
 delete_stash:
   en: "Delete stash"
   de: "Stash löschen"
+theme_default:
+  en: "theme default"
+  de: "Standard des Themes"
+code_font:
+  en: "Code font"
+  de: "Schriftart für Code"
+code_size:
+  en: "Editor font size (8–32)"
+  de: "Schriftgröße im Editor (8–32)"
+wrap_files:
+  en: "Wrap long lines in the file viewer"
+  de: "Lange Zeilen in der Dateiansicht umbrechen"
+default_pull:
+  en: "Pull mode"
+  de: "Pull-Modus"
+fetch_prune:
+  en: "Prune deleted remote branches on bulk fetch"
+  de: "Beim Sammel-Fetch gelöschte Remote-Branches entfernen (prune)"
+signoff_default:
+  en: "Sign off commits by default"
+  de: "Commits standardmäßig mit Sign-off"
+refresh_on_focus:
+  en: "Refresh repositories when the window gets focus"
+  de: "Repositories beim Aktivieren des Fensters aktualisieren"
+network_timeout:
+  en: "Network timeout in seconds (10–3600)"
+  de: "Netzwerk-Timeout in Sekunden (10–3600)"
+git_jobs:
+  en: "Parallel Git jobs (1–64)"
+  de: "Parallele Git-Jobs (1–64)"
+scans:
+  en: "Folder scans"
+  de: "Ordner-Scans"
+scan_depth:
+  en: "Scan depth in folder levels (1–32)"
+  de: "Scan-Tiefe in Ordnerebenen (1–32)"
+scan_skip:
+  en: "More folders to skip, comma separated"
+  de: "Weitere Ordner überspringen, durch Komma getrennt"
+console_lines:
+  en: "Console lines kept per server (at least 100)"
+  de: "Konsolenzeilen je Server (mindestens 100)"
+stop_grace:
+  en: "Seconds a server gets to stop (at most 60)"
+  de: "Sekunden, die ein Server zum Beenden bekommt (höchstens 60)"
+reset:
+  en: "Reset"
+  de: "Zurücksetzen"
+git:
+  en: "Git"
+  de: "Git"
+scan_skip_example:
+  en: "e.g. dist, artifacts"
+  de: "z. B. dist, artifacts"

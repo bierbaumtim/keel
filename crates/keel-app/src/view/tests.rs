@@ -106,6 +106,25 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     wait(cx, &view, |keel| keel.setup.is_some());
     frame(cx);
 
+    // The settings page draws, a typed value applies at once, and emptying the
+    // field brings the default back.
+    let code_size = |cx: &mut TestAppContext, text: &str| {
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |keel, cx| {
+                keel.open_tab(crate::config::Tab::Settings, window, cx);
+                keel.set_setting(super::settings::Field::CodeSize, text, window, cx);
+                keel.set_setting(super::settings::Field::CodeFont, text, window, cx);
+            });
+            window.render_frame(cx);
+            let theme = gpui_kit::component::theme::Theme::global(cx);
+            (theme.mono_font_size, theme.mono_font_family.clone())
+        })
+        .unwrap()
+    };
+    let default = code_size(cx, "");
+    assert_ne!(code_size(cx, "20"), default);
+    assert_eq!(code_size(cx, ""), default);
+
     view.update(cx, |keel, cx| keel.add_folders(vec![repos.clone()], cx));
     wait(cx, &view, |keel| keel.pending.is_some());
     frame(cx);

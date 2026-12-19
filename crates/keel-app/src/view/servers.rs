@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
-use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use keel_dotnet::{Dotnet, Group, listening_ports};
 use rust_i18n::t;
@@ -39,7 +38,12 @@ impl Keel {
             self.watch_ports(cx);
         }
         let project = path.to_owned();
-        let server = cx.new(|_| Server::new(project, dotnet));
+        let lines = self.config.max_lines();
+        let server = cx.new(|_| {
+            let mut server = Server::new(project, dotnet);
+            server.max_lines = lines;
+            server
+        });
         // The sidebar shows the state, and quitting waits for it.
         let watch = cx.observe(&server, |this: &mut Self, _, cx| {
             if this.quitting && this.running_servers(cx) == 0 {
@@ -60,41 +64,19 @@ impl Keel {
             .dotnet
             .clone()
             .unwrap_or_else(|| "dotnet".into());
-        Some(Dotnet::new(program, env))
+        Some(Dotnet::new(program, env).with_grace(self.config.grace()))
     }
 
-    /// The field in the settings, created when they are first shown.
-    pub(super) fn dotnet_field(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<InputState> {
-        if let Some((input, _)) = &self.dotnet_field {
-            return input.clone();
-        }
-        let value = self.config.dotnet.clone().unwrap_or_default();
-        let input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("dotnet")
-                .default_value(value)
-        });
-        let changed = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                let value = input.read(cx).value().trim().to_owned();
-                this.use_dotnet((!value.is_empty()).then_some(value), cx);
-            }
-        });
-        self.dotnet_field = Some((input.clone(), changed));
-        input
-    }
-
-    /// Takes effect with the next start of each server.
-    pub(super) fn use_dotnet(&mut self, program: Option<String>, cx: &mut Context<Self>) {
-        self.config.dotnet = program;
-        self.save();
+    /// Hands the settings on to the servers; a running one takes the program and
+    /// the time to stop from its next start on.
+    pub(super) fn configure_servers(&mut self, cx: &mut Context<Self>) {
         if let Some(dotnet) = self.dotnet() {
+            let lines = self.config.max_lines();
             for (server, _) in self.servers.values() {
-                server.update(cx, |server, _| server.set_dotnet(dotnet.clone()));
+                server.update(cx, |server, _| {
+                    server.set_dotnet(dotnet.clone());
+                    server.max_lines = lines;
+                });
             }
         }
     }

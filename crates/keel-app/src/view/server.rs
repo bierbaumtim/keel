@@ -1,6 +1,7 @@
 //! One server: its processes, its output and the tab that shows them. It
 //! belongs to the app, so closing the tab stops nothing.
 
+use crate::config::CONSOLE_LINES;
 use crate::view::style::clickable;
 use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::mem;
@@ -22,9 +23,6 @@ use rust_i18n::t;
 
 use super::ansi::{Line, parse};
 use super::style::{Lucide, OffIf as _, Tone, icon, panel, tone};
-
-/// Lines of output that are kept.
-const MAX_LINES: usize = 10_000;
 
 /// How often new output is taken over.
 const BATCH: Duration = Duration::from_millis(50);
@@ -95,6 +93,8 @@ pub struct Server {
     stopping: Arc<Mutex<Option<Task>>>,
     output: Option<(Sender<String>, Receiver<String>)>,
     lines: VecDeque<Line>,
+    /// Lines of output kept.
+    pub max_lines: usize,
     ports: BTreeSet<u16>,
     /// Ports the output named with `https`.
     secure: BTreeSet<u16>,
@@ -126,6 +126,7 @@ impl Server {
             stopping: Arc::default(),
             output: None,
             lines: VecDeque::new(),
+            max_lines: CONSOLE_LINES,
             ports: BTreeSet::new(),
             secure: BTreeSet::new(),
             started: Instant::now(),
@@ -422,7 +423,7 @@ impl Server {
         }
         // shortcut: once full, a view scrolled up drifts as lines drop off the
         // top; move the offset along if that gets in the way.
-        if self.lines.len() == MAX_LINES {
+        while self.lines.len() >= self.max_lines {
             self.lines.pop_front();
         }
         self.lines.push_back(line);
