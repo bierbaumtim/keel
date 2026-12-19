@@ -15,3 +15,4 @@ $shortcut.TargetPath = Join-Path $folder "keel.exe"
 $shortcut.IconLocation = Join-Path $folder "keel.ico"
 $shortcut.Save()
 Write-Host "Installed to $folder"
+Set-Location $PSScriptRoot
