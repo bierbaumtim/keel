@@ -9,12 +9,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::view::modal::{action, frame};
+use gpui_kit::component::badge::Badge;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffLinePosition, DiffSide};
 use gpui_kit::component::input::{Editor, Enter, Textarea};
-use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -196,7 +196,6 @@ impl RepoView {
                 .label(label)
                 .off_if(self.busy)
         };
-        let count = |n: u32| (n > 0).then(|| Tag::secondary().xsmall().child(n.to_string()));
         h_flex()
             .gap_2()
             .child(div().font_weight(FontWeight::BOLD).child(branch))
@@ -220,19 +219,23 @@ impl RepoView {
                     ),
             )
             .child(
-                button("repo-pull", t!("pull").into())
-                    .icon(icon(Lucide::ArrowDownToLine))
-                    .children(count(behind))
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.run(Action::Pull(this.pull_mode), cx)),
-                    ),
+                Badge::new().count(behind as usize).child(
+                    button("repo-pull", t!("pull").into())
+                        .icon(icon(Lucide::ArrowDownToLine))
+                        .on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.run(Action::Pull(this.pull_mode), cx)
+                            }),
+                        ),
+                ),
             )
             .child(
-                button("repo-push", t!("push").into())
-                    .icon(icon(Lucide::ArrowUpFromLine))
-                    .children(count(ahead))
-                    .primary()
-                    .on_click(cx.listener(|this, _, _, cx| this.push(false, cx))),
+                Badge::new().count(ahead as usize).child(
+                    button("repo-push", t!("push").into())
+                        .icon(icon(Lucide::ArrowUpFromLine))
+                        .primary()
+                        .on_click(cx.listener(|this, _, _, cx| this.push(false, cx))),
+                ),
             )
             .child(
                 button("repo-force-push", t!("force_push").into())
