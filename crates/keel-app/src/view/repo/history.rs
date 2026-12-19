@@ -898,7 +898,7 @@ impl RepoView {
     pub(super) fn history_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let fold = self.fold_button(cx);
         let field = |id: &'static str, label: String, value: Field| {
-            let button = clickable(id).xsmall().label(label);
+            let button = clickable(id).label(label);
             let button = if self.history.field == value {
                 button.primary()
             } else {
