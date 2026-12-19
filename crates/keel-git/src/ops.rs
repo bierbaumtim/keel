@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::status::{Head, Operation};
-use crate::work::{Change, args, parse_name_status, said};
+use crate::work::{Change, args, os_path, parse_name_status, said};
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -209,7 +209,37 @@ impl crate::Git {
             command.extend(["-m", "1"]);
         }
         command.extend(["--end-of-options", revision]);
-        self.change(repo, &command)
+        let done = self.change(repo, &command);
+        self.end_if_empty(repo, Operation::CherryPick, done)
+    }
+
+    /// A cherry-pick or revert with nothing to commit stays in progress, and
+    /// aborting it would throw away what was staged since. It is ended here,
+    /// which keeps every change.
+    pub(crate) fn end_if_empty(
+        &self,
+        repo: &Path,
+        operation: Operation,
+        done: Result<String>,
+    ) -> Result<String> {
+        let verb = match operation {
+            Operation::CherryPick => "cherry-pick",
+            Operation::Revert => "revert",
+            Operation::Merge | Operation::Rebase => return done,
+        };
+        // Conflicts and a commit that failed both leave the index changed. A
+        // sequence, only started outside Keel, has further commits to pick.
+        if done.is_ok()
+            || self.git_dir(repo)?.join("sequencer").exists()
+            || self.operation(repo)? != Some(operation)
+            || !self.succeeds(repo, &["diff", "--cached", "--quiet", "HEAD"])?
+        {
+            return done;
+        }
+        self.change(repo, &[verb, "--quit"])?;
+        Err(format!(
+            "these changes are already there; the {verb} was ended with nothing to commit"
+        ))
     }
 
     /// Replays the current branch on top of `onto`.
@@ -349,7 +379,14 @@ impl crate::Git {
             Proceed::Abort => "--abort",
             Proceed::Skip => "--skip",
         };
-        self.change(repo, &[verb, flag])
+        if how != Proceed::Continue && self.operation(repo)? == Some(operation) {
+            self.keep_unrelated(repo, Some(operation))?;
+        }
+        let done = self.change(repo, &[verb, flag]);
+        match how {
+            Proceed::Continue => self.end_if_empty(repo, operation, done),
+            Proceed::Abort | Proceed::Skip => done,
+        }
     }
 
     /// Whether a squash merge is waiting to be committed.
@@ -360,7 +397,155 @@ impl crate::Git {
 
     /// Back to before the squash merge; unstaged edits of other files stay.
     pub fn abort_squash(&self, repo: &Path) -> Result<String> {
+        if self.squash_pending(repo) {
+            self.keep_unrelated(repo, None)?;
+        }
         self.change(repo, &["reset", "--merge"])
+    }
+
+    /// Giving up on an operation resets every staged file, also one it never
+    /// touched, such as a change that was there before. Those are unstaged
+    /// first, which keeps them. `None` is a squash merge.
+    fn keep_unrelated(&self, repo: &Path, operation: Option<Operation>) -> Result<()> {
+        let merged = self
+            .merged_tree(repo, operation)
+            .map_err(|error| format!("nothing was aborted: {error}"))?;
+        let Some((result, conflicted)) = merged else {
+            return Ok(());
+        };
+        let names = |command: &[&str]| -> Result<Vec<PathBuf>> {
+            let output = self.checked(repo, &args(command))?;
+            Ok(output
+                .stdout
+                .split(|&byte| byte == 0)
+                .filter(|name| !name.is_empty())
+                .map(os_path)
+                .collect())
+        };
+        let touched = names(&[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--no-renames",
+            "--name-only",
+            "HEAD",
+            &result,
+        ])?;
+        let unrelated: Vec<Change> = self
+            .changes(repo)?
+            .into_iter()
+            .filter(|change| change.staged.is_some())
+            // A rename counts as its two files, each on its own.
+            .flat_map(|change| {
+                let original = change.original.clone().map(|path| Change {
+                    path,
+                    original: None,
+                    ..change.clone()
+                });
+                let new = Change {
+                    original: None,
+                    ..change
+                };
+                [Some(new), original].into_iter().flatten()
+            })
+            .filter(|change| !touched.contains(&change.path) && !conflicted.contains(&change.path))
+            .collect();
+        self.unstage(repo, &unrelated)
+    }
+
+    /// The tree the operation under way would produce, conflicts and all, and
+    /// the files in conflict. Those, and what the tree differs in from HEAD,
+    /// are what the operation touches.
+    fn merged_tree(
+        &self,
+        repo: &Path,
+        operation: Option<Operation>,
+    ) -> Result<Option<(String, Vec<PathBuf>)>> {
+        let git_dir = self.git_dir(repo)?;
+        let read = |file: &str| fs::read_to_string(git_dir.join(file)).unwrap_or_default();
+        let (ours, theirs) = match operation {
+            Some(Operation::Merge) => {
+                let heads = read("MERGE_HEAD");
+                // shortcut: a merge of several branches, only possible outside
+                // Keel, is left to git as it is.
+                if heads.lines().count() != 1 {
+                    return Ok(None);
+                }
+                ("HEAD".to_owned(), heads.trim().to_owned())
+            }
+            None => {
+                // The newest of the squashed commits is listed first.
+                let message = read("SQUASH_MSG");
+                let tip = message
+                    .lines()
+                    .find_map(|line| line.strip_prefix("commit "));
+                let Some(tip) = tip.and_then(|tip| tip.split_whitespace().next()) else {
+                    return Ok(None);
+                };
+                ("HEAD".to_owned(), tip.to_owned())
+            }
+            Some(picked @ (Operation::CherryPick | Operation::Revert)) => {
+                let head = if picked == Operation::CherryPick {
+                    "CHERRY_PICK_HEAD"
+                } else {
+                    "REVERT_HEAD"
+                };
+                let parent = format!("{head}^");
+                let has_parent = self.succeeds(repo, &["rev-parse", "--verify", "-q", &parent])?;
+                let before = if has_parent {
+                    self.line(repo, &["rev-parse", &format!("{parent}^{{tree}}")])?
+                } else {
+                    let empty = args(&["hash-object", "-w", "-t", "tree", "--stdin"]);
+                    let output = self.run(repo, &empty, Some(Vec::new()))?;
+                    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+                };
+                let after = self.line(repo, &["rev-parse", &format!("{head}^{{tree}}")])?;
+                // Reverting applies the change backwards.
+                let (base, other) = match picked {
+                    Operation::Revert => (after, before),
+                    _ => (before, after),
+                };
+                // `merge-tree` takes the base from the history, so one is made
+                // up for it; the commits stay unreferenced.
+                // A fixed name: giving up must not need one to be configured.
+                let commit = |tree: &str, parents: &[&str]| {
+                    let mut command = vec!["-c", "user.name=Keel", "-c", "user.email=keel@invalid"];
+                    command.extend(["commit-tree", "--no-gpg-sign", "-m", "keel"]);
+                    for parent in parents {
+                        command.extend(["-p", parent]);
+                    }
+                    command.push(tree);
+                    self.line(repo, &command)
+                };
+                let base = commit(&base, &[])?;
+                let now = self.line(repo, &["rev-parse", "HEAD^{tree}"])?;
+                (commit(&now, &[&base])?, commit(&other, &[&base])?)
+            }
+            Some(Operation::Rebase) => return Ok(None),
+        };
+        let merged = self.run(
+            repo,
+            &args(&[
+                "merge-tree",
+                "--write-tree",
+                "--name-only",
+                "--no-messages",
+                "-z",
+                &ours,
+                &theirs,
+            ]),
+            None,
+        )?;
+        // The tree, then the conflicted files.
+        let mut names = merged
+            .stdout
+            .split(|&byte| byte == 0)
+            .filter(|name| !name.is_empty());
+        let Some(tree) = names.next() else {
+            return Err(merged.stderr);
+        };
+        let tree = String::from_utf8_lossy(tree).into_owned();
+        Ok(Some((tree, names.map(os_path).collect())))
     }
 
     fn git_dir(&self, repo: &Path) -> Result<PathBuf> {

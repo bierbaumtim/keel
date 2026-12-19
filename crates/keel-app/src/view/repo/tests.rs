@@ -971,3 +971,302 @@ async fn pull_asks_before_it_stashes(cx: &mut TestAppContext) {
         .unwrap();
     drop(std::fs::remove_dir_all(&root));
 }
+
+/// Buttons that throw something away only ask. Cancel leaves all as it was;
+/// yes does it.
+#[gpui_kit::test]
+async fn destructive_actions_wait_for_yes(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root: PathBuf = std::env::temp_dir().join(format!("keel ask {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (origin, repo, tree) = (root.join("origin"), root.join("repo"), root.join("tree"));
+    std::fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "-q", "--bare", "-b", "main"]);
+    git(&root, &["clone", "-q", "origin", "repo"]);
+    let write = |name: &str, text: &str| std::fs::write(repo.join(name), text).unwrap();
+    write("f.txt", "one\n");
+    write("g.txt", "one\n");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    git(&repo, &["push", "-q", "-u", "origin", "HEAD:main"]);
+    // `topic` has a commit of its own, so it goes only when forced.
+    git(&repo, &["switch", "-q", "-c", "topic"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "unmerged"]);
+    git(&repo, &["switch", "-q", "main"]);
+    git(&repo, &["tag", "v1"]);
+    git(&repo, &["worktree", "add", "-q", "../tree", "-b", "tree"]);
+    write("g.txt", "stashed\n");
+    git(&repo, &["stash", "push", "-q"]);
+    // Ahead of and behind the remote: only a forced push gets through.
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "published"]);
+    git(&repo, &["push", "-q"]);
+    git(
+        &repo,
+        &[
+            "commit",
+            "-q",
+            "--amend",
+            "--allow-empty",
+            "-m",
+            "rewritten",
+        ],
+    );
+    write("f.txt", "mine\n");
+    write("g.txt", "mine\n");
+
+    cx.update(gpui_kit::init);
+    let path = repo.clone();
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let filled = slot.clone();
+    let (window, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                let view =
+                    cx.new(|cx| RepoView::new(Git::new(isolation(), None), path, window, cx));
+                *filled.borrow_mut() = Some(view.clone());
+                view
+            })
+        })
+        .await
+        .unwrap();
+    let view = slot.borrow().clone().unwrap();
+    let frame = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    // A click clears the selection, so it is made anew for each one.
+    let select_line = |cx: &mut TestAppContext| {
+        // Another file's diff may still be on screen while this one is read.
+        wait(cx, &view, |view| {
+            !view.busy
+                && view
+                    .text
+                    .as_ref()
+                    .is_some_and(|text| text.patch.ends_with(b"+mine\n"))
+                && view.selected == Some(("g.txt".into(), Area::Unstaged))
+        });
+        frame(cx);
+        view.update(cx, |view, cx| {
+            let diff = view.text.as_ref().unwrap();
+            let range = DiffLineRange::new(diff.file.clone(), DiffSide::Modified, 1, 1);
+            diff.state
+                .clone()
+                .update(cx, |state, cx| state.set_selected_lines(Some(range), cx));
+            cx.notify();
+        });
+        frame(cx);
+    };
+    // Clicks `button`, or the first row's if it has one per row.
+    let click = |cx: &mut TestAppContext, button: &'static str| {
+        // The button shows up, and becomes active, a few frames after what it
+        // acts on.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if button == "discard-lines" {
+                select_line(cx);
+            }
+            frame(cx);
+            cx.update_window(window, |_, window, cx| {
+                if window.try_find(button).is_some() {
+                    return window.click(button, cx);
+                }
+                let row = (0..8usize)
+                    .map(|index| (button, index))
+                    .find(|&id| window.try_find(id).is_some());
+                if let Some(id) = row {
+                    window.click(id, cx);
+                }
+            })
+            .unwrap();
+            cx.run_until_parked();
+            if cx.update(|cx| view.read(cx).confirm.is_some()) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{button} did not ask");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let ran = |args: &[&str], dir: &std::path::Path| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .envs(isolation())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    };
+    // Asked and cancelled, then asked and confirmed.
+    let ask = |cx: &mut TestAppContext, button: &'static str, state: &dyn Fn() -> String| {
+        let before = state();
+        click(cx, button);
+        view.update(cx, |view, cx| {
+            view.confirm = None;
+            cx.notify();
+        });
+        assert_eq!(state(), before, "{button} acted without a yes");
+        click(cx, button);
+        view.update(cx, |view, cx| view.confirmed(cx));
+        wait(cx, &view, |view| !view.busy && view.confirm.is_none());
+        assert_ne!(state(), before, "{button} did nothing");
+    };
+    wait(cx, &view, |view| view.changes().len() == 2);
+
+    ask(cx, "discard", &|| {
+        std::fs::read_to_string(repo.join("f.txt")).unwrap()
+    });
+
+    view.update(cx, |view, cx| {
+        view.select("g.txt".into(), Area::Unstaged, cx)
+    });
+    wait(cx, &view, |view| view.text.is_some());
+    frame(cx);
+    ask(cx, "discard-lines", &|| {
+        std::fs::read_to_string(repo.join("g.txt")).unwrap()
+    });
+
+    ask(cx, "repo-force-push", &|| {
+        ran(&["log", "-1", "--format=%s", "main"], &origin)
+    });
+
+    view.update(cx, |view, cx| view.show_page(Page::Branches, cx));
+    wait(cx, &view, |view| {
+        view.refs().iter().any(|r| r.name == "topic")
+    });
+    let topic = || ran(&["branch", "--list", "topic"], &repo);
+    click(cx, "delete");
+    view.update(cx, |view, cx| view.confirmed(cx));
+    wait(cx, &view, |view| {
+        !view.busy && matches!(view.confirm, Some(Confirm::DeleteBranch(_, true)))
+    });
+    assert!(!topic().is_empty(), "not forced unasked");
+    view.update(cx, |view, cx| view.confirmed(cx));
+    wait(cx, &view, |view| !view.busy && view.confirm.is_none());
+    assert_eq!(topic(), "");
+
+    view.update(cx, |view, cx| view.show_page(Page::Tags, cx));
+    wait(cx, &view, |view| view.refs().iter().any(|r| r.name == "v1"));
+    view.update(cx, |view, cx| view.select_tag("v1".into(), cx));
+    ask(cx, "delete-tag", &|| ran(&["tag"], &repo));
+
+    view.update(cx, |view, cx| view.show_page(Page::Stashes, cx));
+    wait(cx, &view, |view| view.stash_list().len() == 1);
+    view.update(cx, |view, cx| {
+        let stash = view.stash_list()[0].clone();
+        view.toggle_commit(stash.oid, stash.message, cx);
+    });
+    wait(cx, &view, |view| view.history.opened.is_some());
+    ask(cx, "drop", &|| ran(&["stash", "list"], &repo));
+
+    view.update(cx, |view, cx| view.show_page(Page::Remotes, cx));
+    wait(cx, &view, |view| view.remotes().len() == 1);
+    ask(cx, "remove-remote", &|| ran(&["remote"], &repo));
+
+    // The window asks for a worktree once no server runs in it. Git refuses one
+    // with changes, and then asks again before forcing.
+    std::fs::write(tree.join("new"), "x").unwrap();
+    let folder = keel_git::normalize(&tree);
+    view.update(cx, |view, cx| view.confirm_removal(folder.clone(), cx));
+    assert!(tree.join("new").exists());
+    view.update(cx, |view, cx| view.confirmed(cx));
+    wait(cx, &view, |view| {
+        !view.busy && matches!(view.confirm, Some(Confirm::RemoveWorktree(_, true)))
+    });
+    assert!(tree.join("new").exists(), "not forced unasked");
+    view.update(cx, |view, cx| view.confirmed(cx));
+    wait(cx, &view, |view| !view.busy && view.confirm.is_none());
+    assert!(!tree.exists());
+
+    // In the middle of a merge: taking a side and aborting ask too.
+    git(&repo, &["reset", "-q", "--hard"]);
+    git(&repo, &["switch", "-q", "-c", "other"]);
+    write("f.txt", "theirs\n");
+    git(&repo, &["commit", "-q", "-am", "theirs"]);
+    git(&repo, &["switch", "-q", "main"]);
+    write("f.txt", "ours\n");
+    git(&repo, &["commit", "-q", "-am", "ours"]);
+    ran(&["merge", "other"], &repo);
+    view.update(cx, |view, cx| view.show_page(Page::Changes, cx));
+    view.update(cx, |view, cx| view.refresh(cx));
+    wait(cx, &view, |view| view.conflicted(&"f.txt".into()));
+    view.update(cx, |view, cx| {
+        view.select("f.txt".into(), Area::Unstaged, cx)
+    });
+    let file = || std::fs::read_to_string(repo.join("f.txt")).unwrap();
+    ask(cx, "take-incoming", &file);
+    assert_eq!(file(), "theirs\n");
+    ask(cx, "abort", &|| {
+        ran(&["rev-parse", "-q", "--verify", "MERGE_HEAD"], &repo)
+    });
+
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Git cannot take apart the patch that stages a deletion or unstages a new
+/// file, so no line actions are offered for them.
+#[gpui_kit::test]
+async fn whole_files_only_for_deleted_and_new_ones(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo: PathBuf = std::env::temp_dir().join(format!("keel whole {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    for name in ["changed", "deleted"] {
+        std::fs::write(repo.join(name), "one\ntwo\n").unwrap();
+    }
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "first"]);
+    std::fs::write(repo.join("changed"), "one\nmore\n").unwrap();
+    std::fs::remove_file(repo.join("deleted")).unwrap();
+    std::fs::write(repo.join("added"), "one\ntwo\n").unwrap();
+    git(&repo, &["add", "added"]);
+
+    cx.update(gpui_kit::init);
+    let path = repo.clone();
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let filled = slot.clone();
+    let (window, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                let view =
+                    cx.new(|cx| RepoView::new(Git::new(isolation(), None), path, window, cx));
+                *filled.borrow_mut() = Some(view.clone());
+                view
+            })
+        })
+        .await
+        .unwrap();
+    let view = slot.borrow().clone().unwrap();
+    wait(cx, &view, |view| view.changes().len() == 3);
+    for (file, area, side, by_line) in [
+        ("changed", Area::Unstaged, DiffSide::Modified, true),
+        ("deleted", Area::Unstaged, DiffSide::Original, false),
+        ("added", Area::Staged, DiffSide::Modified, false),
+    ] {
+        view.update(cx, |view, cx| view.select(file.into(), area, cx));
+        wait(cx, &view, |view| {
+            view.text.is_some() && view.selected == Some((file.into(), area))
+        });
+        for select in [false, true] {
+            cx.update_window(window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            if select {
+                view.update(cx, |view, cx| {
+                    let diff = view.text.as_ref().unwrap();
+                    let range = DiffLineRange::new(diff.file.clone(), side, 1, 1);
+                    diff.state
+                        .clone()
+                        .update(cx, |state, cx| state.set_selected_lines(Some(range), cx));
+                    cx.notify();
+                });
+            }
+        }
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.try_find("lines").is_some(), by_line, "{file}");
+        })
+        .unwrap();
+    }
+    std::fs::remove_dir_all(&repo).unwrap();
+}

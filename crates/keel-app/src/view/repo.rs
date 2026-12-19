@@ -863,6 +863,7 @@ impl RepoView {
                 Reset::Hard => t!("confirm_reset_hard", subject = subject),
             },
             Confirm::RemoveRemote(name) => t!("confirm_remove_remote", name = name),
+            Confirm::Abort(Operation::Rebase) => t!("confirm_abort_rebase"),
             Confirm::Abort(_) => t!("confirm_abort"),
             Confirm::AbortSquash => t!("confirm_abort_squash"),
             Confirm::TakeSide(path, _) => {

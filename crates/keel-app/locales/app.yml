@@ -569,6 +569,9 @@ mark_resolved:
 no_markers:
   en: 'No complete conflict markers in the file. Edit it or take a whole side.'
   de: 'Keine vollständigen Konfliktmarker in der Datei. Bearbeite sie oder übernimm eine Seite ganz.'
+unclear_markers:
+  en: 'The conflict markers cannot be told apart from the content. Edit the file or take a whole side.'
+  de: 'Die Konfliktmarker lassen sich nicht vom Inhalt unterscheiden. Bearbeite die Datei oder übernimm eine Seite ganz.'
 both:
   en: 'Both'
   de: 'Beide'
@@ -620,6 +623,9 @@ rebase_onto_commit:
 rebase_from_here:
   en: 'Interactive rebase from here…'
   de: 'Interaktiver Rebase ab hier…'
+confirm_abort_rebase:
+  en: 'Abort the rebase and go back to the state before? All changes to tracked files made since it stopped are lost, staged or not.'
+  de: 'Rebase abbrechen und zum Stand davor zurück? Alle seit dem Anhalten gemachten Änderungen an versionierten Dateien gehen verloren, ob vorgemerkt oder nicht.'
 confirm_abort:
   en: 'Abort and go back to the state before? Conflict resolutions made so far are lost.'
   de: 'Abbrechen und zum Stand davor zurück? Bisher aufgelöste Konflikte gehen verloren.'

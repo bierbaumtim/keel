@@ -6,6 +6,7 @@ mod conflict;
 mod env;
 mod extra;
 mod forge;
+mod guard;
 mod history;
 mod ops;
 mod patch;
@@ -18,7 +19,7 @@ mod work;
 
 pub use actions::{Action, Outcome, PullMode, Skip};
 pub use askpass::{Asker, Question, askpass_program};
-pub use conflict::{Choice, Part, parse_conflicts, resolve};
+pub use conflict::{Choice, Part, has_conflict_markers, parse_conflicts, resolve};
 pub use extra::{BlameLine, Submodule, SubmoduleState, Worktree};
 pub use forge::{ReleaseText, TextSource};
 pub use history::{Commit, RefKind, Reference, Remote, Reset, Search, Stash};

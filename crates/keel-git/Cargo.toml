@@ -9,3 +9,6 @@ publish.workspace = true
 keel-process = { path = "../keel-process" }
 getrandom = "0.4"
 serde_json = "1"
+
+[dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }

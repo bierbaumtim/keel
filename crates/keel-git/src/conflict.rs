@@ -25,6 +25,13 @@ fn marker(line: &[u8], sign: u8) -> bool {
         && line.get(7).is_none_or(|&next| b" \r\n".contains(&next))
 }
 
+/// Whether a line opens or closes a conflict, parsed or not.
+pub fn has_conflict_markers(content: &[u8]) -> bool {
+    content
+        .split(|&byte| byte == b'\n')
+        .any(|line| marker(line, b'<') || marker(line, b'>'))
+}
+
 /// `None` if there is no conflict in the file, or a block is not closed.
 pub fn parse_conflicts(content: &[u8]) -> Option<Vec<Part>> {
     #[derive(PartialEq)]
@@ -56,6 +63,9 @@ pub fn parse_conflicts(content: &[u8]) -> Option<Vec<Part>> {
             In::Current if marker(line, b'|') => state = In::Base,
             In::Current | In::Base if marker(line, b'=') => state = In::Incoming,
             In::Current => current.extend_from_slice(line),
+            // A second separator, such as a Markdown underline: which one
+            // divides the sides cannot be told.
+            In::Incoming if marker(line, b'=') => return None,
             In::Incoming if marker(line, b'>') => {
                 parts.push(Part::Conflict {
                     current: std::mem::take(&mut current),
@@ -125,5 +135,24 @@ mod tests {
         );
         assert_eq!(parse_conflicts(b"plain\n"), None);
         assert_eq!(parse_conflicts(b"<<<<<<< HEAD\nx\n"), None);
+        let underline = b"<<<<<<< HEAD\nTitle\n=======\nmine\n=======\ntheirs\n>>>>>>> x\n";
+        assert_eq!(parse_conflicts(underline), None);
+        assert!(has_conflict_markers(underline));
+        assert!(!has_conflict_markers(b"Title\n=======\n"));
+    }
+}
+
+#[cfg(test)]
+mod fuzz {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn unresolved_parts_give_the_file_back(file in proptest::collection::vec(proptest::sample::select(vec!["<<<<<<< a\n", "||||||| b\n", "=======\n", ">>>>>>> c\n", "x", "\r\n", "\n"]), 0..40).prop_map(|p: Vec<&str>| p.concat().into_bytes())) {
+            if let Some(parts) = parse_conflicts(&file) {
+                prop_assert_eq!(resolve(&parts, &[]), file);
+            }
+        }
     }
 }

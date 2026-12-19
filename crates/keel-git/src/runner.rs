@@ -205,6 +205,30 @@ impl Git {
     }
 
     /// A command on disk that may still take as long as one on the network.
+    pub(crate) fn local_env(
+        &self,
+        repo: &Path,
+        args: &[impl AsRef<OsStr>],
+        input: Option<Vec<u8>>,
+        env: &[(String, String)],
+    ) -> Result<GitOutput, GitError> {
+        let mut command = self.command(Some(repo), args);
+        command.envs(env.iter().map(|(name, value)| (name, value)));
+        self.exec_asking(command, input, LOCAL_TIMEOUT, None)
+    }
+
+    /// How many `GIT_CONFIG_KEY_n` the environment already has.
+    pub(crate) fn config_count(&self) -> usize {
+        let name = OsStr::new("GIT_CONFIG_COUNT");
+        self.env
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+            .or_else(|| std::env::var_os(name))
+            .and_then(|value| value.to_str()?.parse().ok())
+            .unwrap_or(0)
+    }
+
     pub(crate) fn local_filtering(
         &self,
         repo: &Path,
@@ -463,5 +487,22 @@ mod tests {
         let result = Git::default().exec(command, Duration::from_millis(200));
         assert!(matches!(result, Err(GitError::Timeout)));
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+}
+
+#[cfg(test)]
+mod fuzz {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn no_password_is_left_in_a_url(user in "[a-z]{0,8}", secret in "[A-Z0-9@:!%]{1,12}", text in ".{0,40}") {
+            let line = format!("{text} https://{user}:Q{secret}Q@host/x.git {text}");
+            let shown = redact(&line);
+            prop_assert!(shown.contains("https://***@host/x.git"), "{}", shown);
+            let secret = format!("Q{secret}Q");
+            prop_assert!(!shown.replace(&text, "").contains(&secret), "{}", shown);
+        }
     }
 }

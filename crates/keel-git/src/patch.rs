@@ -153,8 +153,40 @@ pub fn select(patch: &[u8], reverse: bool, selected: impl Fn(Line) -> bool) -> O
             out.extend_from_slice(b"\\ No newline at end of file\n");
         }
     };
-    for line in header {
-        push(line, false);
+    // Applied backwards, a rename in the header would be undone with any line.
+    let moved = |line: &[u8]| line.starts_with(b"rename ") || line.starts_with(b"copy ");
+    let new_path = header
+        .iter()
+        .find_map(|line| line.strip_prefix(b"+++ "))
+        .filter(|_| reverse && header.iter().any(|line| moved(line)));
+    match new_path {
+        Some(new) => {
+            // `b/path`, or `"b/path"` with quotes.
+            let mut old = new.to_vec();
+            if let Some(side) = old.iter().position(|&byte| byte == b'b') {
+                old[side] = b'a';
+            }
+            let trimmed = |path: &[u8]| path.strip_suffix(b"\t").unwrap_or(path).to_vec();
+            push(
+                &[b"diff --git ", &*trimmed(&old), b" ", &*trimmed(new)].concat(),
+                false,
+            );
+            for &line in &header {
+                if moved(line) || line.starts_with(b"similarity ") || line.starts_with(b"diff ") {
+                    continue;
+                }
+                if line.starts_with(b"--- ") {
+                    push(&[b"--- ", &*old].concat(), false);
+                } else {
+                    push(line, false);
+                }
+            }
+        }
+        None => {
+            for line in header {
+                push(line, false);
+            }
+        }
     }
     let mut any = false;
     // Lines the earlier hunks added or removed, to place the later ones.
@@ -318,5 +350,22 @@ mod tests {
             b"--- a/f\n+++ b/f\n@@ -1,4 +1,3 @@\n a\n-b\n B\n c\n"
         );
         assert_eq!(select(PATCH, false, |_| false), None);
+    }
+}
+
+#[cfg(test)]
+mod fuzz {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn any_bytes_are_taken_without_panic(patch in proptest::collection::vec(proptest::sample::select(vec!["@@ -1,2 +1,2 @@", "@@ -", "+++ b/x", "--- a/x", "rename from x", "-", "+", " ", "\\", "\n", "9999999999", "é"]), 0..40).prop_map(|p: Vec<&str>| p.concat().into_bytes()), reverse: bool) {
+            let lines: Vec<Line> = hunks(&patch).into_iter().flat_map(|h| h.lines).collect();
+            select(&patch, reverse, |_| true);
+            if let [first, .., last] = lines[..] {
+                lines_between(&patch, first, last);
+            }
+        }
     }
 }

@@ -16,7 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use keel_git::{
     Area, Choice, Kind, MergeMode, Operation, Part, Preview, Proceed, RebaseAction, RebaseStep,
-    Saved, parse_conflicts, resolve,
+    Saved, has_conflict_markers, parse_conflicts, resolve,
 };
 use rust_i18n::t;
 
@@ -546,7 +546,8 @@ impl RepoView {
         };
         let edited = path.clone();
         // Without markers the file may have been settled by hand.
-        let settled = conflict.is_none() && read.is_some();
+        let marked = read.is_some_and(|(_, versions)| has_conflict_markers(&versions.disk));
+        let settled = conflict.is_none() && read.is_some() && !marked;
         let chosen = conflict.is_some_and(|c| c.choices.iter().all(Option::is_some));
         let actions =
             h_flex()
@@ -598,7 +599,12 @@ impl RepoView {
         let note = if self.content.is_none() {
             Some(waiting(t!("loading_file"), cx))
         } else if conflict.is_none() {
-            Some(div().text_color(muted).child(t!("no_markers").to_string()))
+            let text = if marked {
+                t!("unclear_markers")
+            } else {
+                t!("no_markers")
+            };
+            Some(div().text_color(muted).child(text.to_string()))
         } else {
             None
         };

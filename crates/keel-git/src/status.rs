@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::runner::{Git, GitError};
+use crate::work::args;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Head {
@@ -93,9 +94,9 @@ impl Git {
     /// Outer error: git did not run. Inner error: git refused.
     pub(crate) fn status(&self, repo: &Path) -> Result<Result<Status, String>, GitError> {
         // No fsmonitor: its value is a program the repository's config can name.
-        let output = self.local(
+        let output = self.guarded(
             repo,
-            &[
+            &args(&[
                 "-c",
                 "core.fsmonitor=false",
                 "--no-optional-locks",
@@ -103,7 +104,8 @@ impl Git {
                 "--porcelain=v2",
                 "--branch",
                 "-z",
-            ],
+            ]),
+            None,
         )?;
         Ok(if output.success {
             Ok(parse_status(&output.stdout))
@@ -283,5 +285,18 @@ u UU N... 1 2 3 4 a b c both\0? extra\0";
             (Some("origin"), "a/b")
         );
         assert!(Ref::parse("refs/remotes/origin/HEAD").is_none());
+    }
+}
+
+#[cfg(test)]
+mod fuzz {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn status_output_never_panics(output in proptest::collection::vec(proptest::sample::select(vec!["1 ", "2 ", "u ", "? ", "# branch.ab ", "# branch.head ", "+1 -2", "S", " ", "\0", "é"]), 0..40).prop_map(|p: Vec<&str>| p.concat().into_bytes())) {
+            parse_status(&output);
+        }
     }
 }

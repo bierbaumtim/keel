@@ -317,3 +317,53 @@ fn unstages_before_the_first_commit() {
     assert_eq!(changes.len(), 2);
     assert!(changes.iter().all(|c| c.staged.is_none()));
 }
+
+#[test]
+fn unstaging_lines_of_a_renamed_file_keeps_the_rename() {
+    let f = Fixture::new("rename lines");
+    let (_, repo) = f.origin_and_clone();
+    let old: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+    f.commit(&repo, "old name", &old);
+    f.git(&repo, &["mv", "old name", "new name"]);
+    let new = old
+        .replace("line 2\n", "two\n")
+        .replace("line 18\n", "eighteen\n");
+    f.write(&repo, "new name", &new);
+    f.git(&repo, &["add", "new name"]);
+    let git = f.runner();
+    let change = find(&git.changes(&repo).unwrap(), "new name").clone();
+    assert_eq!(change.staged, Some(Kind::Renamed));
+
+    let diff = git.diff(&repo, &change, Area::Staged).unwrap();
+    git.apply_lines(&repo, &diff, Apply::Unstage, |line| {
+        matches!(line, Line::Removed(2) | Line::Added(2))
+    })
+    .unwrap();
+    let staged = f.git(&repo, &["show", ":new name"]);
+    assert!(staged.contains("line 2\n") && staged.contains("eighteen"));
+    assert_eq!(f.git(&repo, &["ls-files", "old name"]), "");
+
+    // All lines: the old content, still under the new name.
+    let change = find(&git.changes(&repo).unwrap(), "new name").clone();
+    let diff = git.diff(&repo, &change, Area::Staged).unwrap();
+    git.apply_lines(&repo, &diff, Apply::Unstage, |_| true)
+        .unwrap();
+    assert_eq!(f.git(&repo, &["show", ":new name"]), old.trim_end());
+    assert_eq!(std::fs::read_to_string(repo.join("new name")).unwrap(), new);
+}
+
+#[cfg(unix)]
+#[test]
+fn does_not_follow_a_linked_folder_out_of_the_repository() {
+    let f = Fixture::new("linked folder");
+    let (_, repo) = f.origin_and_clone();
+    let outside = f.root.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    f.write(&outside, "x", "a");
+    std::os::unix::fs::symlink(&outside, repo.join("dir")).unwrap();
+    let git = f.runner();
+    let path = std::path::Path::new("dir/x");
+    assert!(git.working_file(&repo, path).is_err());
+    assert!(git.save_file(&repo, path, b"a", b"b", true).is_err());
+    assert_eq!(std::fs::read(outside.join("x")).unwrap(), b"a");
+}

@@ -62,7 +62,7 @@ pub const MAX_CONTENT: usize = 64 * 1024 * 1024;
 
 type Result<T> = std::result::Result<T, String>;
 
-fn os_path(bytes: &[u8]) -> PathBuf {
+pub(crate) fn os_path(bytes: &[u8]) -> PathBuf {
     #[cfg(unix)]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -166,7 +166,7 @@ pub(crate) const DIFF: [&str; 11] = [
 
 impl Git {
     pub fn changes(&self, repo: &Path) -> Result<Vec<Change>> {
-        let output = self.checked(
+        let output = self.read_guarded(
             repo,
             &args(&[
                 "-c",
@@ -178,6 +178,7 @@ impl Git {
                 "-z",
             ]),
         )?;
+        let output = succeeded(output)?;
         Ok(parse_changes(&output.stdout))
     }
 
@@ -222,7 +223,7 @@ impl Git {
             Area::Unstaged => command.push("--".into()),
         }
         command.push(change.path.clone().into());
-        let output = self.run(repo, &command, None)?;
+        let output = self.read_guarded(repo, &command)?;
         // `--no-index` reports "there are differences" with exit code 1.
         if output.success || (untracked && !output.stdout.is_empty()) {
             Ok(output.stdout)
@@ -337,6 +338,22 @@ impl Git {
         let Some(patch) = patch::select(diff, reverse, selected) else {
             return Ok(());
         };
+        // The diff of such a file is unfiltered; its lines must not be applied.
+        let numstat = self.run(
+            repo,
+            &args(&["apply", "--numstat", "-z", "-"]),
+            Some(patch.clone()),
+        )?;
+        let numstat = String::from_utf8_lossy(&numstat.stdout);
+        if let Some(path) = numstat.trim_end_matches('\0').splitn(3, '\t').nth(2)
+            && self
+                .filter_disabled(repo, path)
+                .map_err(|error| error.to_string())?
+        {
+            return Err(
+                "this file uses a filter that Keel does not run; only the whole file".into(),
+            );
+        }
         let _lock = self.lock(repo);
         let mut command = args(&["apply", "--recount", "--whitespace=nowarn"]);
         if action != Apply::Discard {
@@ -432,16 +449,18 @@ impl Git {
         if size > MAX_CONTENT {
             return Err(format!("file is too large to show ({size} bytes)"));
         }
-        let output = self.filtering(
-            repo,
-            &[args(&["cat-file", "--filters"]), vec![object]].concat(),
-            None,
-        )?;
+        let command = [args(&["cat-file", "--filters"]), vec![object]].concat();
+        let output = succeeded(self.read_guarded(repo, &command)?)?;
         Ok(Some(output.stdout))
     }
 
     /// Contents of a file in the working tree. `None` if it does not exist.
     pub fn working_file(&self, repo: &Path, path: &Path) -> Result<Option<Vec<u8>>> {
+        match stays_inside(repo, path) {
+            None => return Ok(None),
+            Some(false) => return Err("the file is outside the repository".into()),
+            Some(true) => {}
+        }
         let full = repo.join(path);
         let Ok(meta) = fs::symlink_metadata(&full) else {
             return Ok(None);
@@ -470,6 +489,9 @@ impl Git {
         content: &[u8],
         overwrite: bool,
     ) -> Result<Saved> {
+        if stays_inside(repo, path) != Some(true) {
+            return Err("the file is outside the repository".into());
+        }
         let full = repo.join(path);
         let meta = fs::symlink_metadata(&full).ok();
         // Writing would follow the link, possibly out of the repository.
@@ -501,6 +523,11 @@ impl Git {
         Ok(Saved::Written)
     }
 
+    fn read_guarded(&self, repo: &Path, args: &[OsString]) -> Result<GitOutput> {
+        self.guarded(repo, args, None)
+            .map_err(|error| error.to_string())
+    }
+
     pub(crate) fn run(
         &self,
         repo: &Path,
@@ -512,13 +539,23 @@ impl Git {
     }
 
     pub(crate) fn checked(&self, repo: &Path, args: &[OsString]) -> Result<GitOutput> {
-        let output = self.run(repo, args, None)?;
-        if output.success {
-            Ok(output)
-        } else {
-            Err(output.stderr)
-        }
+        succeeded(self.run(repo, args, None)?)
     }
+}
+
+fn succeeded(output: GitOutput) -> Result<GitOutput> {
+    if output.success {
+        Ok(output)
+    } else {
+        Err(output.stderr)
+    }
+}
+
+/// Whether the folders above `path` stay in the repository once links are
+/// followed. `None` if they do not exist.
+fn stays_inside(repo: &Path, path: &Path) -> Option<bool> {
+    let parent = repo.join(path).parent()?.canonicalize().ok()?;
+    Some(parent.starts_with(repo.canonicalize().ok()?))
 }
 
 pub(crate) fn args(list: &[&str]) -> Vec<OsString> {
@@ -550,5 +587,19 @@ mod tests {
         assert_eq!(changes[2].unstaged, Some(Kind::Conflicted));
         assert_eq!(changes[3].path, Path::new("a b"));
         assert_eq!(changes[3].unstaged, Some(Kind::Untracked));
+    }
+}
+
+#[cfg(test)]
+mod fuzz {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn status_output_never_panics(output in proptest::collection::vec(proptest::sample::select(vec!["1 ", "2 ", "u ", "? ", "A", ".", "M", " ", "\0", "é", "S"]), 0..40).prop_map(|p: Vec<&str>| p.concat().into_bytes())) {
+            parse_changes(&output);
+            parse_name_status(&output);
+        }
     }
 }

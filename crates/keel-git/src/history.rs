@@ -443,7 +443,8 @@ impl crate::Git {
             command.extend(["-m", "1"]);
         }
         command.extend(["--end-of-options", revision]);
-        self.change(repo, &command)
+        let done = self.change(repo, &command);
+        self.end_if_empty(repo, crate::Operation::Revert, done)
     }
 
     pub fn remotes(&self, repo: &Path) -> Result<Vec<Remote>> {

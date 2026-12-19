@@ -220,11 +220,24 @@ impl crate::Git {
         path: &Path,
         revision: Option<&str>,
     ) -> Result<Vec<BlameLine>> {
-        let mut command = args(&["--literal-pathspecs", "blame", "--porcelain"]);
+        let mut command = args(&[
+            "--literal-pathspecs",
+            "-c",
+            "core.fsmonitor=false",
+            "blame",
+            "--porcelain",
+            "--no-textconv",
+        ]);
         command.extend(revision.map(OsString::from));
         command.push("--".into());
         command.push(path.into());
-        Ok(parse_blame(&self.checked(repo, &command)?.stdout))
+        let output = self
+            .guarded(repo, &command, None)
+            .map_err(|error| error.to_string())?;
+        if !output.success {
+            return Err(output.stderr);
+        }
+        Ok(parse_blame(&output.stdout))
     }
 
     /// The commits that touched the file, newest first, following renames; each
@@ -329,5 +342,19 @@ mod tests {
         assert_eq!(lines[1].oid, None);
         assert_eq!(lines[2].summary, "first");
         assert_eq!(lines[2].text, "thr\u{fffd}ee");
+    }
+}
+
+#[cfg(test)]
+mod fuzz {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn listings_never_panic(output in proptest::collection::vec(proptest::sample::select(vec!["worktree ", "HEAD ", "branch ", "author ", "author-time ", "0000000000000000000000000000000000000000", " ", "\t", "\n", "\0", "é"]), 0..40).prop_map(|p: Vec<&str>| p.concat().into_bytes())) {
+            parse_worktrees(&output);
+            parse_blame(&output);
+        }
     }
 }
