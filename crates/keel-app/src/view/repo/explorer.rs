@@ -14,7 +14,7 @@ use rust_i18n::t;
 
 use super::render::LIST_WIDTH;
 use super::tree::{List, Node};
-use super::{Content, RepoView, background, viewer};
+use super::{Content, Rendered, RepoView, background, viewer};
 use crate::view::style::RowHover as _;
 use crate::view::style::toggle;
 use crate::view::style::{Lucide, icon, panel, split};
@@ -103,8 +103,14 @@ impl RepoView {
                     .any(|kind| matches!(kind, Some(Kind::Untracked | Kind::Added | Kind::Renamed)))
         });
         let (history, blame) = (path.to_path_buf(), path.to_path_buf());
+        let outlined = !self.raw_markdown
+            && matches!(
+                self.content,
+                Some(Content::Source(_, Some(Rendered::Markdown(_))))
+            );
         h_flex()
             .gap_2()
+            .children(outlined.then(|| self.outline_toggle(cx)))
             .child(
                 div()
                     .flex_1()

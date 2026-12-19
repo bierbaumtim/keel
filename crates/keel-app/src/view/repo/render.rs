@@ -24,8 +24,9 @@ use rust_i18n::t;
 use super::history::Page;
 use super::tree::{self, List, Node};
 use super::{Confirm, ListMode, RepoView};
+use crate::view::outline::{Outlined, fold_button};
 use crate::view::style::{Tone, kind_color, panel, tone};
-use crate::view::viewer::{Content, Picture, Rendered, Side, hex_marks, hex_row, markdown};
+use crate::view::viewer::{Content, Picture, Rendered, Side, hex_marks, hex_row};
 
 const ROW_HEIGHT: f32 = 28.;
 pub(super) const LIST_WIDTH: f32 = 340.;
@@ -495,8 +496,16 @@ impl RepoView {
             .map(|(rev, _)| rev);
         let (of_history, of_blame) = (path.clone(), path.clone());
 
+        let outlined = editing.is_none()
+            && self.rendered_diff
+            && matches!(
+                self.content,
+                Some(Content::Text(_, Some(Rendered::Markdown(_))))
+            );
+
         h_flex()
             .gap_2()
+            .children(outlined.then(|| self.outline_toggle(cx)))
             .child(
                 div()
                     .flex_1()
@@ -636,6 +645,15 @@ impl RepoView {
                         }))
                 }),
             )
+    }
+
+    /// Folds the outline of a rendered Markdown file away and back.
+    pub(super) fn outline_toggle(&self, cx: &Context<Self>) -> AnyElement {
+        let toggle = cx.listener(|this, _, _, cx| {
+            this.outline_folded = !this.outline_folded;
+            cx.notify();
+        });
+        fold_button(self.outline_folded, &self.outline_peek, toggle)
     }
 
     /// Switches the diff to the rendered file and back.
@@ -875,9 +893,9 @@ impl RepoView {
                 Rendered::Markdown([_, text]) => {
                     let name = self.file.as_deref().unwrap_or_else(|| Path::new(""));
                     let text = text.clone().unwrap_or_default();
-                    markdown(name.display().to_string().into(), text)
-                        .size_full()
-                        .into_any_element()
+                    let id = name.display().to_string();
+                    let (folded, peek) = (self.outline_folded, self.outline_peek.clone());
+                    Outlined::new(id, text, folded, peek).into_any_element()
                 }
             },
             Some(Content::Source(..)) => match &self.file_view {

@@ -195,6 +195,9 @@ pub struct RepoView {
     raw_markdown: bool,
     /// Diffs of those show the rendered file instead.
     rendered_diff: bool,
+    /// The outline of rendered Markdown is hidden.
+    outline_folded: bool,
+    outline_peek: Entity<super::outline::Peek>,
     /// Whether the two rendered sides scroll together.
     sync_scroll: bool,
     /// The pending message last put into the commit field.
@@ -268,6 +271,8 @@ impl RepoView {
             scroll: UniformListScrollHandle::new(),
             raw_markdown: false,
             rendered_diff: false,
+            outline_folded: true,
+            outline_peek: cx.new(|_| Default::default()),
             sync_scroll: true,
             prefilled: None,
             _message_events: events,

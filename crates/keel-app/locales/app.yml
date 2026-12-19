@@ -782,6 +782,9 @@ open_repo:
 toggle_sidebar:
   de: "Seitenleiste ein-/ausblenden"
   en: "Show or hide the sidebar"
+toggle_outline:
+  de: "Gliederung ein-/ausblenden"
+  en: "Show or hide the outline"
 close_tab:
   de: "Tab schließen"
   en: "Close tab"

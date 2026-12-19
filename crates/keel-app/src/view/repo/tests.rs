@@ -723,6 +723,10 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     view.update(cx, |view, cx| view.choose_file("readme.md".into(), cx));
     wait(cx, &view, |view| view.content.is_some());
     frame(cx);
+    // The outline starts folded; the bar with the file's name opens it.
+    cx.update_window(window, |_, window, cx| window.click("collapse", cx))
+        .unwrap();
+    cx.update(|cx| assert!(!view.read(cx).outline_folded));
     view.update(cx, |view, cx| {
         view.raw_markdown = true;
         cx.notify();

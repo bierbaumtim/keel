@@ -4,6 +4,7 @@ mod command;
 mod group;
 mod link;
 mod modal;
+mod outline;
 mod overview;
 mod prompt;
 mod render;

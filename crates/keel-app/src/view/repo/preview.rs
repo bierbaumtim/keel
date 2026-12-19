@@ -13,13 +13,17 @@ use rust_i18n::t;
 use similar::{ChangeTag, TextDiff};
 
 use super::RepoView;
+use crate::view::outline::{self, Heading, Outlined, Peek, headings};
 use crate::view::style::{Tone, tone};
-use crate::view::viewer::{Rendered, document, markdown};
+use crate::view::viewer::{Rendered, document};
 
 /// Both versions, parsed once per diff, and how far each was last scrolled.
 pub(super) struct Preview {
     sides: [Option<(Entity<TextViewState>, Subscription)>; 2],
     seen: Rc<Cell<[f32; 2]>>,
+    /// The side the outline lists and scrolls, the new one if there is one,
+    /// and its headings; the other side follows by synced scrolling.
+    outline: (usize, Rc<[Heading]>),
 }
 
 impl Preview {
@@ -28,6 +32,10 @@ impl Preview {
         // API they are not the same.
         let [removed, added] = changed_lines(rendered);
         let [old, new] = rendered;
+        let outline = match new {
+            Some(new) => (1, headings(new)),
+            None => (0, headings(old.as_deref().unwrap_or_default())),
+        };
         let side = |text: &Option<SharedString>,
                     lines: Vec<u32>,
                     kind: Tone,
@@ -63,6 +71,7 @@ impl Preview {
                 side(new, added, Tone::Good, cx),
             ],
             seen: Default::default(),
+            outline,
         }
     }
 
@@ -90,7 +99,7 @@ impl Preview {
         }
     }
 
-    fn side_by_side(&self, sync: bool, cx: &App) -> AnyElement {
+    fn side_by_side(&self, sync: bool, folded: bool, peek: &Entity<Peek>, cx: &App) -> AnyElement {
         let column = |title: String, state: &Entity<TextViewState>| {
             v_flex()
                 .flex_1()
@@ -108,9 +117,17 @@ impl Preview {
         let [old, new] = &self.sides;
         let lists = self.lists(cx).filter(|_| sync);
         let seen = self.seen.clone();
+        let (side, headings) = &self.outline;
+        let shown = self.sides[*side].as_ref();
+        let sidebar = shown
+            .and_then(|(state, _)| outline::sidebar("markdown-outline", headings, state))
+            .map(|sidebar| sidebar.collapsed(folded));
+        let overlay = shown.and_then(|(state, _)| outline::overlay(headings, state, peek, cx));
         h_flex()
+            .relative()
             .size_full()
             .gap_2()
+            .children(sidebar)
             .children(
                 old.as_ref()
                     .map(|(state, _)| column(t!("old").into(), state)),
@@ -142,6 +159,8 @@ impl Preview {
                 .absolute()
                 .size_0()
             }))
+            // Last, so that it lies over both sides.
+            .children(overlay)
             .into_any_element()
     }
 }
@@ -211,16 +230,25 @@ impl RepoView {
         if self.split
             && let Some(preview) = self.text.as_ref().and_then(|text| text.preview.as_ref())
         {
-            return preview.side_by_side(self.sync_scroll, cx);
+            return preview.side_by_side(
+                self.sync_scroll,
+                self.outline_folded,
+                &self.outline_peek,
+                cx,
+            );
         }
         let [old, new] = sides;
         let Some(text) = new.as_ref().or(old.as_ref()) else {
             return self.note(t!("diff_too_large").into(), cx);
         };
         let path = self.shown_file();
-        markdown(format!("diff-md-{}", path.display()).into(), text.clone())
-            .size_full()
-            .into_any_element()
+        Outlined::new(
+            format!("diff-md-{}", path.display()),
+            text.clone(),
+            self.outline_folded,
+            self.outline_peek.clone(),
+        )
+        .into_any_element()
     }
 }
 
