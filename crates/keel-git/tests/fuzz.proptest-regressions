@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 11b1206695818fd5aeaec78db3c481c810f0aaea5e52d9e10ce3e284d2724dd6 # shrinks to steps = [Write(0), CherryPick, Stage, Abort]
+cc 0af622c9e6d90a61c11da7877498ebabefacd31889c543f61637041a0a45349b # shrinks to (old, new, action, rename, mask) = ("k1\nk2\nk3\nk4\nk5\na\na\n\\ z\na\n@@ -1 +1 @@", "k1\nk2\nk3\nk4\nk5\n\\ z\n@@ -1 +1 @@\n", Unstage, true, 17156361355452822606)

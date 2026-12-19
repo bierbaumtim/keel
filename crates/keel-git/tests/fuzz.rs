@@ -104,6 +104,11 @@ fn any_line_selection_loses_nothing() {
         }
 
         if let Some((diff, _)) = lines_of(&git, &repo, area) {
+            // Too little may be left in common: git then reports the two files
+            // on their own, and "the rest" is no longer one diff.
+            if rename && !String::from_utf8_lossy(&diff).contains("rename from") {
+                return Ok(());
+            }
             git.apply_lines(&repo, &diff, action, |_| true)
                 .map_err(TestCaseError::fail)?;
         }
