@@ -10,15 +10,16 @@ use std::sync::Arc;
 
 use crate::view::modal::{action, frame};
 use gpui_kit::component::badge::Badge;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffLinePosition, DiffSide};
 use gpui_kit::component::input::{Editor, Enter, Textarea};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use keel_git::{Action, Apply, Area, Change, Kind, Line, Operation, hunks};
+use keel_git::{Action, Apply, Area, Change, Kind, Line, Operation, PullMode, hunks};
 use rust_i18n::t;
 
 use super::history::Page;
@@ -224,15 +225,9 @@ impl RepoView {
                     ),
             )
             .child(
-                Badge::new().count(behind as usize).child(
-                    button("repo-pull", t!("pull").into())
-                        .icon(icon(Lucide::ArrowDownToLine))
-                        .on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.run(Action::Pull(this.pull_mode), cx)
-                            }),
-                        ),
-                ),
+                Badge::new()
+                    .count(behind as usize)
+                    .child(self.pull_button(cx)),
             )
             .child(
                 Badge::new().count(ahead as usize).child(
@@ -260,6 +255,43 @@ impl RepoView {
                     .label(t!("refresh").to_string())
                     .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
+    }
+
+    /// Pull with the default mode; the arrow offers each mode once.
+    fn pull_button(&self, cx: &mut Context<Self>) -> DropdownButton {
+        let view = cx.entity();
+        let default = self.pull_mode;
+        DropdownButton::new("repo-pull-menu")
+            .small()
+            .disabled(self.busy)
+            .button(
+                Button::new("repo-pull")
+                    .cursor_pointer()
+                    .icon(icon(Lucide::ArrowDownToLine))
+                    .label(t!("pull").to_string())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let mode = this.pull_mode;
+                        this.run(Action::PullHere { mode, stash: false }, cx)
+                    })),
+            )
+            .dropdown_menu(move |mut menu, _, _| {
+                for (mode, label) in [
+                    (PullMode::FfOnly, t!("pull_ff_only")),
+                    (PullMode::Merge, t!("pull_merge")),
+                    (PullMode::Rebase, t!("pull_rebase")),
+                ] {
+                    let view = view.clone();
+                    let label = format!("{} {label}", t!("pull"));
+                    menu = menu.item(PopupMenuItem::new(label).checked(mode == default).on_click(
+                        move |_, _, cx| {
+                            view.update(cx, |this, cx| {
+                                this.run(Action::PullHere { mode, stash: false }, cx)
+                            });
+                        },
+                    ));
+                }
+                menu
+            })
     }
 
     fn entry(&self, index: usize, entry: Entry, cx: &mut Context<Self>) -> AnyElement {

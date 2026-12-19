@@ -221,7 +221,8 @@ impl Keel {
             }),
             Cmd::Pull => {
                 let mode = self.config.pull_mode();
-                in_repo(cx, &|view, cx| view.command(Action::Pull(mode), cx))
+                let pull = Action::PullHere { mode, stash: false };
+                in_repo(cx, &|view, cx| view.command(pull.clone(), cx))
             }
             Cmd::Push => in_repo(cx, &|view, cx| view.command_push(cx)),
             Cmd::Refresh => {

@@ -40,7 +40,7 @@ fn cell(width: f32) -> Div {
 pub(super) fn action_name(action: &Action) -> String {
     match action {
         Action::Fetch { .. } => t!("fetch").into(),
-        Action::Pull(_) => t!("pull").into(),
+        Action::Pull(_) | Action::PullHere { .. } => t!("pull").into(),
         Action::Switch(branch) => t!("switch_to", branch = branch).into(),
         Action::UpdateSubmodules => t!("update_submodules").into(),
     }
@@ -51,6 +51,8 @@ pub(super) fn outcome_name(outcome: &Outcome) -> String {
         Outcome::Done(_) => t!("done"),
         Outcome::Failed(_) => t!("failed"),
         Outcome::Conflict(_) => t!("conflict_aborted"),
+        Outcome::Unresolved(_) => t!("pull_unresolved"),
+        Outcome::NeedsStash(..) => t!("pull_needs_stash"),
         Outcome::TimedOut => t!("timed_out"),
         Outcome::Cancelled => t!("cancelled"),
         Outcome::Interrupted => t!("interrupted"),
@@ -73,7 +75,12 @@ pub(super) fn outcome_name(outcome: &Outcome) -> String {
 
 /// What to show below the outcome: a hint if a login was needed, then git's text.
 pub(super) fn outcome_detail(outcome: &Outcome) -> String {
-    let (Outcome::Done(text) | Outcome::Failed(text) | Outcome::Conflict(text)) = outcome else {
+    let (Outcome::Done(text)
+    | Outcome::Failed(text)
+    | Outcome::Conflict(text)
+    | Outcome::Unresolved(text)
+    | Outcome::NeedsStash(text, _)) = outcome
+    else {
         return String::new();
     };
     let hint = match outcome {

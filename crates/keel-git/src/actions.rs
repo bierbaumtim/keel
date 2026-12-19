@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::runner::{Git, GitError, GitOutput};
 use crate::status::{Head, Operation, Status};
@@ -18,6 +18,13 @@ pub enum Action {
         prune: bool,
     },
     Pull(PullMode),
+    /// A pull of the one repository in front of the user. Local changes are
+    /// left to git, and conflicts stay to be resolved. `stash` sets the changes
+    /// aside and restores them; only when the user asked for it.
+    PullHere {
+        mode: PullMode,
+        stash: bool,
+    },
     Switch(String),
     /// Also checks out submodules that are missing.
     UpdateSubmodules,
@@ -45,6 +52,11 @@ pub enum Outcome {
     Failed(String),
     /// A merge or rebase pull hit conflicts and was aborted again.
     Conflict(String),
+    /// A pull left conflicts, or an unfinished merge or rebase, to resolve.
+    Unresolved(String),
+    /// Git refused and nothing changed; the local changes (the paths) may be
+    /// the reason.
+    NeedsStash(String, Vec<PathBuf>),
     TimedOut,
     Cancelled,
     /// A pull was stopped before git recorded a merge; files it had already
@@ -55,6 +67,15 @@ pub enum Outcome {
 /// Given as `-c`, this also reaches the merge, rebase and reset processes git
 /// starts itself; submodules only move on explicit request.
 pub(crate) const NO_RECURSE: [&str; 2] = ["-c", "submodule.recurse=false"];
+
+/// Why this branch has nothing to pull from.
+fn unpullable(status: &Status) -> Option<Skip> {
+    if matches!(status.head, Head::Detached(_)) {
+        Some(Skip::Detached)
+    } else {
+        status.upstream.is_none().then_some(Skip::NoUpstream)
+    }
+}
 
 /// Ends an action early with its outcome.
 struct Stop(Outcome);
@@ -84,6 +105,7 @@ impl Git {
         let result = match action {
             Action::Fetch { prune } => self.fetch_all(repo, *prune),
             Action::Pull(mode) => self.pull(repo, *mode),
+            Action::PullHere { mode, stash } => self.pull_here(repo, *mode, *stash),
             Action::Switch(branch) => self.switch(repo, branch),
             Action::UpdateSubmodules => self.update_submodules(repo),
         };
@@ -104,8 +126,8 @@ impl Git {
         }))
     }
 
-    /// The status, unless the repository must not be touched.
-    fn clean_status(&self, repo: &Path) -> Result<Status, Stop> {
+    /// The status, unless an operation is under way.
+    fn idle_status(&self, repo: &Path) -> Result<Status, Stop> {
         let git_dir = self.local(repo, &["rev-parse", "--absolute-git-dir"])?;
         if !git_dir.success {
             return Err(Stop(Outcome::Failed(git_dir.stderr)));
@@ -114,9 +136,13 @@ impl Git {
         if crate::status::operation(Path::new(&git_dir)).is_some() {
             return Err(Stop(Outcome::Skipped(Skip::OperationRunning)));
         }
-        let status = self
-            .status(repo)?
-            .map_err(|error| Stop(Outcome::Failed(error)))?;
+        self.status(repo)?
+            .map_err(|error| Stop(Outcome::Failed(error)))
+    }
+
+    /// The status, unless the repository must not be touched.
+    fn clean_status(&self, repo: &Path) -> Result<Status, Stop> {
+        let status = self.idle_status(repo)?;
         if status.blocking > 0 {
             return Err(Stop(Outcome::Skipped(Skip::LocalChanges)));
         }
@@ -125,36 +151,13 @@ impl Git {
 
     fn pull(&self, repo: &Path, mode: PullMode) -> Result<Outcome, Stop> {
         let status = self.clean_status(repo)?;
-        if matches!(status.head, Head::Detached(_)) {
-            return Ok(Outcome::Skipped(Skip::Detached));
+        if let Some(skip) = unpullable(&status) {
+            return Ok(Outcome::Skipped(skip));
         }
-        if status.upstream.is_none() {
-            return Ok(Outcome::Skipped(Skip::NoUpstream));
+        let output = self.run_pull(repo, mode, false, &status)?;
+        if output.success {
+            return Ok(finish(output));
         }
-        // Every choice is spelled out so that the user's configuration cannot
-        // turn a fast-forward into a rebase, stash changes or move submodules.
-        let mut args = NO_RECURSE.to_vec();
-        args.extend(["pull", "--no-autostash", "--no-recurse-submodules"]);
-        args.extend(match mode {
-            PullMode::FfOnly => ["--no-rebase", "--ff-only"].as_slice(),
-            PullMode::Merge => &["--no-rebase", "--ff", "--no-edit"],
-            PullMode::Rebase => &["--rebase=true"],
-        });
-        let output = match self.remote(repo, &args) {
-            Ok(output) if output.success => return Ok(finish(output)),
-            Ok(output) => output,
-            // Stopped half-way through: clean up before reporting it.
-            Err(error) => {
-                let cleanup = self.uncancellable();
-                cleanup.abort_pull(repo)?;
-                let left = cleanup.status(repo)?.is_ok_and(|s| s.blocking > 0);
-                return if left {
-                    Ok(Outcome::Interrupted)
-                } else {
-                    Err(error.into())
-                };
-            }
-        };
         Ok(match self.abort_pull(repo)? {
             None => finish(output),
             Some(aborted) if aborted.success => Outcome::Conflict(output.text()),
@@ -162,9 +165,101 @@ impl Git {
         })
     }
 
-    /// Aborts a merge or rebase a pull left behind. The repository was clean and
-    /// idle before, so nothing is lost; left half-merged it could not be resolved
-    /// inside the app yet.
+    fn pull_here(&self, repo: &Path, mode: PullMode, stash: bool) -> Result<Outcome, Stop> {
+        let before = self.idle_status(repo)?;
+        // Git refuses to pull, and to stash, over unresolved files.
+        if before.conflicted > 0 {
+            return Ok(Outcome::Skipped(Skip::LocalChanges));
+        }
+        if let Some(skip) = unpullable(&before) {
+            return Ok(Outcome::Skipped(skip));
+        }
+        let output = self.run_pull(repo, mode, stash, &before)?;
+        let after = match self.idle_status(repo) {
+            Ok(after) => after,
+            Err(Stop(Outcome::Skipped(Skip::OperationRunning))) => {
+                return Ok(Outcome::Unresolved(output.text()));
+            }
+            Err(stop) => return Err(stop),
+        };
+        // Restoring a stash can conflict although git reports success.
+        if after.conflicted > 0 {
+            return Ok(Outcome::Unresolved(output.text()));
+        }
+        if output.success || stash || before.blocking == 0 {
+            return Ok(finish(output));
+        }
+        // Without anything incoming, or with a fast-forward that is impossible
+        // anyway, stashing would not help. A rebase refuses before it fetches.
+        let (ahead, behind) = after.ahead_behind.unwrap_or_default();
+        if mode != PullMode::Rebase && (behind == 0 || (mode == PullMode::FfOnly && ahead > 0)) {
+            return Ok(finish(output));
+        }
+        let names = [
+            "diff",
+            "--name-only",
+            "-z",
+            "--ignore-submodules=dirty",
+            "HEAD",
+        ];
+        let changed = self.local(repo, &names)?;
+        let changed = changed
+            .stdout
+            .split(|&byte| byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| PathBuf::from(String::from_utf8_lossy(path).into_owned()))
+            .collect();
+        Ok(Outcome::NeedsStash(output.text(), changed))
+    }
+
+    /// Runs `git pull`. One that is stopped half-way is aborted again.
+    fn run_pull(
+        &self,
+        repo: &Path,
+        mode: PullMode,
+        stash: bool,
+        before: &Status,
+    ) -> Result<GitOutput, Stop> {
+        // Every choice is spelled out so that the user's configuration cannot
+        // turn a fast-forward into a rebase, stash changes or move submodules.
+        let mut args = NO_RECURSE.to_vec();
+        let autostash = if stash {
+            "--autostash"
+        } else {
+            "--no-autostash"
+        };
+        args.extend(["pull", autostash, "--no-recurse-submodules"]);
+        args.extend(match mode {
+            PullMode::FfOnly => ["--no-rebase", "--ff-only"].as_slice(),
+            PullMode::Merge => &["--no-rebase", "--ff", "--no-edit"],
+            PullMode::Rebase => &["--rebase=true"],
+        });
+        self.remote(repo, &args).or_else(|error| {
+            let cleanup = self.uncancellable();
+            cleanup.abort_pull(repo)?;
+            // Cut off before git recorded the merge, a stash is in no list yet;
+            // quitting the merge puts it there.
+            let stranded = stash
+                && cleanup
+                    .local(repo, &["rev-parse", "-q", "--verify", "MERGE_AUTOSTASH"])?
+                    .success;
+            if stranded {
+                cleanup.remote(repo, &["merge", "--quit"])?;
+            }
+            let left = stranded
+                || cleanup
+                    .status(repo)?
+                    .is_ok_and(|after| after.blocking != before.blocking);
+            Err(if left {
+                Stop(Outcome::Interrupted)
+            } else {
+                error.into()
+            })
+        })
+    }
+
+    /// Aborts a merge or rebase a pull left behind. The repository was idle
+    /// before, and git does not merge into changed files, so local changes stay.
     fn abort_pull(&self, repo: &Path) -> Result<Option<GitOutput>, GitError> {
         let git_dir = self.local(repo, &["rev-parse", "--absolute-git-dir"])?;
         let git_dir = String::from_utf8_lossy(&git_dir.stdout).trim().to_owned();

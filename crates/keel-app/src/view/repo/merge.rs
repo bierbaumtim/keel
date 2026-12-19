@@ -410,10 +410,47 @@ impl RepoView {
         )
     }
 
+    /// After a pull whose stash did not restore cleanly: git keeps the stash
+    /// as a copy, to be deleted once the conflicts are settled.
+    fn stash_left_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let before = self.stashed_before.as_ref()?;
+        let conflicted = |change: &keel_git::Change| change.unstaged == Some(Kind::Conflicted);
+        if self.changes().iter().any(conflicted) {
+            return None;
+        }
+        let stash = self
+            .stash_list()
+            .iter()
+            .find(|stash| stash.message == "autostash" && !before.contains(&stash.oid))?
+            .clone();
+        Some(
+            h_flex()
+                .gap_2()
+                .p_2()
+                .rounded_xl()
+                .border_1()
+                .border_color(cx.theme().warning)
+                .bg(cx.theme().background)
+                .child(div().flex_1().child(t!("stash_left").to_string()))
+                .child(
+                    Button::new("drop-autostash")
+                        .cursor_pointer()
+                        .icon(icon(Lucide::X))
+                        .small()
+                        .label(t!("delete_stash").to_string())
+                        .off_if(self.busy)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.confirm = Some(Confirm::DropStash(stash.clone()));
+                            cx.notify();
+                        })),
+                ),
+        )
+    }
+
     /// Says what is under way, and how to get on.
     pub(super) fn operation_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
         let Some(operation) = self.operation() else {
-            return self.squash_bar(cx);
+            return self.squash_bar(cx).or_else(|| self.stash_left_bar(cx));
         };
         let conflicts = self
             .changes()

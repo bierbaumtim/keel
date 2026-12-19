@@ -18,6 +18,7 @@ mod xsd_tree;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use gpui_kit::component::diff::{DiffEvent, DiffFile, DiffMode, DiffSide, DiffState};
@@ -32,6 +33,7 @@ use rust_i18n::t;
 
 use super::render::{action_name, outcome_detail, outcome_name};
 use super::viewer::{self, Content, Rendered, Source, Versions};
+use history::Page;
 
 pub use extra::Request;
 
@@ -132,6 +134,8 @@ enum Confirm {
     DeleteBranch(String, bool),
     DeleteTag(String),
     DropStash(Stash),
+    /// Pull again with the local changes (the paths) set aside.
+    StashPull(PullMode, Vec<PathBuf>),
     Reset {
         mode: Reset,
         oid: String,
@@ -153,6 +157,9 @@ enum Confirm {
 pub struct RepoView {
     /// As chosen in the overview.
     pub pull_mode: PullMode,
+    /// The stashes there were before a pull that set changes aside; a new one
+    /// left behind could not be restored cleanly.
+    stashed_before: Option<Vec<String>>,
     git: Git,
     path: PathBuf,
     state: Option<State>,
@@ -244,6 +251,7 @@ impl RepoView {
         });
         let mut this = Self {
             pull_mode: PullMode::FfOnly,
+            stashed_before: None,
             git,
             path,
             state: None,
@@ -685,6 +693,15 @@ impl RepoView {
                 |_, _, _| {},
             ),
             Some(Confirm::DropStash(stash)) => self.stash("drop", stash, cx),
+            Some(Confirm::StashPull(mode, _)) => {
+                self.stashed_before = Some(
+                    self.stash_list()
+                        .iter()
+                        .map(|stash| stash.oid.clone())
+                        .collect(),
+                );
+                self.run(Action::PullHere { mode, stash: true }, cx)
+            }
             Some(Confirm::Reset { mode, oid, .. }) => self.act(
                 cx,
                 move |git, repo| git.reset(repo, &oid, mode),
@@ -774,6 +791,12 @@ impl RepoView {
 
     /// Fetch or pull, as in the overview but for this repository alone.
     fn run(&mut self, action: Action, cx: &mut Context<Self>) {
+        let ended = Arc::new(Mutex::new(None));
+        let slot = ended.clone();
+        let mode = match action {
+            Action::PullHere { mode, .. } => Some(mode),
+            _ => None,
+        };
         self.act(
             cx,
             move |git, repo| {
@@ -785,14 +808,26 @@ impl RepoView {
                     outcome_detail(&outcome)
                 );
                 let text = text.trim().to_owned();
-                match outcome {
-                    Outcome::Done(_) | Outcome::Skipped(_) => Ok(text),
+                let result = match outcome {
+                    Outcome::Done(_) | Outcome::Skipped(_) | Outcome::NeedsStash(..) => Ok(text),
                     _ => Err(text),
+                };
+                if let Ok(mut slot) = slot.lock() {
+                    *slot = Some(outcome);
                 }
+                result
             },
-            |this, succeeded, cx| {
-                if succeeded {
-                    this.announce(true, cx);
+            move |this, succeeded, cx| {
+                let outcome = ended.lock().ok().and_then(|mut slot| slot.take());
+                match (outcome, mode) {
+                    (Some(Outcome::NeedsStash(_, paths)), Some(mode)) => {
+                        this.confirm = Some(Confirm::StashPull(mode, paths));
+                    }
+                    (Some(Outcome::Unresolved(_)), _) => this.show_page(Page::Changes, cx),
+                    // Nothing was restored, so the stash is not a spare copy.
+                    (Some(Outcome::Interrupted), _) => this.stashed_before = None,
+                    _ if succeeded => this.announce(true, cx),
+                    _ => {}
                 }
             },
         );
@@ -810,6 +845,18 @@ impl RepoView {
             Confirm::DeleteBranch(name, true) => t!("confirm_force_delete", name = name),
             Confirm::DeleteTag(name) => t!("confirm_delete_tag", name = name),
             Confirm::DropStash(stash) => t!("confirm_drop_stash", name = stash.message),
+            Confirm::StashPull(_, paths) => {
+                const SHOWN: usize = 8;
+                let mut files: Vec<String> = paths
+                    .iter()
+                    .take(SHOWN)
+                    .map(|path| path.display().to_string())
+                    .collect();
+                if paths.len() > SHOWN {
+                    files.push(format!("… +{}", paths.len() - SHOWN));
+                }
+                t!("confirm_stash_pull", files = files.join("\n"))
+            }
             Confirm::Reset { mode, subject, .. } => match mode {
                 Reset::Soft => t!("confirm_reset_soft", subject = subject),
                 Reset::Mixed => t!("confirm_reset_mixed", subject = subject),

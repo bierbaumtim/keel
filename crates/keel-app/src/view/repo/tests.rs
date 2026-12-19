@@ -908,3 +908,66 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     });
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[gpui_kit::test]
+async fn pull_asks_before_it_stashes(cx: &mut TestAppContext) {
+    use keel_git::{Action, PullMode};
+
+    cx.executor().allow_parking();
+    let root: PathBuf = std::env::temp_dir().join(format!("keel stash {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (origin, repo) = (root.join("origin"), root.join("repo"));
+    std::fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "-q", "-b", "main"]);
+    std::fs::write(origin.join("f.txt"), "one\n").unwrap();
+    git(&origin, &["add", "."]);
+    git(&origin, &["commit", "-q", "-m", "first"]);
+    git(&root, &["clone", "-q", "origin", "repo"]);
+    std::fs::write(origin.join("f.txt"), "two\n").unwrap();
+    git(&origin, &["commit", "-q", "-am", "second"]);
+    std::fs::write(repo.join("f.txt"), "mine\n").unwrap();
+
+    cx.update(gpui_kit::init);
+    let path = repo.clone();
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let filled = slot.clone();
+    let (window, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                let view =
+                    cx.new(|cx| RepoView::new(Git::new(isolation(), None), path, window, cx));
+                *filled.borrow_mut() = Some(view.clone());
+                view
+            })
+        })
+        .await
+        .unwrap();
+    let view = slot.borrow().clone().unwrap();
+    wait(cx, &view, |view| view.state.is_some());
+    let pull = Action::PullHere {
+        mode: PullMode::FfOnly,
+        stash: false,
+    };
+    view.update(cx, |view, cx| view.command(pull, cx));
+    wait(cx, &view, |view| {
+        matches!(view.confirm, Some(Confirm::StashPull(..)))
+    });
+    view.update(cx, |view, cx| view.confirmed(cx));
+    // Both sides changed the line: conflicts, and git keeps the stash.
+    wait(cx, &view, |view| {
+        !view.busy && view.conflicted(&"f.txt".into()) && view.stash_list().len() == 1
+    });
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    view.update(cx, |view, cx| {
+        view.confirm = None;
+        view.git.take_side(&repo, "f.txt".as_ref(), true).unwrap();
+        view.refresh(cx);
+    });
+    wait(cx, &view, |view| !view.conflicted(&"f.txt".into()));
+    // The stash git kept is offered for deletion.
+    view.update(cx, |view, cx| assert!(view.operation_bar(cx).is_some()));
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    drop(std::fs::remove_dir_all(&root));
+}

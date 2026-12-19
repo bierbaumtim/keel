@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use keel_git::{Action, Head, Outcome, PullMode, Skip};
+use keel_git::{Action, Head, Outcome, Proceed, PullMode, Skip};
 
 mod common;
 use common::Fixture;
@@ -133,10 +133,35 @@ fn aborting_a_conflicting_pull_leaves_submodules_where_they_are() {
 /// Cancels a merge pull while the given hook holds it open.
 #[cfg(unix)]
 fn cancel_pull_in(hook: &str) -> (Outcome, keel_git::Snapshot) {
+    cancel(hook, &Action::Pull(PullMode::Merge), false)
+}
+
+#[cfg(unix)]
+fn cancel(hook: &str, action: &Action, dirty: bool) -> (Outcome, keel_git::Snapshot) {
+    let (outcome, snapshot, ..) = cancel_in(hook, action, dirty);
+    (outcome, snapshot)
+}
+
+/// As `cancel` with a local change, also reporting that file and the stashes.
+#[cfg(unix)]
+fn cancel_keeping(hook: &str, action: &Action) -> (Outcome, keel_git::Snapshot, String, usize) {
+    cancel_in(hook, action, true)
+}
+
+#[cfg(unix)]
+fn cancel_in(
+    hook: &str,
+    action: &Action,
+    dirty: bool,
+) -> (Outcome, keel_git::Snapshot, String, usize) {
     use std::os::unix::fs::PermissionsExt;
 
-    let f = Fixture::new(hook);
+    let f = Fixture::new(&format!("{hook} {dirty}"));
     let (origin, clone) = f.origin_and_clone();
+    f.commit(&clone, "kept", "one");
+    if dirty {
+        f.write(&clone, "kept", "local");
+    }
     f.commit(&origin, "other", "theirs");
     f.commit(&clone, "file", "ours");
     let started = f.root.join("hook-started");
@@ -156,9 +181,12 @@ fn cancel_pull_in(hook: &str) -> (Outcome, keel_git::Snapshot) {
         }
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
     });
-    let outcome = runner.perform(&clone, &Action::Pull(PullMode::Merge));
+    let outcome = runner.perform(&clone, action);
     canceller.join().unwrap();
-    (outcome, f.runner().snapshot(&clone).unwrap())
+    let runner = f.runner();
+    let stashes = runner.stashes(&clone).unwrap().len();
+    let after = runner.snapshot(&clone).unwrap();
+    (outcome, after, read(&clone, "kept"), stashes)
 }
 
 #[cfg(unix)]
@@ -168,6 +196,17 @@ fn a_cancelled_pull_is_aborted() {
     assert_eq!(outcome, Outcome::Cancelled);
     assert_eq!(after.operation, None);
     assert_eq!(after.status.blocking, 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_cancelled_pull_with_local_changes_is_not_reported_as_interrupted() {
+    for stash in [false, true] {
+        let action = here(PullMode::Merge, stash);
+        let (outcome, after) = cancel("commit-msg", &action, true);
+        assert_eq!(outcome, Outcome::Cancelled, "stash {stash}");
+        assert_eq!(after.status.blocking, 1);
+    }
 }
 
 /// Before git records the merge there is nothing to abort; say so.
@@ -243,4 +282,87 @@ fn pool_runs_every_job_once() {
         sum.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
     });
     assert_eq!(sum.into_inner(), 5050);
+}
+
+fn here(mode: PullMode, stash: bool) -> Action {
+    Action::PullHere { mode, stash }
+}
+
+fn read(repo: &std::path::Path, file: &str) -> String {
+    std::fs::read_to_string(repo.join(file)).unwrap()
+}
+
+#[test]
+fn a_single_pull_leaves_local_changes_to_git_and_offers_to_stash() {
+    let f = Fixture::new("pull here");
+    let (origin, clone) = f.origin_and_clone();
+    f.commit(&origin, "other", "one");
+    let runner = f.runner();
+    done(runner.perform(&clone, &here(PullMode::FfOnly, false)));
+
+    // An unrelated change stays where it is.
+    f.commit(&origin, "file", "two");
+    f.write(&clone, "other", "local");
+    done(runner.perform(&clone, &here(PullMode::FfOnly, false)));
+    assert_eq!(read(&clone, "other"), "local");
+    assert_eq!(f.git(&clone, &["stash", "list"]), "");
+
+    // One in the way is named and left alone; a rebase refuses any.
+    f.commit(&origin, "file", "three");
+    f.write(&clone, "file", "mine");
+    for mode in [PullMode::FfOnly, PullMode::Merge, PullMode::Rebase] {
+        let outcome = runner.perform(&clone, &here(mode, false));
+        let Outcome::NeedsStash(_, paths) = outcome else {
+            panic!("{mode:?}: {outcome:?}");
+        };
+        assert_eq!(paths.len(), 2, "{paths:?}");
+        assert_eq!(read(&clone, "file"), "mine");
+        assert_eq!(f.git(&clone, &["stash", "list"]), "");
+    }
+
+    // Restoring what was stashed conflicts: git succeeds, the stash is kept.
+    let outcome = runner.perform(&clone, &here(PullMode::FfOnly, true));
+    assert!(matches!(outcome, Outcome::Unresolved(_)), "{outcome:?}");
+    let stashes = runner.stashes(&clone).unwrap();
+    assert_eq!(stashes[0].message, "autostash");
+}
+
+#[test]
+fn a_single_pull_keeps_conflicts_and_restores_the_stash_afterwards() {
+    for mode in [PullMode::Merge, PullMode::Rebase] {
+        let f = Fixture::new(&format!("pull kept {mode:?}"));
+        let (origin, clone) = f.origin_and_clone();
+        f.commit(&origin, "other", "one");
+        let runner = f.runner();
+        done(runner.perform(&clone, &here(PullMode::FfOnly, false)));
+        f.commit(&origin, "file", "theirs");
+        f.commit(&clone, "file", "ours");
+        f.write(&clone, "other", "local");
+
+        // A diverged branch cannot fast-forward, with or without a stash.
+        let outcome = runner.perform(&clone, &here(PullMode::FfOnly, false));
+        assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+
+        let stash = mode == PullMode::Rebase;
+        let outcome = runner.perform(&clone, &here(mode, stash));
+        assert!(matches!(outcome, Outcome::Unresolved(_)), "{outcome:?}");
+        let operation = runner.snapshot(&clone).unwrap().operation.unwrap();
+        runner.proceed(&clone, operation, Proceed::Abort).unwrap();
+        assert_eq!(read(&clone, "other"), "local");
+        assert_eq!(read(&clone, "file"), "ours");
+        assert_eq!(f.git(&clone, &["stash", "list"]), "");
+    }
+}
+
+/// Cut off before git records the merge: the changes must stay in reach.
+#[cfg(unix)]
+#[test]
+fn a_stash_pull_cancelled_early_does_not_hide_the_changes() {
+    let action = here(PullMode::Merge, true);
+    let (outcome, after, kept, stashes) = cancel_keeping("pre-merge-commit", &action);
+    assert_eq!(outcome, Outcome::Interrupted);
+    assert!(
+        kept == "local" || stashes == 1,
+        "{kept} {stashes} {after:?}"
+    );
 }

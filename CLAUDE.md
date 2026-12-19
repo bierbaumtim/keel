@@ -37,7 +37,7 @@ Only `keel-app` depends on UI crates.
 - Parse only machine-readable git output (`--porcelain`, `-z`, `--format`), never translated messages.
 - Status and other background reads use `core.fsmonitor=false` and `--no-optional-locks`: a scanned repository's config must not start programs.
 - Keel stores no credentials. An SSH passphrase is passed through, never stored or logged. Credentials in URLs are redacted.
-- Push forces only with `--force-with-lease`. Pull, merge and rebase never autostash.
+- Push forces only with `--force-with-lease`. Merge and rebase never autostash; pull only after the user confirms it in a dialog.
 
 ## Tests
 

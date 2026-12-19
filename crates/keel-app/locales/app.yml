@@ -210,8 +210,8 @@ prompt_password:
   en: "A user name or password was requested. Sign in once with git in a terminal."
   de: "Es wurde nach Benutzername oder Passwort gefragt. Melde dich einmal mit git im Terminal an."
 interrupted:
-  en: "cancelled, changes were left behind"
-  de: "abgebrochen, Änderungen sind zurückgeblieben"
+  en: "cancelled, changes were left behind; check the stashes too"
+  de: "abgebrochen, Änderungen sind zurückgeblieben; auch die Stashes prüfen"
 passphrase_title:
   en: "Passphrase for an SSH key"
   de: "Passphrase für einen SSH-Key"
@@ -1061,3 +1061,18 @@ no_file_history:
 no_release_commits:
   en: "No commits in this release"
   de: "Keine Commits in diesem Release"
+pull_unresolved:
+  en: "conflicts to resolve"
+  de: "Konflikte zu lösen"
+pull_needs_stash:
+  en: "local changes are in the way"
+  de: "lokale Änderungen stehen im Weg"
+confirm_stash_pull:
+  en: "Stash these local changes, pull and restore them?\n\n%{files}"
+  de: "Diese lokalen Änderungen stashen, pullen und wiederherstellen?\n\n%{files}"
+stash_left:
+  en: "The stashed changes are restored. Git kept the stash as a copy."
+  de: "Die gestashten Änderungen sind wiederhergestellt. Git hat den Stash als Kopie behalten."
+delete_stash:
+  en: "Delete stash"
+  de: "Stash löschen"
