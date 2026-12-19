@@ -1,6 +1,7 @@
 # Builds Keel and installs it for the current user, with a Start menu entry.
 # Not yet run on Windows.
 $ErrorActionPreference = "Stop"
+$ReturnAdress = Get-Location
 Set-Location (Join-Path $PSScriptRoot "..")
 cargo build --release -p keel-app
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -15,4 +16,4 @@ $shortcut.TargetPath = Join-Path $folder "keel.exe"
 $shortcut.IconLocation = Join-Path $folder "keel.ico"
 $shortcut.Save()
 Write-Host "Installed to $folder"
-Set-Location $PSScriptRoot
+Set-Location $ReturnAdress
