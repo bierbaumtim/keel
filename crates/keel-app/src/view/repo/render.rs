@@ -216,9 +216,10 @@ impl RepoView {
             .child(
                 button("repo-fetch", t!("fetch").into())
                     .icon(icon(Lucide::CloudDownload))
-                    .on_click(
-                        cx.listener(|this, _, _, cx| this.run(Action::Fetch { prune: true }, cx)),
-                    ),
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let prune = this.prune;
+                        this.run(Action::Fetch { prune }, cx)
+                    })),
             )
             .child(
                 Badge::new()

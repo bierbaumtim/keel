@@ -216,9 +216,10 @@ impl Keel {
                 self.show_palette(entries.collect(), placeholder, window, cx);
             }
             Cmd::Page(index) => in_repo(cx, &|view, cx| view.go_to_page(index, cx)),
-            Cmd::Fetch => in_repo(cx, &|view, cx| {
-                view.command(Action::Fetch { prune: true }, cx)
-            }),
+            Cmd::Fetch => {
+                let prune = self.config.prune;
+                in_repo(cx, &|view, cx| view.command(Action::Fetch { prune }, cx))
+            }
             Cmd::Pull => {
                 let mode = self.config.pull_mode();
                 let pull = Action::PullHere { mode, stash: false };

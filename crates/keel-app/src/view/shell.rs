@@ -235,9 +235,10 @@ impl Keel {
         let view = self.repo_tabs[&path].0.clone();
         let (mode, as_list) = (self.config.pull_mode(), self.config.file_list);
         let wrap = self.config.wrap_files;
-        let signoff = self.config.signoff;
+        let (signoff, prune) = (self.config.signoff, self.config.prune);
         view.update(cx, |view, _| {
             view.pull_mode = mode;
+            view.prune = prune;
             view.signoff_default = signoff.unwrap_or(false);
             view.set_wrap(wrap.unwrap_or(false));
             view.as_list = as_list;

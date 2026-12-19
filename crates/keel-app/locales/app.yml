@@ -1098,8 +1098,8 @@ default_pull:
   en: "Pull mode"
   de: "Pull-Modus"
 fetch_prune:
-  en: "Prune deleted remote branches on bulk fetch"
-  de: "Beim Sammel-Fetch gelöschte Remote-Branches entfernen (prune)"
+  en: "Prune deleted remote branches on fetch"
+  de: "Beim Fetch gelöschte Remote-Branches entfernen (prune)"
 signoff_default:
   en: "Sign off commits by default"
   de: "Commits standardmäßig mit Sign-off"

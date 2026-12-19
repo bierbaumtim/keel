@@ -168,6 +168,7 @@ pub struct RepoView {
     pub pull_mode: PullMode,
     /// From the settings, like `pull_mode`.
     pub signoff_default: bool,
+    pub prune: bool,
     pub wrap: bool,
     /// The stashes there were before a pull that set changes aside; a new one
     /// left behind could not be restored cleanly.
@@ -265,6 +266,7 @@ impl RepoView {
         let mut this = Self {
             pull_mode: PullMode::FfOnly,
             signoff_default: false,
+            prune: true,
             wrap: false,
             stashed_before: None,
             git,
