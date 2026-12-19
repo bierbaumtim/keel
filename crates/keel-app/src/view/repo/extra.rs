@@ -51,7 +51,7 @@ pub struct Inspect {
     pub path: PathBuf,
     pub shown: Shown,
     /// The working tree file to go back to.
-    back: Option<(PathBuf, Area)>,
+    pub(super) back: Option<(PathBuf, Area)>,
 }
 
 impl RepoView {

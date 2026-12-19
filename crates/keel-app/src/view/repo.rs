@@ -351,7 +351,7 @@ impl RepoView {
                     }),
                 }
             },
-            move |this, state, cx| {
+            move |this, mut state, cx| {
                 if this.generation != generation {
                     return;
                 }
@@ -368,8 +368,13 @@ impl RepoView {
                 if this.state.as_ref().map(|old| &old.changes) != Some(&state.changes) {
                     this.change_rows = None;
                 }
-                if this.state.as_ref().map(|old| &old.files) != Some(&state.files) {
-                    this.file_rows = None;
+                // Commits and files are only read for their own page: keep them.
+                if let Some(old) = this.state.take() {
+                    if state.files.is_some() && old.files != state.files {
+                        this.file_rows = None;
+                    }
+                    state.commits = state.commits.or(old.commits);
+                    state.files = state.files.or(old.files);
                 }
                 this.state = Some(state);
                 if this.selected.is_none()

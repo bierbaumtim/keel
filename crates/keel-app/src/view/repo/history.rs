@@ -5,28 +5,29 @@ use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
 use crate::view::style::{Lucide, icon};
 use crate::view::viewer::markdown;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::mem::swap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use keel_git::{
-    Action, Change, Commit, Head, RefKind, Reference, ReleaseText, Remote, Reset, Search, Stash,
-    TextSource,
+    Action, Area, Change, Commit, Head, RefKind, Reference, ReleaseText, Remote, Reset, Search,
+    Stash, TextSource,
 };
 use rust_i18n::t;
 
 use super::render::{LIST_WIDTH, indent, letter};
 use super::tree::{List, Node};
-use super::{Confirm, RepoView, Source, background};
+use super::{Confirm, Content, RepoView, Source, TextDiff, Versions, background, viewer};
 use crate::view::style::{Tone, kind_color, nothing, panel, split, tab_label, tone, waiting};
 
 mod ask;
@@ -45,7 +46,7 @@ const LANE: f32 = 14.;
 /// Commits loaded at once.
 const PAGE: usize = 500;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Page {
     #[default]
     Changes,
@@ -99,6 +100,22 @@ pub struct Opened {
     loading: bool,
 }
 
+/// What a page showed when it was left, to come back to.
+#[derive(Default)]
+struct Kept {
+    scroll: UniformListScrollHandle,
+    opened: Option<Opened>,
+    selected: Option<(PathBuf, Area)>,
+    file: Option<PathBuf>,
+    file_view: Option<Entity<EditorState>>,
+    content: Option<Content>,
+    versions: Option<(PathBuf, Versions)>,
+    text: Option<TextDiff>,
+    hex_rows: std::sync::Arc<Vec<(usize, viewer::Side)>>,
+    zoom: Option<f32>,
+    svg_as_text: bool,
+}
+
 #[derive(Clone, Copy)]
 enum CommitAction {
     CherryPick,
@@ -109,6 +126,8 @@ enum CommitAction {
 
 pub struct History {
     pub page: Page,
+    /// The pages that are not on display.
+    kept: HashMap<Page, Kept>,
     search: Entity<InputState>,
     field: Field,
     /// Refs shown in the graph; all if empty.
@@ -140,6 +159,7 @@ impl History {
         });
         Self {
             page: Page::default(),
+            kept: HashMap::new(),
             search,
             field: Field::default(),
             shown: BTreeSet::new(),
@@ -307,23 +327,54 @@ impl RepoView {
         if self.history.page == page {
             return self.close_inspect(cx);
         }
-        self.inspect = None;
-        self.file = None;
-        self.file_view = None;
+        // A blame or file history is closed; what it covered is kept.
+        if let Some(inspect) = self.inspect.take() {
+            self.content = None;
+            self.text = None;
+            self.selected = inspect.back.or(self.selected.take());
+        }
+        let mut left = Kept::default();
+        self.swap_kept(&mut left);
+        self.history.kept.insert(self.history.page, left);
         self.history.page = page;
-        // The next list starts at its top.
-        self.scroll = UniformListScrollHandle::new();
-        self.history.opened = None;
-        self.selected = None;
-        self.content = None;
-        self.text = None;
+        if let Some(mut kept) = self.history.kept.remove(&page) {
+            self.swap_kept(&mut kept);
+        }
         // Drops an answer still on its way for the page that was left.
         self.content_generation += 1;
+        // The diff may have been switched between split and unified since.
+        self.set_split(self.split, cx);
+        // Commits and stashes are read once, so ask again for what never came.
+        // Changes and files are read again by the refresh.
+        if let Some(opened) = &self.history.opened {
+            if opened.loading {
+                let (oid, title) = (opened.oid.clone(), opened.title.clone());
+                self.open_commit(oid, title, cx);
+            } else if let Some(index) = opened.file
+                && self.content.is_none()
+            {
+                self.open_file(index, cx);
+            }
+        }
         self.refresh(cx);
         if page == Page::Tags && self.history.hosted.is_none() {
             self.load_releases(cx);
         }
         cx.notify();
+    }
+
+    fn swap_kept(&mut self, kept: &mut Kept) {
+        swap(&mut self.scroll, &mut kept.scroll);
+        swap(&mut self.history.opened, &mut kept.opened);
+        swap(&mut self.selected, &mut kept.selected);
+        swap(&mut self.file, &mut kept.file);
+        swap(&mut self.file_view, &mut kept.file_view);
+        swap(&mut self.content, &mut kept.content);
+        swap(&mut self.versions, &mut kept.versions);
+        swap(&mut self.text, &mut kept.text);
+        swap(&mut self.hex_rows, &mut kept.hex_rows);
+        swap(&mut self.zoom, &mut kept.zoom);
+        swap(&mut self.svg_as_text, &mut kept.svg_as_text);
     }
 
     /// Hides the details of the commit or stash on display.

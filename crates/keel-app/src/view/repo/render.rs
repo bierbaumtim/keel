@@ -1050,7 +1050,7 @@ impl Render for RepoView {
         let unread = match self.history.page {
             // Keeps its search bar and waits in the list below it.
             Page::History => None,
-            // Also unread after another page: files are only listed for this one.
+            // Unread until first visited: files are only listed for this page.
             Page::Files => self
                 .state
                 .as_ref()

@@ -170,6 +170,17 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
     frame(cx);
 
     // A new branch through the dialog, then the list of branches.
+    // Another page and back: the commits and the opened one are there at once.
+    view.update(cx, |view, cx| view.show_page(Page::Changes, cx));
+    wait(cx, &view, |view| view.history.opened.is_none());
+    view.update(cx, |view, cx| {
+        view.show_page(Page::History, cx);
+        assert_eq!(view.commits().len(), 2);
+        let opened = view.history.opened.as_ref().map(|opened| &opened.oid);
+        assert_eq!(opened, Some(&view.commits()[0].oid));
+        assert!(view.content.is_some() && view.text.is_some());
+    });
+    frame(cx);
     view.update(cx, |view, cx| view.show_page(Page::Branches, cx));
     cx.update_window(window, |_, window, cx| {
         view.update(cx, |view, cx| {
@@ -684,6 +695,22 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     wait(cx, &view, |view| view.files() == [PathBuf::from("f.txt")]);
     view.update(cx, |view, cx| view.choose_file("f.txt".into(), cx));
     wait(cx, &view, |view| view.content.is_some());
+    frame(cx);
+    // Another page and back: the list and the chosen file are there at once,
+    // also after a refresh that did not read them.
+    view.update(cx, |view, cx| view.show_page(Page::Worktrees, cx));
+    // Spoilt on purpose: it is good again once the refresh has landed.
+    view.update(cx, |view, cx| {
+        view.state.as_mut().unwrap().worktrees = Err(String::new());
+        view.refresh(cx);
+    });
+    wait(cx, &view, |view| !view.worktrees().is_empty());
+    view.update(cx, |view, cx| {
+        assert_eq!(view.files(), [PathBuf::from("f.txt")]);
+        view.show_page(Page::Files, cx);
+        assert_eq!(view.file, Some("f.txt".into()));
+        assert!(view.content.is_some() && view.file_view.is_some());
+    });
     frame(cx);
     cx.update(|cx| assert!(view.read(cx).file_view.is_some()));
     view.update(cx, |view, cx| view.show_file_history("f.txt".into(), cx));
