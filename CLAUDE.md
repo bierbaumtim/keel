@@ -1,0 +1,44 @@
+# Keel
+
+Desktop app (Rust, GPUI) for working with many Git repositories and running ASP.NET servers. Targets macOS and Windows. Features and setup: `README.md`. Design: `docs/SPEC.md` (German).
+
+## Commands
+
+- Run with `cargo run -p keel-app` (the binary is `keel`), test with `cargo test`.
+- Run `cargo test -p keel-dotnet -- --ignored` for the one test that needs the .NET SDK.
+- Lint with `cargo clippy --all-targets`.
+- Build the macOS app with `scripts/package-macos.sh`, not by copying binaries by hand.
+- `cfg(windows)` code is not compiled, linted or tested by these commands on macOS.
+
+## Layout
+
+- `crates/keel-app`: GPUI interface (`src/view/`), state, settings.
+- `crates/keel-git`: runs the installed `git` CLI, parsers, scan and operations.
+- `crates/keel-dotnet`: project scan, build and run, ports.
+- `crates/keel-process`: process trees, shared by the two above.
+
+Only `keel-app` depends on UI crates.
+
+## UI
+
+- `gpui-kit` is pinned to an exact version and brings its own GPUI. Do not add `gpui` as a dependency.
+- Before building a UI element, look for one in `gpui-kit` / `gpui-component`, then in `src/view/`.
+- Every UI string goes into `crates/keel-app/locales/app.yml` with `en` and `de`, and is read with `t!`.
+
+## Dependencies
+
+- Check the registry (`cargo info <crate>`) before adding or upgrading a crate; do not pick a version from memory.
+
+## Safety rules
+
+- Removing a repository or project from Keel must not delete files on disk.
+- Scanning only reads files. Building or starting a project runs its code, so it happens only on an explicit user action.
+- Run git through `keel_git::Git`, with arguments as a list, never through a shell. Reject names from outside that start with `-`.
+- Parse only machine-readable git output (`--porcelain`, `-z`, `--format`), never translated messages.
+- Status and other background reads use `core.fsmonitor=false` and `--no-optional-locks`: a scanned repository's config must not start programs.
+- Keel stores no credentials. An SSH passphrase is passed through, never stored or logged. Credentials in URLs are redacted.
+- Push forces only with `--force-with-lease`. Pull, merge and rebase never autostash.
+
+## Tests
+
+- Git behaviour is tested against real temporary repositories, isolated from the user's git config (`crates/keel-git/tests/common/mod.rs`). UI tests in `keel-app` use `gpui-kit`'s `test-support`.
