@@ -550,6 +550,8 @@ async fn merges_resolves_a_conflict_and_rebases(cx: &mut TestAppContext) {
     wait(cx, &view, |view| {
         view.merge.as_ref().is_some_and(|d| d.preview.is_some())
     });
+    // The first file's diff comes up by itself.
+    wait(cx, &view, |view| view.text.is_some());
     frame(cx);
     view.update(cx, |view, cx| view.run_merge(cx));
     wait(cx, &view, |view| !view.busy && view.operation_under_way());

@@ -392,6 +392,7 @@ impl RepoView {
                 }
                 this.state = Some(state);
                 if this.selected.is_none()
+                    && this.merge.is_none()
                     && let Some(file) = this.drafts.keys().next().cloned()
                 {
                     this.select(file, Area::Unstaged, cx);
@@ -410,7 +411,9 @@ impl RepoView {
                 match kept {
                     Some((path, area)) => this.select(path, area, cx),
                     // A commit or stash on display stays as it is.
-                    None if this.history.opened.is_some() || this.inspect.is_some() => {}
+                    None if this.history.opened.is_some()
+                        || this.inspect.is_some()
+                        || this.merge.is_some() => {}
                     // The explorer follows its file as it changes.
                     None if this.file.is_some() => {
                         if let Some(path) = this.file.clone() {

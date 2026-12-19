@@ -96,7 +96,7 @@ impl RepoView {
         match kind {
             RepoModal::Confirm => self.confirm_dialog(dialog, cx),
             RepoModal::Ask => self.ask_dialog(dialog, cx),
-            RepoModal::Merge => self.merge_dialog(dialog, cx),
+            RepoModal::Merge => self.merge_dialog(dialog, window, cx),
             RepoModal::Rebase => self.rebase_dialog(dialog, window, cx),
         }
     }
@@ -112,7 +112,7 @@ impl RepoView {
     pub(in crate::view) fn escape(&mut self, cx: &mut Context<Self>) {
         if self.confirm.take().is_some()
             || self.history.ask.take().is_some()
-            || self.merge.take().is_some()
+            || self.close_merge(cx).is_some()
             || self.rebase.take().is_some()
         {
         } else if self.inspect.is_some() {

@@ -21,17 +21,22 @@ use keel_git::{
 };
 use rust_i18n::t;
 
-use super::history::Page;
+use super::history::{Kept, Page};
 use super::render::{indent, letter};
 use super::tree::{List, Node};
-use super::{Confirm, RepoView, background};
-use crate::view::style::{kind_color, waiting};
+use super::viewer::Source;
+use super::{Confirm, Content, RepoView, background};
+use crate::view::style::{kind_color, split, toggle, waiting};
 
 pub struct MergeDialog {
     other: String,
     title: String,
     pub mode: MergeMode,
     pub preview: Option<Result<Preview, String>>,
+    /// The file whose diff is shown.
+    file: Option<usize>,
+    /// The viewer of the page behind, which the dialog borrows.
+    back: Kept,
 }
 
 pub struct Rebase {
@@ -248,11 +253,15 @@ impl RepoView {
     }
 
     pub(super) fn open_merge(&mut self, other: String, title: String, cx: &mut Context<Self>) {
+        let mut back = Kept::default();
+        self.swap_viewer(&mut back);
         self.merge = Some(MergeDialog {
             other: other.clone(),
             title,
             mode: MergeMode::Ff,
             preview: None,
+            file: None,
+            back,
         });
         let (git, repo, wanted) = (self.git.clone(), self.path.clone(), other.clone());
         background(
@@ -262,7 +271,13 @@ impl RepoView {
                 if let Some(dialog) = &mut this.merge
                     && dialog.other == wanted
                 {
+                    let any = preview
+                        .as_ref()
+                        .is_ok_and(|p| !p.commits.is_empty() && !p.files.is_empty());
                     dialog.preview = Some(preview);
+                    if any {
+                        this.show_merge_file(0, cx);
+                    }
                     cx.notify();
                 }
             },
@@ -270,8 +285,51 @@ impl RepoView {
         cx.notify();
     }
 
+    /// Shows what the merge brings to one file.
+    pub(super) fn show_merge_file(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(dialog) = &mut self.merge else {
+            return;
+        };
+        let Some(Ok(preview)) = &dialog.preview else {
+            return;
+        };
+        let Some(change) = preview.files.get(index).cloned() else {
+            return;
+        };
+        let source = Source::Revision {
+            base: Some(preview.base.clone()),
+            rev: dialog.other.clone(),
+        };
+        if dialog.file != Some(index) {
+            dialog.file = Some(index);
+            self.svg_as_text = false;
+            self.zoom = None;
+            self.content = None;
+            self.text = None;
+        }
+        self.load(change, source, cx);
+    }
+
+    /// Exchanges what the viewer shows; the list behind stays where it is.
+    fn swap_viewer(&mut self, kept: &mut Kept) {
+        let scroll = self.scroll.clone();
+        self.swap_kept(kept);
+        self.scroll = scroll;
+        // Drops an answer still on its way.
+        self.content_generation += 1;
+    }
+
+    /// Closes the merge dialog and gives the page its viewer back.
+    pub(super) fn close_merge(&mut self, cx: &mut Context<Self>) -> Option<MergeDialog> {
+        let mut dialog = self.merge.take()?;
+        self.swap_viewer(&mut dialog.back);
+        self.resume_page(cx);
+        self.refresh(cx);
+        Some(dialog)
+    }
+
     pub(super) fn run_merge(&mut self, cx: &mut Context<Self>) {
-        let Some(dialog) = self.merge.take() else {
+        let Some(dialog) = self.close_merge(cx) else {
             return;
         };
         self.may_conflict(cx, move |git, repo| {
@@ -686,7 +744,12 @@ impl RepoView {
         }
     }
 
-    pub(super) fn merge_dialog(&self, frame_of: Dialog, cx: &mut Context<Self>) -> Dialog {
+    pub(super) fn merge_dialog(
+        &self,
+        frame_of: Dialog,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Dialog {
         let Some(dialog) = &self.merge else {
             return frame_of;
         };
@@ -705,6 +768,11 @@ impl RepoView {
                 }
             }))
         };
+        let modes = h_flex()
+            .gap_1()
+            .child(mode("merge-ff", "Fast-forward".into(), MergeMode::Ff))
+            .child(mode("merge-no-ff", "--no-ff".into(), MergeMode::NoFf))
+            .child(mode("merge-squash", "Squash".into(), MergeMode::Squash));
         let (body, possible) =
             match &dialog.preview {
                 None => {
@@ -723,13 +791,18 @@ impl RepoView {
                     } else {
                         t!("merges_cleanly")
                     };
-                    let commits = preview.commits.iter().take(100).map(|(oid, subject)| {
-                        div()
-                            .rounded_md()
-                            .row_hover(false, cx)
-                            .whitespace_nowrap()
-                            .child(format!("{}  {subject}", &oid[..8.min(oid.len())]))
-                    });
+                    let commits = preview
+                        .commits
+                        .iter()
+                        .take(100)
+                        .map(|(oid, subject)| {
+                            div()
+                                .rounded_md()
+                                .row_hover(false, cx)
+                                .whitespace_nowrap()
+                                .child(format!("{}  {subject}", &oid[..8.min(oid.len())]))
+                        })
+                        .collect::<Vec<_>>();
                     let paths: Vec<&Path> = preview
                         .files
                         .iter()
@@ -761,9 +834,13 @@ impl RepoView {
                             } else {
                                 kind_color(change.staged, cx)
                             };
+                            let shown = dialog.file == Some(index);
                             div()
+                                .id(("merge-file", index))
+                                .cursor_pointer()
                                 .rounded_md()
-                                .row_hover(false, cx)
+                                .when(shown, |row| row.bg(cx.theme().accent))
+                                .row_hover(shown, cx)
                                 .pl(indent(row.depth))
                                 .whitespace_nowrap()
                                 .text_color(color)
@@ -772,11 +849,49 @@ impl RepoView {
                                     if conflict { "!" } else { letter(change.staged) },
                                     row.label
                                 ))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.show_merge_file(index, cx);
+                                }))
                                 .into_any_element()
                         })
                         .collect::<Vec<_>>();
+                    let list = v_flex()
+                        .size_full()
+                        .gap_2()
+                        .child(
+                            h_flex()
+                                .justify_between()
+                                .child(div().text_color(muted).child(
+                                    t!("affected_files", n = preview.files.len()).to_string(),
+                                ))
+                                .child(self.view_toggle(cx)),
+                        )
+                        .child(
+                            v_flex()
+                                .id("merge-files")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .children(files),
+                        );
+                    let diff = v_flex()
+                        .size_full()
+                        .gap_2()
+                        .children(
+                            dialog
+                                .file
+                                .and_then(|index| preview.files.get(index))
+                                .map(|change| self.merge_diff_bar(&change.path, cx)),
+                        )
+                        .child(div().flex_1().min_h_0().child(match &self.content {
+                            None if dialog.file.is_some() => {
+                                waiting(t!("loading_file"), cx).into_any_element()
+                            }
+                            _ => self.viewer(cx),
+                        }));
                     let body =
                         v_flex()
+                            .h(window.viewport_size().height * 0.6)
                             .gap_2()
                             .child(verdict.to_string())
                             .child(div().text_color(muted).child(
@@ -785,40 +900,24 @@ impl RepoView {
                             .child(
                                 v_flex()
                                     .id("merge-commits")
-                                    .max_h(px(140.))
+                                    .max_h(px(100.))
                                     .overflow_y_scroll()
-                                    .children(commits.collect::<Vec<_>>()),
+                                    .children(commits),
                             )
-                            .child(
-                                h_flex()
-                                    .justify_between()
-                                    .child(div().text_color(muted).child(
-                                        t!("affected_files", n = preview.files.len()).to_string(),
-                                    ))
-                                    .child(self.view_toggle(cx)),
-                            )
-                            .child(
-                                v_flex()
-                                    .id("merge-files")
-                                    .max_h(px(180.))
-                                    .overflow_y_scroll()
-                                    .children(files),
-                            );
+                            .child(div().flex_1().min_h_0().child(split(
+                                "merge",
+                                Axis::Horizontal,
+                                280.,
+                                Some(list.into_any_element()),
+                                diff,
+                                cx,
+                            )));
                     (body, true)
                 }
             };
-        let content = v_flex()
-            .gap_3()
-            .child(
-                h_flex()
-                    .gap_1()
-                    .child(mode("merge-ff", "Fast-forward".into(), MergeMode::Ff))
-                    .child(mode("merge-no-ff", "--no-ff".into(), MergeMode::NoFf))
-                    .child(mode("merge-squash", "Squash".into(), MergeMode::Squash)),
-            )
-            .child(body.text_sm());
+        let content = v_flex().gap_3().child(modes).child(body.text_sm());
         let leave = |this: &mut Self, cx: &mut Context<Self>| {
-            this.merge = None;
+            this.close_merge(cx);
             cx.notify();
         };
         let actions = vec![
@@ -839,7 +938,53 @@ impl RepoView {
             ),
         ];
         let title = t!("merge_into", name = dialog.title).to_string();
-        frame(frame_of, title, content, actions, leave, cx).w(px(640.))
+        frame(frame_of, title, content, actions, leave, cx).w(window.viewport_size().width * 0.9)
+    }
+
+    /// The path of the file on display, and how its diff is laid out. The
+    /// viewer's own bar acts on the page behind the dialog.
+    fn merge_diff_bar(&self, path: &Path, cx: &mut Context<Self>) -> Div {
+        let svg = matches!(
+            &self.content,
+            Some(Content::Pictures { patch: Some(_), .. })
+        );
+        let preview = matches!(self.content, Some(Content::Text(_, Some(_))));
+        let text = self.text.is_some()
+            && (matches!(self.content, Some(Content::Text(..))) || self.svg_as_text);
+        h_flex()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(path.display().to_string()),
+            )
+            .children(svg.then(|| {
+                toggle(
+                    "merge-svg-text",
+                    Lucide::Code,
+                    t!("as_text").into(),
+                    self.svg_as_text,
+                )
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.svg_as_text = !this.svg_as_text;
+                    cx.notify();
+                }))
+            }))
+            .children(preview.then(|| self.preview_toggle(cx).small()))
+            .children(text.then(|| {
+                toggle(
+                    "merge-split",
+                    Lucide::Columns2,
+                    t!("side_by_side").into(),
+                    self.split,
+                )
+                .small()
+                .on_click(cx.listener(|this, _, _, cx| this.set_split(!this.split, cx)))
+            }))
     }
 
     pub(super) fn rebase_dialog(

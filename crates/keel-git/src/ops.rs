@@ -24,6 +24,8 @@ pub struct Preview {
     /// Commits that would come in, newest first: id and subject.
     pub commits: Vec<(String, String)>,
     pub files: Vec<Change>,
+    /// The merge base, which `files` are compared from.
+    pub base: String,
     pub conflicts: Vec<PathBuf>,
     pub fast_forward: bool,
 }
@@ -133,6 +135,7 @@ impl crate::Git {
                 &since_base,
             ]),
         )?;
+        let base = self.line(repo, &["merge-base", "HEAD", other])?;
         let tree = self.run(
             repo,
             &args(&[
@@ -164,6 +167,7 @@ impl crate::Git {
                 .map(|(oid, subject)| (oid.to_owned(), subject.to_owned()))
                 .collect(),
             files: parse_name_status(&files.stdout),
+            base,
             conflicts,
             fast_forward: self.succeeds(repo, &["merge-base", "--is-ancestor", "HEAD", other])?,
         })

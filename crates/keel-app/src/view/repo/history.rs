@@ -103,7 +103,7 @@ pub struct Opened {
 
 /// What a page showed when it was left, to come back to.
 #[derive(Default)]
-struct Kept {
+pub(super) struct Kept {
     scroll: UniformListScrollHandle,
     opened: Option<Opened>,
     selected: Option<(PathBuf, Area)>,
@@ -343,6 +343,16 @@ impl RepoView {
         }
         // Drops an answer still on its way for the page that was left.
         self.content_generation += 1;
+        self.resume_page(cx);
+        self.refresh(cx);
+        if page == Page::Tags && self.history.hosted.is_none() {
+            self.load_releases(cx);
+        }
+        cx.notify();
+    }
+
+    /// Picks up what a page was doing before its state was set aside.
+    pub(super) fn resume_page(&mut self, cx: &mut Context<Self>) {
         // The diff may have been switched between split and unified since.
         self.set_split(self.split, cx);
         // Commits and stashes are read once, so ask again for what never came.
@@ -357,14 +367,9 @@ impl RepoView {
                 self.open_file(index, cx);
             }
         }
-        self.refresh(cx);
-        if page == Page::Tags && self.history.hosted.is_none() {
-            self.load_releases(cx);
-        }
-        cx.notify();
     }
 
-    fn swap_kept(&mut self, kept: &mut Kept) {
+    pub(super) fn swap_kept(&mut self, kept: &mut Kept) {
         swap(&mut self.scroll, &mut kept.scroll);
         swap(&mut self.history.opened, &mut kept.opened);
         swap(&mut self.selected, &mut kept.selected);
