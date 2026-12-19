@@ -1,6 +1,7 @@
 //! Stashes.
 
 use super::*;
+use crate::view::style::nothing;
 
 impl RepoView {
     pub(in crate::view::repo) fn stash_list(&self) -> &[Stash] {
@@ -69,8 +70,20 @@ impl RepoView {
                     )))
             })
             .collect::<Vec<_>>();
+        let rows = match rows.is_empty() {
+            true => nothing(Lucide::Archive, t!("no_stashes")).into_any_element(),
+            false => v_flex()
+                .id("stashes")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .children(rows)
+                .into_any_element(),
+        };
         let detail = match chosen {
             Some(stash) => self.stash_detail(stash, cx),
+            // The list already says that there are none.
+            None if self.stash_list().is_empty() => panel(cx).size_full(),
             None => panel(cx)
                 .size_full()
                 .child(self.note(t!("select_stash").into(), cx)),
@@ -87,14 +100,7 @@ impl RepoView {
                         ),
                 ),
             )
-            .child(
-                v_flex()
-                    .id("stashes")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows),
-            );
+            .child(rows);
         split(
             "stashes",
             Axis::Horizontal,

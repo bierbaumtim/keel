@@ -15,7 +15,7 @@ use rust_i18n::t;
 
 use super::shell::Tab;
 use super::style::RowHover as _;
-use super::style::{Panes, Tone, kind_color, open_folder, panel, tone};
+use super::style::{Panes, Tone, kind_color, loading, open_folder, panel, tone, waiting};
 use super::{Found, Keel, Setup};
 use crate::model::{Column, Job, Line, Row};
 
@@ -466,9 +466,9 @@ impl Keel {
             None => row.entry.name(),
         };
         let branch = match &row.snapshot {
-            None => "…".to_owned(),
-            Some(Err(_)) => t!("unreadable").into(),
-            Some(Ok(_)) => row.branch(),
+            None => loading(t!("loading_branch")),
+            Some(Err(_)) => div().child(t!("unreadable").to_string()),
+            Some(Ok(_)) => div().child(row.branch()),
         };
         let sync = match row.info().and_then(|info| info.status.ahead_behind) {
             Some((ahead, behind)) => {
@@ -904,6 +904,8 @@ impl Keel {
         );
         let body = if scanned {
             self.selection(cx).into_any_element()
+        } else if self.rows.is_empty() && self.scanning {
+            waiting(t!("scanning"), cx).into_any_element()
         } else if self.rows.is_empty() {
             v_flex()
                 .flex_1()

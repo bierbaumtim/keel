@@ -1,7 +1,7 @@
 use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
 use crate::view::style::{Lucide, icon};
-use crate::view::style::{loading, toggle};
+use crate::view::style::{loading, nothing, toggle, waiting};
 use crate::view::style::{open_folder, split};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -187,6 +187,10 @@ impl RepoView {
             .and_then(|state| state.snapshot.as_ref().ok())
             .map(|snapshot| &snapshot.status);
         let branch = self.status_line().branch;
+        let branch = match branch {
+            Some(name) => div().font_weight(FontWeight::BOLD).child(name),
+            None => loading(t!("loading_branch")),
+        };
         let (ahead, behind) = status
             .and_then(|status| status.ahead_behind)
             .unwrap_or_default();
@@ -199,7 +203,7 @@ impl RepoView {
         };
         h_flex()
             .gap_2()
-            .child(div().font_weight(FontWeight::BOLD).child(branch))
+            .child(branch)
             .children((ahead > 0).then(|| {
                 div()
                     .text_color(tone(Tone::Good, cx))
@@ -877,7 +881,7 @@ impl RepoView {
                 || self.file.is_some()
                 || self.history.shown_path().is_some() =>
             {
-                self.note("…".into(), cx)
+                waiting(t!("loading_file"), cx).into_any_element()
             }
             None => self.note(t!("pick_file").into(), cx),
             Some(Content::Message(message)) => self.note(message.clone(), cx),
@@ -904,7 +908,7 @@ impl RepoView {
                     .bordered(false)
                     .size_full()
                     .into_any_element(),
-                None => self.note("…".into(), cx),
+                None => waiting(t!("loading_file"), cx).into_any_element(),
             },
         }
     }
@@ -953,6 +957,14 @@ impl RepoView {
         )
         .track_scroll(&self.scroll)
         .flex_1();
+        let clean = self
+            .ensure_change_rows()
+            .iter()
+            .all(|entry| matches!(entry, Entry::Title(_, 0)));
+        let list = match clean {
+            true => nothing(Lucide::CircleCheck, t!("no_changes")).into_any_element(),
+            false => list.into_any_element(),
+        };
         let files = v_flex()
             .size_full()
             .gap_2()
@@ -1028,7 +1040,31 @@ impl Render for RepoView {
                 .or(state.remotes.as_ref().err())
                 .cloned()
         });
+        // Lists that are not read yet must not pass for empty ones.
+        let unread = match self.history.page {
+            // Keeps its search bar and waits in the list below it.
+            Page::History => None,
+            // Also unread after another page: files are only listed for this one.
+            Page::Files => self
+                .state
+                .as_ref()
+                .is_none_or(|state| state.files.is_none())
+                .then(|| t!("loading_files")),
+            page => self.state.is_none().then(|| match page {
+                Page::Branches => t!("loading_branches"),
+                Page::Tags => t!("loading_tags"),
+                Page::Stashes => t!("loading_stashes"),
+                Page::Remotes => t!("loading_remotes"),
+                Page::Worktrees => t!("loading_worktrees"),
+                Page::Submodules => t!("loading_submodules"),
+                _ => t!("loading_changes"),
+            }),
+        };
         let page = match self.history.page {
+            _ if unread.is_some() => {
+                let text = unread.unwrap_or_default();
+                floating(waiting(text, cx).into_any_element(), cx)
+            }
             Page::Changes => self.changes_page(cx),
             Page::History => self.history_page(cx),
             Page::Files => self.files_page(cx),

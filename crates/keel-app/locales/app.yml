@@ -977,3 +977,84 @@ clone_title:
 confirm_title:
   en: "Please confirm"
   de: "Bitte bestätigen"
+loading_branch:
+  en: "Reading…"
+  de: "Wird gelesen …"
+loading_changes:
+  en: "Reading changes…"
+  de: "Änderungen werden gelesen …"
+loading_history:
+  en: "Reading history…"
+  de: "Verlauf wird gelesen …"
+loading_files:
+  en: "Listing files…"
+  de: "Dateien werden aufgelistet …"
+loading_branches:
+  en: "Reading branches…"
+  de: "Branches werden gelesen …"
+loading_tags:
+  en: "Reading tags…"
+  de: "Tags werden gelesen …"
+loading_stashes:
+  en: "Reading stashes…"
+  de: "Stashes werden gelesen …"
+loading_remotes:
+  en: "Reading remotes…"
+  de: "Remotes werden gelesen …"
+loading_worktrees:
+  en: "Reading worktrees…"
+  de: "Worktrees werden gelesen …"
+loading_submodules:
+  en: "Reading submodules…"
+  de: "Submodule werden gelesen …"
+loading_file:
+  en: "Reading file…"
+  de: "Datei wird gelesen …"
+loading_blame:
+  en: "Reading blame…"
+  de: "Blame wird gelesen …"
+loading_file_history:
+  en: "Reading file history…"
+  de: "Dateiverlauf wird gelesen …"
+loading_commit:
+  en: "Reading commit…"
+  de: "Commit wird gelesen …"
+loading_releases:
+  en: "Asking for releases…"
+  de: "Releases werden abgefragt …"
+loading_release_notes:
+  en: "Reading release notes…"
+  de: "Release Notes werden gelesen …"
+loading_release_commits:
+  en: "Reading release commits…"
+  de: "Release-Commits werden gelesen …"
+loading_merge_preview:
+  en: "Previewing the merge…"
+  de: "Merge-Vorschau wird berechnet …"
+no_tags:
+  en: "No tags defined"
+  de: "Keine Tags angelegt"
+no_branches:
+  en: "No branches yet"
+  de: "Noch keine Branches"
+no_remotes:
+  en: "No remotes defined"
+  de: "Keine Remotes angelegt"
+no_stashes:
+  en: "No stashes"
+  de: "Keine Stashes"
+no_changes:
+  en: "No changes"
+  de: "Keine Änderungen"
+no_files:
+  en: "No files"
+  de: "Keine Dateien"
+no_blame:
+  en: "The file is empty"
+  de: "Die Datei ist leer"
+no_file_history:
+  en: "No history for this file"
+  de: "Kein Verlauf für diese Datei"
+no_release_commits:
+  en: "No commits in this release"
+  de: "Keine Commits in diesem Release"

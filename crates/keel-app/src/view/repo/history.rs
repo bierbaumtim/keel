@@ -27,7 +27,7 @@ use rust_i18n::t;
 use super::render::{LIST_WIDTH, indent, letter};
 use super::tree::{List, Node};
 use super::{Confirm, RepoView, Source, background};
-use crate::view::style::{Tone, kind_color, panel, split, tab_label, tone};
+use crate::view::style::{Tone, kind_color, nothing, panel, split, tab_label, tone, waiting};
 
 mod ask;
 mod branches;
@@ -95,6 +95,8 @@ pub struct Opened {
     /// Each file with the revisions it is compared between.
     pub files: Vec<(Source, Change)>,
     pub file: Option<usize>,
+    /// Until git has listed the files.
+    loading: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -391,6 +393,7 @@ impl RepoView {
             message: String::new(),
             files: Vec::new(),
             file: None,
+            loading: true,
         });
         self.content = None;
         self.text = None;
@@ -429,6 +432,7 @@ impl RepoView {
                 if opened.oid != wanted {
                     return;
                 }
+                opened.loading = false;
                 match result {
                     Ok((message, files)) => {
                         opened.message = message;
@@ -754,6 +758,10 @@ impl RepoView {
     /// Message, files and the diff of the opened commit or stash.
     fn opened(&self, cx: &mut Context<Self>) -> Option<Div> {
         let opened = self.history.opened.as_ref()?;
+        if opened.loading {
+            let waiting = waiting(t!("loading_commit"), cx);
+            return Some(panel(cx).size_full().child(waiting));
+        }
         let message = if opened.message.is_empty() {
             opened.title.clone()
         } else {
@@ -885,9 +893,11 @@ impl RepoView {
 
         let commits = self.state.as_ref().and_then(|state| state.commits.as_ref());
         let list = match commits {
-            None => self.note("…".into(), cx),
+            None => waiting(t!("loading_history"), cx).into_any_element(),
             Some(Err(error)) => self.note(error.clone(), cx),
-            Some(Ok((commits, _))) if commits.is_empty() => self.note(t!("no_commits").into(), cx),
+            Some(Ok((commits, _))) if commits.is_empty() => {
+                nothing(Lucide::GitCommitHorizontal, t!("no_commits")).into_any_element()
+            }
             Some(Ok((commits, rows))) => {
                 let columns = rows
                     .iter()

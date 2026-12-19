@@ -27,7 +27,7 @@ use super::modal::Modal;
 use super::repo::{Changed, Finished, ListMode, RepoView, Request};
 use super::servers::ServerAction;
 use super::style::{
-    Lucide, Panes, Tone, canvas, icon, loading, panel, recolor, split, tab_label, tone,
+    Lucide, Panes, Tone, canvas, icon, loading, panel, recolor, split, tab_label, tone, waiting,
 };
 use crate::config::RepoEntry;
 use crate::model::Row;
@@ -169,7 +169,7 @@ impl Keel {
     ) -> AnyElement {
         if !self.repo_tabs.contains_key(&path) {
             let Some(git) = self.git() else {
-                return loading(t!("loading_env")).into_any_element();
+                return waiting(t!("loading_env"), cx).into_any_element();
             };
             // A tab's actions cannot be cancelled, so its questions never end.
             let git = git.with_asker(self.prompts.asker(Default::default()));
@@ -774,11 +774,10 @@ impl Keel {
             .children(line.as_ref().map(|line| {
                 h_flex()
                     .gap_1()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::BOLD)
-                            .child(line.branch.clone()),
-                    )
+                    .child(match &line.branch {
+                        Some(name) => div().font_weight(FontWeight::BOLD).child(name.clone()),
+                        None => loading(t!("loading_branch")),
+                    })
                     .children(line.ahead_behind.map(|(ahead, behind)| {
                         h_flex()
                             .gap_1()
@@ -911,7 +910,7 @@ impl Render for Keel {
                             .child(div().flex_1().min_h_0().child(server))
                             .into_any_element()
                     }
-                    None => loading(t!("loading_env")).into_any_element(),
+                    None => waiting(t!("loading_env"), cx).into_any_element(),
                 }
             }
             Some(Tab::Repo(path)) => {

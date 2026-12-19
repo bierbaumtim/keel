@@ -1,6 +1,7 @@
 //! Tags and what their releases hold.
 
 use super::*;
+use crate::view::style::{loading, nothing, waiting};
 
 /// What is loaded for the selected tag.
 #[derive(Default)]
@@ -147,12 +148,11 @@ impl RepoView {
             _ => None,
         };
         let Some(notes) = hosted.or(release.notes.as_ref()) else {
-            let waiting = release.commits.is_none() || self.history.hosted.is_none();
-            let text = match waiting {
-                true => "…".into(),
-                false => t!("no_release_notes").into(),
+            let unread = release.commits.is_none() || self.history.hosted.is_none();
+            return match unread {
+                true => waiting(t!("loading_release_notes"), cx).into_any_element(),
+                false => nothing(Lucide::FileText, t!("no_release_notes")).into_any_element(),
             };
-            return self.note(text, cx).into_any_element();
         };
         let source = match notes.source {
             TextSource::GitHub => "GitHub",
@@ -181,7 +181,7 @@ impl RepoView {
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let commits = match &release.commits {
-            None => return self.note("…".into(), cx).into_any_element(),
+            None => return waiting(t!("loading_release_commits"), cx).into_any_element(),
             Some(Err(error)) => return self.note(error.clone(), cx).into_any_element(),
             Some(Ok(commits)) => commits,
         };
@@ -230,6 +230,10 @@ impl RepoView {
                     this.toggle_commit(oid.clone(), title.clone(), cx);
                 }))
         });
+        if commits.is_empty() {
+            let text = t!("no_release_commits");
+            return nothing(Lucide::GitCommitHorizontal, text).into_any_element();
+        }
         v_flex()
             .id(SharedString::from(format!("commits-{tag}")))
             .size_full()
@@ -306,6 +310,8 @@ impl RepoView {
         });
         let detail = match chosen {
             Some((tag, release)) => self.release(tag, release, cx),
+            // The list already says that there are none.
+            None if tags.is_empty() => div(),
             None => div().child(self.note(t!("select_tag").into(), cx)),
         };
         let order: Vec<String> = tags.iter().map(|tag| tag.full.clone()).collect();
@@ -325,11 +331,15 @@ impl RepoView {
         .track_scroll(&self.scroll)
         .flex_1()
         .min_h_0();
-        let asked = match &self.history.hosted {
-            None => Some("…".to_owned()),
-            Some(Err(error)) => error.lines().next().map(str::to_owned),
-            Some(Ok(_)) => None,
+        let rows = match tags.is_empty() {
+            true => nothing(Lucide::Tag, t!("no_tags")).into_any_element(),
+            false => rows.into_any_element(),
         };
+        let failed = match &self.history.hosted {
+            Some(Err(error)) => error.lines().next().map(str::to_owned),
+            _ => None,
+        };
+        let asking = self.history.hosted.is_none();
         let bar = h_flex()
             .gap_2()
             .child(
@@ -347,6 +357,7 @@ impl RepoView {
                     .label(t!("reload_releases").to_string())
                     .on_click(cx.listener(|this, _, _, cx| this.load_releases(cx))),
             )
+            .children(asking.then(|| loading(t!("loading_releases")).text_sm()))
             .child(
                 div()
                     .flex_1()
@@ -356,7 +367,7 @@ impl RepoView {
                     .text_ellipsis()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .children(asked),
+                    .children(failed),
             )
             .children(self.fold_button(cx));
         let tags = split(

@@ -67,7 +67,8 @@ pub(super) use nav::moved;
 
 /// What the window's status bar says about a repository.
 pub struct StatusLine {
-    pub branch: String,
+    /// `None` until git has answered.
+    pub branch: Option<String>,
     pub ahead_behind: Option<(u32, u32)>,
     pub busy: bool,
     pub output: String,
@@ -291,17 +292,16 @@ impl RepoView {
     }
 
     pub fn status_line(&self) -> StatusLine {
-        let status = self
-            .state
-            .as_ref()
-            .and_then(|state| state.snapshot.as_ref().ok())
+        let snapshot = self.state.as_ref().map(|state| &state.snapshot);
+        let status = snapshot
+            .and_then(|snapshot| snapshot.as_ref().ok())
             .map(|snapshot| &snapshot.status);
         StatusLine {
-            branch: match status.map(|status| &status.head) {
+            branch: snapshot.map(|_| match status.map(|status| &status.head) {
                 Some(Head::Branch(name)) => name.clone(),
                 Some(Head::Detached(oid)) => format!("({oid})"),
-                None => "…".into(),
-            },
+                None => t!("unreadable").into(),
+            }),
             ahead_behind: status.and_then(|status| status.ahead_behind),
             busy: self.busy,
             output: self.output.clone(),

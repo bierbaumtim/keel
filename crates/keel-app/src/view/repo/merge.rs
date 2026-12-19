@@ -24,7 +24,7 @@ use super::history::Page;
 use super::render::{indent, letter};
 use super::tree::{List, Node};
 use super::{Confirm, RepoView, background};
-use crate::view::style::kind_color;
+use crate::view::style::{kind_color, waiting};
 
 pub struct MergeDialog {
     other: String,
@@ -559,9 +559,9 @@ impl RepoView {
         });
         // Binary files and pictures have no blocks to choose from.
         let note = if self.content.is_none() {
-            Some("…".to_owned())
+            Some(waiting(t!("loading_file"), cx))
         } else if conflict.is_none() {
-            Some(t!("no_markers").into())
+            Some(div().text_color(muted).child(t!("no_markers").to_string()))
         } else {
             None
         };
@@ -570,7 +570,7 @@ impl RepoView {
                 .size_full()
                 .gap_2()
                 .child(actions)
-                .children(note.map(|note| div().text_color(muted).child(note)))
+                .children(note)
                 .child(
                     div()
                         .flex_1()
@@ -678,7 +678,10 @@ impl RepoView {
         };
         let (body, possible) =
             match &dialog.preview {
-                None => (v_flex().child("…"), false),
+                None => {
+                    let waiting = waiting(t!("loading_merge_preview"), cx);
+                    (v_flex().child(waiting), false)
+                }
                 Some(Err(error)) => (v_flex().child(error.clone()), false),
                 Some(Ok(preview)) if preview.commits.is_empty() => {
                     (v_flex().child(t!("nothing_to_merge").to_string()), false)

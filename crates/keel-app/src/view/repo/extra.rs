@@ -17,7 +17,7 @@ use rust_i18n::t;
 use super::history::{Page, Purpose, date};
 use super::render::{LIST_WIDTH, letter};
 use super::{Confirm, Content, RepoView, Source, background};
-use crate::view::style::{Tone, kind_color, panel, split, tone};
+use crate::view::style::{Tone, kind_color, nothing, panel, split, tone, waiting};
 
 /// Commits of one file read at once.
 // shortcut: no "load more" for a file's history, add paging if 500 are too few.
@@ -229,12 +229,24 @@ impl RepoView {
                     .on_click(cx.listener(|this, _, _, cx| this.close_inspect(cx))),
             );
         let body = match &inspect.shown {
-            Shown::Blame(None) | Shown::History { commits: None, .. } => self.note("…".into(), cx),
+            Shown::Blame(None) => waiting(t!("loading_blame"), cx).into_any_element(),
+            Shown::History { commits: None, .. } => {
+                waiting(t!("loading_file_history"), cx).into_any_element()
+            }
             Shown::Blame(Some(Err(error))) => self.note(error.clone(), cx),
             Shown::History {
                 commits: Some(Err(error)),
                 ..
             } => self.note(error.clone(), cx),
+            Shown::Blame(Some(Ok(lines))) if lines.is_empty() => {
+                nothing(Lucide::UserSearch, t!("no_blame")).into_any_element()
+            }
+            Shown::History {
+                commits: Some(Ok(commits)),
+                ..
+            } if commits.is_empty() => {
+                nothing(Lucide::RotateCcwClock, t!("no_file_history")).into_any_element()
+            }
             Shown::Blame(Some(Ok(lines))) => self.blame_list(lines.clone(), cx),
             Shown::History {
                 commits: Some(Ok(commits)),
@@ -534,6 +546,16 @@ impl RepoView {
                 }))
         });
         let rows = rows.collect::<Vec<_>>();
+        let rows = match rows.is_empty() {
+            true => nothing(Lucide::Package, t!("no_submodules")).into_any_element(),
+            false => v_flex()
+                .id("submodules")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .children(rows)
+                .into_any_element(),
+        };
         panel(cx)
             .size_full()
             .gap_2()
@@ -550,18 +572,7 @@ impl RepoView {
                         })),
                 ),
             )
-            .children(
-                list.is_empty()
-                    .then(|| self.note(t!("no_submodules").into(), cx)),
-            )
-            .child(
-                v_flex()
-                    .id("submodules")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
+            .child(rows)
             .into_any_element()
     }
 }

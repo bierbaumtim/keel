@@ -410,7 +410,11 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     frame(cx);
     let branch = repo_view.clone();
     let deadline = Instant::now() + Duration::from_secs(30);
-    while cx.update(|cx| branch.read(cx).status_line().branch) != "main" {
+    while cx
+        .update(|cx| branch.read(cx).status_line().branch)
+        .as_deref()
+        != Some("main")
+    {
         assert!(Instant::now() < deadline, "timed out");
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(10));

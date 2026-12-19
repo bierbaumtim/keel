@@ -1,6 +1,7 @@
 //! Branches and remotes.
 
 use super::*;
+use crate::view::style::nothing;
 
 impl RepoView {
     pub(in crate::view::repo) fn delete_branch(
@@ -174,6 +175,14 @@ impl RepoView {
         )
         .flex_1()
         .min_h_0();
+        let rows = match self
+            .refs()
+            .iter()
+            .all(|reference| reference.kind == RefKind::Tag)
+        {
+            true => nothing(Lucide::GitBranch, t!("no_branches")).into_any_element(),
+            false => rows.into_any_element(),
+        };
         v_flex()
             .size_full()
             .gap_2()
@@ -260,6 +269,16 @@ impl RepoView {
                     )
             })
             .collect::<Vec<_>>();
+        let rows = match rows.is_empty() {
+            true => nothing(Lucide::Cloud, t!("no_remotes")).into_any_element(),
+            false => v_flex()
+                .id("remotes")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .children(rows)
+                .into_any_element(),
+        };
         v_flex()
             .size_full()
             .gap_2()
@@ -272,14 +291,7 @@ impl RepoView {
                         })),
                 ),
             )
-            .child(
-                v_flex()
-                    .id("remotes")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .children(rows),
-            )
+            .child(rows)
             .into_any_element()
     }
 }

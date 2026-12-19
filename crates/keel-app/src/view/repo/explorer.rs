@@ -17,7 +17,7 @@ use super::tree::{List, Node};
 use super::{Content, Rendered, RepoView, background, viewer};
 use crate::view::style::RowHover as _;
 use crate::view::style::toggle;
-use crate::view::style::{Lucide, icon, panel, split};
+use crate::view::style::{Lucide, icon, nothing, panel, split};
 
 const ROW: f32 = 24.;
 
@@ -211,6 +211,10 @@ impl RepoView {
         )
         .track_scroll(&self.scroll)
         .flex_1();
+        let list = match self.files().is_empty() {
+            true => nothing(Lucide::Files, t!("no_files")).into_any_element(),
+            false => list.into_any_element(),
+        };
         let detail = match &self.file {
             Some(path) => panel(cx)
                 .gap_2()

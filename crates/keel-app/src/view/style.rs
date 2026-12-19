@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use gpui_kit::component::Icon;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle};
+use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::resizable::{
     ResizablePanelGroup, h_resizable, resizable_panel, v_resizable,
 };
@@ -251,6 +253,36 @@ pub fn loading(text: impl Into<SharedString>) -> Div {
         .gap_2()
         .child(Spinner::new().small())
         .child(text.into())
+}
+
+/// A progress circle in the middle of the space that what is waited for will fill.
+pub fn waiting(text: impl Into<SharedString>, cx: &App) -> Div {
+    let text = text.into();
+    v_flex()
+        .size_full()
+        .p_3()
+        .gap_2()
+        .items_center()
+        .justify_center()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(
+            ProgressCircle::new(text.clone())
+                .loading(true)
+                .accessibility_label(text.clone()),
+        )
+        .child(text)
+}
+
+/// Says that there is nothing to show, where it would have been.
+pub fn nothing(sign: Lucide, text: impl Into<SharedString>) -> Empty {
+    let media = EmptyMedia::new()
+        .with_variant(EmptyMediaVariant::Icon)
+        .child(icon(sign));
+    let title = EmptyTitle::new().child(text.into());
+    Empty::new()
+        .size_full()
+        .header(EmptyHeader::new().media(media).title(title))
 }
 
 #[cfg(test)]
