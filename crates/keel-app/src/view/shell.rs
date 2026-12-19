@@ -3,6 +3,7 @@
 use super::DRAFTS;
 use crate::config::save_drafts;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -608,23 +609,41 @@ impl Keel {
                 .accessibility_label(label.clone())
                 .tooltip(label)
         };
+        // Windows has no menu bar that says which program this is.
+        let brand = cfg!(target_os = "windows").then(|| {
+            static ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
+                let svg = include_bytes!("../../../../assets/icon.svg");
+                Arc::new(Image::from_bytes(ImageFormat::Svg, svg.to_vec()))
+            });
+            h_flex().gap_1().child(img(ICON.clone()).size_5()).child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Keel"),
+            )
+        });
         TitleBar::new().bg(canvas(cx)).border_b_0().child(
             h_flex()
                 .flex_1()
                 .justify_between()
                 .pr_2()
                 .child(
-                    div()
-                        .id("sidebar-toggle")
-                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                            this.peek
-                                .update(cx, |peek, cx| peek.hover(*hovered && hidden, cx));
-                        }))
-                        .child(toggle),
+                    h_flex().gap_2().children(brand).child(
+                        div()
+                            .id("sidebar-toggle")
+                            // Or Windows takes the press to move the window.
+                            .occlude()
+                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                this.peek
+                                    .update(cx, |peek, cx| peek.hover(*hovered && hidden, cx));
+                            }))
+                            .child(toggle),
+                    ),
                 )
                 .child(
                     h_flex()
                         .gap_1()
+                        .occlude()
                         .child(
                             button(
                                 "title-commands",
