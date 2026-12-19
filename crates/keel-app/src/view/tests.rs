@@ -202,6 +202,8 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
                 cancel: cancel.clone(),
                 total: 1,
                 done: 0,
+                skipped: 0,
+                failed: 0,
             });
             keel.prompts.asker(cancel)
         });
@@ -596,8 +598,19 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.update(|cx| assert_eq!(view.read(cx).config.panes["changes"], 300.));
 
+    // The bulk runs were announced. Toasts slide in from above, over the title
+    // bar; let them come to rest.
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+        cx.run_until_parked();
+        frame(cx);
+    }
     // The title bar opens the command center and the settings.
     cx.update_window(window, |_, window, cx| {
+        use gpui_kit::component::WindowExt as _;
+        assert_eq!(window.notifications(cx).len(), 2);
         window.render_frame(cx);
         window.click("title-settings", cx);
         window.render_frame(cx);

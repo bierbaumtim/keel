@@ -9,8 +9,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::resizable::{
     ResizablePanelGroup, h_resizable, resizable_panel, v_resizable,
 };
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::Theme;
-use gpui_kit::component::{ActiveTheme as _, Disableable, Sizable as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use keel_git::Kind;
@@ -242,6 +243,14 @@ pub fn split(
                 cx.default_global::<Panes>().0.insert(id.into(), size);
             }
         })
+}
+
+/// A spinner beside what is being waited for.
+pub fn loading(text: impl Into<SharedString>) -> Div {
+    h_flex()
+        .gap_2()
+        .child(Spinner::new().small())
+        .child(text.into())
 }
 
 #[cfg(test)]

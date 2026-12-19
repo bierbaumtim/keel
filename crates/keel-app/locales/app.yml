@@ -107,6 +107,15 @@ running:
 done:
   en: "done"
   de: "erledigt"
+summary:
+  en: "%{action}: %{done} done, %{skipped} skipped, %{failed} failed"
+  de: "%{action}: %{done} erledigt, %{skipped} übersprungen, %{failed} fehlgeschlagen"
+reading_repos:
+  en: "Reading repositories"
+  de: "Repositorys werden gelesen"
+cloned:
+  en: "Cloned to %{repo}"
+  de: "Geklont nach %{repo}"
 failed:
   en: "failed"
   de: "fehlgeschlagen"

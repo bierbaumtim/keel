@@ -166,7 +166,9 @@ impl RepoView {
         work: impl FnOnce(&keel_git::Git, &PathBuf) -> Result<String, String> + Send + 'static,
     ) {
         self.act(cx, work, |this, succeeded, cx| {
-            if !succeeded {
+            if succeeded {
+                this.announce(true, cx);
+            } else {
                 this.show_page(Page::Changes, cx);
             }
         });

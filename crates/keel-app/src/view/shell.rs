@@ -8,10 +8,15 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::progress::Progress;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
 use gpui_kit::component::theme::{Theme, ThemeMode};
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, IconName, Sizable as _, WindowExt as _, h_flex, v_flex,
+};
 use gpui_kit::*;
 use rust_i18n::t;
 
@@ -19,9 +24,11 @@ use super::Keel;
 use super::command::{Cmd, shortcut};
 use super::group::Renamed;
 use super::modal::Modal;
-use super::repo::{Changed, ListMode, RepoView, Request};
+use super::repo::{Changed, Finished, ListMode, RepoView, Request};
 use super::servers::ServerAction;
-use super::style::{Lucide, Panes, Tone, canvas, icon, panel, recolor, split, tab_label, tone};
+use super::style::{
+    Lucide, Panes, Tone, canvas, icon, loading, panel, recolor, split, tab_label, tone,
+};
 use crate::config::RepoEntry;
 use crate::model::Row;
 
@@ -162,9 +169,7 @@ impl Keel {
     ) -> AnyElement {
         if !self.repo_tabs.contains_key(&path) {
             let Some(git) = self.git() else {
-                return div()
-                    .child(t!("loading_env").to_string())
-                    .into_any_element();
+                return loading(t!("loading_env")).into_any_element();
             };
             // A tab's actions cannot be cancelled, so its questions never end.
             let git = git.with_asker(self.prompts.asker(Default::default()));
@@ -187,12 +192,27 @@ impl Keel {
             });
             // The status bar shows what the tab is doing.
             let changes = cx.observe(&view, |_, _, cx| cx.notify());
+            let name = RepoEntry {
+                path: path.clone(),
+                main: None,
+                root: None,
+            }
+            .name();
+            let finished = cx.subscribe(&view, move |this, _, done: &Finished, cx| {
+                let toast = if done.ok {
+                    Notification::success(done.text.clone())
+                } else {
+                    Notification::error(done.text.clone())
+                };
+                this.toasts.push(toast.title(name.clone()));
+                cx.notify();
+            });
             let requests = cx.subscribe_in(&view, window, |this, view, request, window, cx| {
                 this.requested(view.clone(), request, window, cx);
             });
             self.repo_tabs.insert(
                 path.clone(),
-                (view, [subscription, list_mode, requests, changes]),
+                (view, [subscription, list_mode, requests, changes, finished]),
             );
         }
         let view = self.repo_tabs[&path].0.clone();
@@ -710,17 +730,28 @@ impl Keel {
             _ => None,
         };
         let muted = cx.theme().muted_foreground;
+        let counted = |label: String, done: usize, total: usize| {
+            h_flex()
+                .gap_2()
+                .child(format!("{label} {done}/{total}"))
+                .child(
+                    Progress::new("status-progress")
+                        .w(px(160.))
+                        .value(done as f32 * 100. / total as f32)
+                        .accessibility_label(label),
+                )
+        };
+        let reading = self.refreshing.len();
         let running = match &self.running {
-            Some(running) => Some(format!(
-                "{} {}/{}",
-                t!("running"),
-                running.done,
-                running.total
+            Some(running) => Some(counted(t!("running").into(), running.done, running.total)),
+            None if line.as_ref().is_some_and(|line| line.busy) => Some(loading(t!("running"))),
+            // A single read is over too soon to be worth a bar.
+            None if reading > 0 && self.reads > 1 => Some(counted(
+                t!("reading_repos").into(),
+                self.reads.saturating_sub(reading),
+                self.reads,
             )),
-            None => line
-                .as_ref()
-                .is_some_and(|line| line.busy)
-                .then(|| t!("running").to_string()),
+            None => None,
         };
         // The window's own trouble first, then what the tab last reported.
         let message = self
@@ -774,6 +805,7 @@ impl Keel {
                         cx.notify();
                     })),
             )
+            .children((self.setup.is_none() || self.scanning).then(|| Spinner::new().small()))
             .child(div().text_color(muted).child(self.footer().join(" · ")));
         v_flex()
             .gap_2()
@@ -848,6 +880,14 @@ impl Render for Keel {
         let asking = self.modals.iter().any(|(m, _)| *m == Modal::Passphrase);
         self.ensure_passphrase_field(asking, window, cx);
         self.sync_modals(window, cx);
+        if !self.toasts.is_empty() {
+            let toasts = std::mem::take(&mut self.toasts);
+            window.defer(cx, move |window, cx| {
+                for toast in toasts {
+                    window.push_notification(toast, cx);
+                }
+            });
+        }
         let content = match self.tabs.get(self.active) {
             None => div()
                 .text_color(cx.theme().muted_foreground)
@@ -871,9 +911,7 @@ impl Render for Keel {
                             .child(div().flex_1().min_h_0().child(server))
                             .into_any_element()
                     }
-                    None => div()
-                        .child(t!("loading_env").to_string())
-                        .into_any_element(),
+                    None => loading(t!("loading_env")).into_any_element(),
                 }
             }
             Some(Tab::Repo(path)) => {

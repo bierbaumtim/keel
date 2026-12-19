@@ -28,6 +28,7 @@ use std::sync::atomic::AtomicBool;
 use std::thread;
 
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use keel_git::{
     Action, Change, Commit, Git, GitError, MIN_VERSION, Outcome, Search, Snapshot, normalize,
@@ -107,6 +108,8 @@ struct Running {
     cancel: Arc<AtomicBool>,
     total: usize,
     done: usize,
+    skipped: usize,
+    failed: usize,
 }
 
 enum Progress {
@@ -132,6 +135,10 @@ pub struct Keel {
     running: Option<Running>,
     /// Repositories whose state is being read; `true` asks for another round.
     refreshing: std::collections::HashMap<PathBuf, bool>,
+    /// Reads asked for since `refreshing` was last empty, for the progress bar.
+    reads: usize,
+    /// Notifications that wait for a window to be shown in.
+    toasts: Vec<Notification>,
     scanning: bool,
     clone: Option<clone::CloneDialog>,
     /// Passphrases ssh is waiting for.
@@ -152,7 +159,7 @@ pub struct Keel {
     tabs: Vec<shell::Tab>,
     active: usize,
     /// State of the open repository tabs.
-    repo_tabs: std::collections::HashMap<PathBuf, (Entity<repo::RepoView>, [Subscription; 4])>,
+    repo_tabs: std::collections::HashMap<PathBuf, (Entity<repo::RepoView>, [Subscription; 5])>,
     /// Projects that were opened or started, by project file.
     servers: std::collections::HashMap<PathBuf, (Entity<server::Server>, Subscription)>,
     /// Servers ticked for a bulk action, and the one the keys are on.
@@ -309,6 +316,8 @@ impl Keel {
             pending: None,
             running: None,
             refreshing: Default::default(),
+            reads: 0,
+            toasts: Vec::new(),
             scanning: false,
             clone: None,
             prompts,
@@ -400,6 +409,9 @@ impl Keel {
         let Some(git) = self.git().cloned() else {
             return;
         };
+        if self.refreshing.is_empty() {
+            self.reads = 0;
+        }
         let paths: Vec<PathBuf> = paths
             .into_iter()
             .filter(|path| match self.refreshing.get_mut(path) {
@@ -417,6 +429,7 @@ impl Keel {
         if paths.is_empty() {
             return;
         }
+        self.reads += paths.len();
         let (sender, receiver) = async_channel::unbounded::<(PathBuf, Result<Snapshot, String>)>();
         thread::spawn(move || {
             run_pool(paths, WORKERS, |path| {
@@ -515,6 +528,8 @@ impl Keel {
             cancel,
             total: targets.len(),
             done: 0,
+            skipped: 0,
+            failed: 0,
         });
         self.notice = None;
 
@@ -558,11 +573,18 @@ impl Keel {
                             }
                         }
                         Progress::Finished(path, outcome) => {
-                            if let Some(row) = this.row_mut(&path) {
-                                row.job = Job::Finished(action.clone(), outcome);
-                            }
                             if let Some(running) = &mut this.running {
                                 running.done += 1;
+                                match outcome {
+                                    Outcome::Done(_) => {}
+                                    Outcome::Skipped(_) | Outcome::Cancelled => {
+                                        running.skipped += 1
+                                    }
+                                    _ => running.failed += 1,
+                                }
+                            }
+                            if let Some(row) = this.row_mut(&path) {
+                                row.job = Job::Finished(action.clone(), outcome);
                             }
                             this.refresh(vec![path], cx);
                         }
@@ -573,6 +595,18 @@ impl Keel {
             this.update(cx, |this, cx| {
                 if let Some(running) = this.running.take() {
                     this.prompts.end(&running.cancel);
+                    let text = t!(
+                        "summary",
+                        action = render::action_name(&action),
+                        done = running.done - running.skipped - running.failed,
+                        skipped = running.skipped,
+                        failed = running.failed
+                    );
+                    this.toasts.push(if running.failed > 0 {
+                        Notification::error(text)
+                    } else {
+                        Notification::success(text)
+                    });
                 }
                 this.refresh_repo_tab(cx);
                 cx.notify();

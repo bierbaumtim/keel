@@ -10,6 +10,7 @@ use std::thread;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 use rust_i18n::t;
@@ -176,6 +177,9 @@ impl Keel {
                 match result {
                     Ok(path) => {
                         this.clone = None;
+                        let repo = path.display().to_string();
+                        this.toasts
+                            .push(Notification::success(t!("cloned", repo = repo)));
                         this.add_and_open(path, window, cx);
                     }
                     Err(error) => {

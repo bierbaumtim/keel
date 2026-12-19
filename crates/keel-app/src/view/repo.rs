@@ -24,8 +24,9 @@ use gpui_kit::component::diff::{DiffEvent, DiffFile, DiffMode, DiffSide, DiffSta
 use gpui_kit::component::input::{EditorState, InputEvent, TextareaState};
 use gpui_kit::*;
 use keel_git::{
-    Action, Apply, Area, Change, Commit, Git, Head, Kind, Line, Operation, Proceed, PullMode,
-    Reference, Remote, Reset, Search, Snapshot, Stash, Submodule, Worktree, lines_between,
+    Action, Apply, Area, Change, Commit, Git, Head, Kind, Line, Operation, Outcome, Proceed,
+    PullMode, Reference, Remote, Reset, Search, Snapshot, Stash, Submodule, Worktree,
+    lines_between,
 };
 use rust_i18n::t;
 
@@ -76,6 +77,14 @@ pub struct StatusLine {
 pub struct ListMode(pub bool);
 
 impl EventEmitter<ListMode> for RepoView {}
+
+/// An action worth a notification is over.
+pub struct Finished {
+    pub ok: bool,
+    pub text: String,
+}
+
+impl EventEmitter<Finished> for RepoView {}
 
 /// Something in the repository changed; others may want to read it again.
 pub struct Changed;
@@ -583,12 +592,24 @@ impl RepoView {
                 this.busy = false;
                 let succeeded = result.is_ok();
                 this.output = result.unwrap_or_else(|error| error);
+                if !succeeded {
+                    this.announce(false, cx);
+                }
                 done(this, succeeded, cx);
                 this.refresh(cx);
                 cx.emit(Changed);
                 cx.notify();
             },
         );
+    }
+
+    /// Reports the first line of the last output, or just that it is done.
+    fn announce(&self, ok: bool, cx: &mut Context<Self>) {
+        let text = match self.output.trim().lines().next() {
+            Some(line) => line.to_owned(),
+            None => t!("done").into(),
+        };
+        cx.emit(Finished { ok, text });
     }
 
     fn stage(&mut self, changes: Vec<Change>, cx: &mut Context<Self>) {
@@ -709,6 +730,7 @@ impl RepoView {
                 if !succeeded {
                     return;
                 }
+                this.announce(true, cx);
                 this.amend = false;
                 let field = this.message.clone();
                 // Clearing a text field needs the window.
@@ -734,7 +756,15 @@ impl RepoView {
     }
 
     fn push(&mut self, force: bool, cx: &mut Context<Self>) {
-        self.act(cx, move |git, repo| git.push(repo, force), |_, _, _| {});
+        self.act(
+            cx,
+            move |git, repo| git.push(repo, force),
+            |this, succeeded, cx| {
+                if succeeded {
+                    this.announce(true, cx);
+                }
+            },
+        );
     }
 
     /// Fetch or pull, as in the overview but for this repository alone.
@@ -749,9 +779,17 @@ impl RepoView {
                     outcome_name(&outcome),
                     outcome_detail(&outcome)
                 );
-                Ok(text.trim().to_owned())
+                let text = text.trim().to_owned();
+                match outcome {
+                    Outcome::Done(_) | Outcome::Skipped(_) => Ok(text),
+                    _ => Err(text),
+                }
             },
-            |_, _, _| {},
+            |this, succeeded, cx| {
+                if succeeded {
+                    this.announce(true, cx);
+                }
+            },
         );
     }
 

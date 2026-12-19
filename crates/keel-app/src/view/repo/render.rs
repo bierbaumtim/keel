@@ -1,7 +1,7 @@
 use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
-use crate::view::style::toggle;
 use crate::view::style::{Lucide, icon};
+use crate::view::style::{loading, toggle};
 use crate::view::style::{open_folder, split};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -211,7 +211,7 @@ impl RepoView {
                     .child(format!("↓{behind}"))
             }))
             .child(div().flex_1())
-            .children(self.busy.then(|| t!("running").to_string()))
+            .children(self.busy.then(|| loading(t!("running"))))
             .child(
                 button("repo-fetch", t!("fetch").into())
                     .icon(icon(Lucide::CloudDownload))
