@@ -14,6 +14,7 @@ mod render;
 #[cfg(test)]
 mod tests;
 mod tree;
+mod xsd_tree;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -29,7 +30,7 @@ use keel_git::{
 use rust_i18n::t;
 
 use super::render::{action_name, outcome_detail, outcome_name};
-use super::viewer::{self, Content, Source, Versions};
+use super::viewer::{self, Content, Rendered, Source, Versions};
 
 pub use extra::Request;
 
@@ -109,7 +110,7 @@ struct TextDiff {
     /// The path the diff component knows the file by.
     file: SharedString,
     _events: Subscription,
-    /// Of a Markdown file, both versions to show side by side.
+    /// Of a file that can be rendered, both versions to show side by side.
     preview: Option<preview::Preview>,
 }
 
@@ -175,6 +176,8 @@ pub struct RepoView {
     /// File lists show whole paths instead of a tree.
     pub as_list: bool,
     closed: tree::Closed,
+    /// Nodes of schema trees opened or closed by hand, by file.
+    toggled: HashSet<(PathBuf, String)>,
     merge: Option<merge::MergeDialog>,
     rebase: Option<merge::Rebase>,
     conflict: Option<merge::Conflict>,
@@ -188,9 +191,9 @@ pub struct RepoView {
     change_rows: Option<(bool, std::rc::Rc<Vec<render::Entry>>)>,
     /// The explorer's tree, and whether it was built as a list.
     file_rows: Option<(bool, std::rc::Rc<Vec<tree::Row>>)>,
-    /// Markdown is shown as its text, not rendered.
+    /// Markdown, schemas and APIs are shown as their text, not rendered.
     raw_markdown: bool,
-    /// Diffs of Markdown show the rendered file instead.
+    /// Diffs of those show the rendered file instead.
     rendered_diff: bool,
     /// Whether the two rendered sides scroll together.
     sync_scroll: bool,
@@ -253,6 +256,7 @@ impl RepoView {
             editors: HashMap::new(),
             as_list: false,
             closed: Default::default(),
+            toggled: HashSet::new(),
             merge: None,
             rebase: None,
             conflict: None,
@@ -474,7 +478,7 @@ impl RepoView {
         };
         if !matches!(
             (&self.content, &content),
-            (Some(Content::Source(old)), Content::Source(new)) if old == new
+            (Some(Content::Source(old, _)), Content::Source(new, _)) if old == new
         ) {
             self.file_view = None;
         }
@@ -497,8 +501,8 @@ impl RepoView {
                         // The line actions follow the selection.
                         let events = cx.subscribe(&state, |_, _, _: &DiffEvent, cx| cx.notify());
                         let preview = match &self.content {
-                            Some(Content::Text(_, Some(rendered))) => {
-                                Some(preview::Preview::new(rendered, &patch, cx))
+                            Some(Content::Text(_, Some(Rendered::Markdown(sides)))) => {
+                                Some(preview::Preview::new(sides, cx))
                             }
                             _ => None,
                         };

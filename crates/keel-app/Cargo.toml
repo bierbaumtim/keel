@@ -17,6 +17,9 @@ rust-i18n = "4.2"
 sys-locale = "0.3"
 async-channel = "2"
 similar = "2.7"
+roxmltree = "0.21"
+serde-saphyr = "1.3"
+serde_json = { version = "1", features = ["preserve_order"] }
 dirs = "6"
 serde = { version = "1", features = ["derive"] }
 toml = "1"

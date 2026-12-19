@@ -1,3 +1,5 @@
+use crate::view::viewer::Rendered;
+use crate::view::xsd::Mark;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -690,7 +692,7 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     cx.update(|cx| assert!(view.read(cx).content.is_none()));
     view.update(cx, |view, cx| view.close_inspect(cx));
     wait(cx, &view, |view| {
-        matches!(view.content, Some(Content::Source(_)))
+        matches!(view.content, Some(Content::Source(..)))
     });
     frame(cx);
     view.update(cx, |view, cx| view.choose_file("f.txt".into(), cx));
@@ -773,7 +775,7 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     });
     cx.update(|cx| {
         let text = view.read(cx).text.as_ref().unwrap();
-        assert!(text.preview.as_ref().unwrap().marks_first_new_line(cx));
+        assert!(text.preview.as_ref().unwrap().marks(cx, "New."));
     });
     // The wheel over the old side, with nothing else asking for a new frame.
     cx.update_window(window, |_, window, cx| {
@@ -797,5 +799,42 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     }
     assert!(lists[0].scroll_px_offset_for_scrollbar().y < px(-100.));
     assert!(lists[1].scroll_px_offset_for_scrollbar().y < px(-100.));
+    // A schema is rendered too, as a tree with what changed marked.
+    let xsd = |name: &str| {
+        format!(
+            "<schema xmlns=\"http://www.w3.org/2001/XMLSchema\"><complexType name=\"T\">\
+             <sequence><element name=\"{name}\"/></sequence></complexType></schema>"
+        )
+    };
+    std::fs::write(repo.join("a.xsd"), xsd("old")).unwrap();
+    git(&repo, &["add", "a.xsd"]);
+    git(&repo, &["commit", "-m", "Schema"]);
+    std::fs::write(repo.join("a.xsd"), xsd("new")).unwrap();
+    view.update(cx, |view, cx| view.refresh(cx));
+    wait(cx, &view, |view| {
+        view.changes()
+            .iter()
+            .any(|change| change.path == std::path::Path::new("a.xsd"))
+    });
+    view.update(cx, |view, cx| {
+        view.select("a.xsd".into(), Area::Unstaged, cx)
+    });
+    wait(cx, &view, |view| {
+        matches!(
+            view.content,
+            Some(Content::Text(_, Some(Rendered::Schema(_))))
+        )
+    });
+    frame(cx);
+    cx.update(|cx| {
+        let Some(Content::Text(_, Some(Rendered::Schema(schema)))) = &view.read(cx).content else {
+            panic!("no tree");
+        };
+        let rows = crate::view::xsd::rows(schema, &|_| false);
+        let marked = |name: &str, mark| rows.iter().any(|r| r.name == name && r.mark == mark);
+        assert!(marked("new", Mark::Added) && marked("old", Mark::Removed));
+        // No sides to compare for a tree.
+        assert!(view.read(cx).text.as_ref().unwrap().preview.is_none());
+    });
     std::fs::remove_dir_all(&root).unwrap();
 }

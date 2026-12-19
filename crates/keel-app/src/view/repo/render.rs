@@ -25,7 +25,7 @@ use super::history::Page;
 use super::tree::{self, List, Node};
 use super::{Confirm, ListMode, RepoView};
 use crate::view::style::{Tone, kind_color, panel, tone};
-use crate::view::viewer::{Content, Picture, Side, hex_marks, hex_row, is_markdown, markdown};
+use crate::view::viewer::{Content, Picture, Rendered, Side, hex_marks, hex_row, markdown};
 
 const ROW_HEIGHT: f32 = 28.;
 pub(super) const LIST_WIDTH: f32 = 340.;
@@ -466,6 +466,13 @@ impl RepoView {
         // While editing, the diff and what acts on it are not on screen.
         let preview = editing.is_none() && matches!(self.content, Some(Content::Text(_, Some(_))));
         let text = text && editing.is_none() && !(preview && self.rendered_diff);
+        // Only rendered Markdown has two sides to show next to each other.
+        let sides = preview
+            && self.rendered_diff
+            && self
+                .text
+                .as_ref()
+                .is_some_and(|text| text.preview.is_some());
         let by_line = by_line && staging.is_some();
 
         // Only what git already knows has a past.
@@ -567,7 +574,7 @@ impl RepoView {
                 }))
             }))
             .children(preview.then(|| self.preview_toggle(cx).small()))
-            .children((text || preview && self.rendered_diff).then(|| {
+            .children((text || sides).then(|| {
                 toggle(
                     "split",
                     Lucide::Columns2,
@@ -577,7 +584,7 @@ impl RepoView {
                 .small()
                 .on_click(cx.listener(|this, _, _, cx| this.set_split(!this.split, cx)))
             }))
-            .children((preview && self.rendered_diff && self.split).then(|| {
+            .children((sides && self.split).then(|| {
                 toggle(
                     "sync-scroll",
                     Lucide::Link,
@@ -628,7 +635,7 @@ impl RepoView {
             )
     }
 
-    /// Switches the diff of a Markdown file to the rendered file and back.
+    /// Switches the diff to the rendered file and back.
     pub(super) fn preview_toggle(&self, cx: &Context<Self>) -> Button {
         toggle(
             "rendered-diff",
@@ -860,15 +867,17 @@ impl RepoView {
             Some(Content::Binary { .. }) => self.hex(cx),
             Some(Content::Text(_, Some(sides))) if self.rendered_diff => self.rendered(sides, cx),
             Some(Content::Text(..)) => self.diff(cx),
-            Some(Content::Source(text))
-                if !self.raw_markdown && self.file.as_deref().is_some_and(is_markdown) =>
-            {
-                let name = self.file.as_deref().unwrap_or_else(|| Path::new(""));
-                markdown(name.display().to_string().into(), text.clone())
-                    .size_full()
-                    .into_any_element()
-            }
-            Some(Content::Source(_)) => match &self.file_view {
+            Some(Content::Source(_, Some(rendered))) if !self.raw_markdown => match rendered {
+                Rendered::Schema(schema) => self.schema_tree(schema, cx),
+                Rendered::Markdown([_, text]) => {
+                    let name = self.file.as_deref().unwrap_or_else(|| Path::new(""));
+                    let text = text.clone().unwrap_or_default();
+                    markdown(name.display().to_string().into(), text)
+                        .size_full()
+                        .into_any_element()
+                }
+            },
+            Some(Content::Source(..)) => match &self.file_view {
                 Some(state) => Editor::new(state)
                     .readonly(true)
                     .bordered(false)

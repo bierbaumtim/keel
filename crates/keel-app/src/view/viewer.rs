@@ -9,6 +9,8 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::{ClickEvent, Image, ImageFormat, MouseButton, SharedString};
 use keel_git::{Area, Change, Git, Kind};
 
+use super::{schema, xsd};
+
 /// Larger patches are not rendered.
 const MAX_PATCH: usize = 2 * 1024 * 1024;
 
@@ -19,13 +21,18 @@ pub struct Picture {
     pub dimensions: Option<(u32, u32)>,
 }
 
-/// The old and the new text of a Markdown file; an added or deleted one has
-/// only one of them.
-pub type Rendered = [Option<SharedString>; 2];
+/// What a file can be shown as, besides its text.
+#[derive(Debug)]
+pub enum Rendered {
+    /// The old and the new version; an added or deleted file has only one.
+    Markdown([Option<SharedString>; 2]),
+    /// An XSD as one tree, with what differs between two versions marked.
+    Schema(Arc<xsd::Schema>),
+}
 
 #[derive(Debug)]
 pub enum Content {
-    /// A patch, and of a Markdown file both versions to render.
+    /// A patch, and if the file can be rendered both versions of it.
     Text(Vec<u8>, Option<Rendered>),
     /// SVG also carries its patch, to be switched to text.
     Pictures {
@@ -38,8 +45,9 @@ pub enum Content {
         new: Option<Arc<Vec<u8>>>,
     },
     Message(String),
-    /// A file as it is, with nothing to compare it to.
-    Source(SharedString),
+    /// A file as it is, with nothing to compare it to, and rendered if it can
+    /// be.
+    Source(SharedString, Option<Rendered>),
 }
 
 fn image_format(path: &Path) -> Option<ImageFormat> {
@@ -54,12 +62,6 @@ fn image_format(path: &Path) -> Option<ImageFormat> {
             _ => return None,
         },
     )
-}
-
-pub fn is_markdown(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| {
-        extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown")
-    })
 }
 
 /// Whether a link out of a document may be handed to the system. The text is
@@ -93,6 +95,47 @@ pub fn document(view: TextView) -> TextView {
 /// Git's own rule of thumb: a NUL byte near the start.
 pub fn is_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(8000).any(|&byte| byte == 0)
+}
+
+fn is_xsd(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("xsd"))
+}
+
+/// The one version of a file, rendered.
+fn render(path: &Path, text: &str) -> Option<Rendered> {
+    if is_xsd(path) {
+        xsd::parse(text).map(|schema| Rendered::Schema(Arc::new(schema)))
+    } else {
+        let text = schema::markdown(path, text)?;
+        Some(Rendered::Markdown([None, Some(text.into())]))
+    }
+}
+
+/// Both versions of a changed file, rendered; only if every one there is can be.
+fn compare(path: &Path, sides: [Option<&[u8]>; 2]) -> Option<Rendered> {
+    if sides.iter().all(Option::is_none) {
+        return None;
+    }
+    let [old, new] = sides.map(|side| match side {
+        None => Some(None),
+        Some(bytes) if bytes.len() <= MAX_PATCH => Some(Some(String::from_utf8_lossy(bytes))),
+        Some(_) => None,
+    });
+    let (old, new) = (old?, new?);
+    if is_xsd(path) {
+        let parse = |side: Option<std::borrow::Cow<str>>| match side {
+            Some(text) => xsd::parse(&text),
+            None => Some(Vec::new()),
+        };
+        let merged = xsd::merge(parse(old)?, parse(new)?);
+        return Some(Rendered::Schema(Arc::new(merged)));
+    }
+    let markdown = |side: Option<std::borrow::Cow<str>>| match side {
+        Some(text) => schema::markdown(path, &text).map(|text| Some(text.into())),
+        None => Some(None),
+    };
+    Some(Rendered::Markdown([markdown(old)?, markdown(new)?]))
 }
 
 fn picture(format: ImageFormat, bytes: Vec<u8>) -> Picture {
@@ -153,7 +196,11 @@ pub fn load_file(git: &Git, repo: &Path, path: &Path) -> Content {
             None if bytes.len() > MAX_PATCH => {
                 Content::Message(rust_i18n::t!("diff_too_large").into())
             }
-            None => Content::Source(String::from_utf8_lossy(&bytes).into_owned().into()),
+            None => {
+                let text = String::from_utf8_lossy(&bytes);
+                let rendered = render(path, &text);
+                Content::Source(text.into_owned().into(), rendered)
+            }
         },
     }
 }
@@ -233,13 +280,7 @@ fn read(
             None,
         ));
     }
-    let rendered = is_markdown(path).then(|| {
-        [&old, &new].map(|side| {
-            side.as_ref()
-                .filter(|bytes| bytes.len() <= MAX_PATCH)
-                .map(|bytes| String::from_utf8_lossy(bytes).into_owned().into())
-        })
-    });
+    let rendered = compare(path, [old.as_deref(), new.as_deref()]);
     let versions = match (source, new) {
         (Source::Work(Area::Unstaged), Some(disk)) => Some(Versions {
             base: old.unwrap_or_default(),
@@ -367,8 +408,6 @@ mod tests {
         ] {
             assert!(!may_open(url), "{url}");
         }
-        assert!(is_markdown(Path::new("a/README.MD")));
-        assert!(!is_markdown(Path::new("md")));
     }
 
     #[test]

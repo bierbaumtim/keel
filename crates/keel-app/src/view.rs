@@ -8,6 +8,7 @@ mod overview;
 mod prompt;
 mod render;
 mod repo;
+mod schema;
 mod server;
 mod servers;
 mod shell;
@@ -15,6 +16,7 @@ mod style;
 #[cfg(test)]
 mod tests;
 mod viewer;
+mod xsd;
 
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;

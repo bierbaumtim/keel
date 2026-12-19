@@ -1,14 +1,16 @@
-//! A changed Markdown file rendered, its two versions side by side.
+//! A changed file rendered, its two versions side by side.
 
 use std::cell::Cell;
 use std::ops::Range;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::component::text::{RangeHighlight, TextView, TextViewState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
-use keel_git::{Line, hunks};
 use rust_i18n::t;
+use similar::{ChangeTag, TextDiff};
 
 use super::RepoView;
 use crate::view::style::{Tone, tone};
@@ -21,14 +23,10 @@ pub(super) struct Preview {
 }
 
 impl Preview {
-    pub(super) fn new(rendered: &Rendered, patch: &[u8], cx: &mut Context<RepoView>) -> Self {
-        let (mut removed, mut added) = (Vec::new(), Vec::new());
-        for line in hunks(patch).into_iter().flat_map(|hunk| hunk.lines) {
-            match line {
-                Line::Removed(number) => removed.push(number),
-                Line::Added(number) => added.push(number),
-            }
-        }
+    pub(super) fn new(rendered: &[Option<SharedString>; 2], cx: &mut Context<RepoView>) -> Self {
+        // The rendered texts are compared, not the files: of a schema or an
+        // API they are not the same.
+        let [removed, added] = changed_lines(rendered);
         let [old, new] = rendered;
         let side = |text: &Option<SharedString>,
                     lines: Vec<u32>,
@@ -68,13 +66,17 @@ impl Preview {
         }
     }
 
+    /// Whether the new side can mark the first line that has `part`.
     #[cfg(test)]
-    pub(super) fn marks_first_new_line(&self, cx: &App) -> bool {
+    pub(super) fn marks(&self, cx: &App, part: &str) -> bool {
         self.sides[1].as_ref().is_some_and(|(state, _)| {
             let text = state.read(cx).rendered_text();
-            line_ranges(text.source(), &[1])
-                .first()
-                .is_some_and(|line| text.range_for_source(line.clone()).is_some())
+            let number = (1..)
+                .zip(text.source().lines())
+                .find_map(|(number, line)| line.contains(part).then_some(number));
+            number
+                .and_then(|number| line_ranges(text.source(), &[number]).pop())
+                .is_some_and(|line| text.range_for_source(line).is_some())
         })
     }
 
@@ -157,6 +159,26 @@ fn follow(at: [f32; 2], max: [f32; 2], seen: [f32; 2]) -> Option<(usize, f32)> {
     ((to - at[other]).abs() > 0.5).then_some((other, to))
 }
 
+/// The numbers, counted from 1, of the lines only the old and only the new
+/// text have.
+fn changed_lines([old, new]: &[Option<SharedString>; 2]) -> [Vec<u32>; 2] {
+    let [old, new] = [old, new].map(|side| side.as_deref().unwrap_or(""));
+    let mut lines: [Vec<u32>; 2] = Default::default();
+    // Runs while the diff is put on screen: better rough than late.
+    let diff = TextDiff::configure()
+        .timeout(Duration::from_millis(200))
+        .diff_lines(old, new);
+    for change in diff.iter_all_changes() {
+        let (side, index) = match change.tag() {
+            ChangeTag::Delete => (0, change.old_index()),
+            ChangeTag::Insert => (1, change.new_index()),
+            ChangeTag::Equal => continue,
+        };
+        lines[side].extend(index.map(|index| index as u32 + 1));
+    }
+    lines
+}
+
 /// Where the lines with these numbers, counted from 1, are in `source`.
 fn line_ranges(source: &str, numbers: &[u32]) -> Vec<Range<usize>> {
     let mut start = 0;
@@ -172,8 +194,20 @@ fn line_ranges(source: &str, numbers: &[u32]) -> Vec<Range<usize>> {
 }
 
 impl RepoView {
-    /// The rendered Markdown of a diff: the new version, or both side by side.
-    pub(super) fn rendered(&self, sides: &Rendered, cx: &mut Context<Self>) -> AnyElement {
+    /// The file whose diff is on screen.
+    pub(super) fn shown_file(&self) -> PathBuf {
+        let selected = self.selected.as_ref().map(|(path, _)| path.clone());
+        selected
+            .or_else(|| self.history.shown_path())
+            .unwrap_or_default()
+    }
+
+    /// The rendered file of a diff: the new version, or both side by side.
+    pub(super) fn rendered(&self, rendered: &Rendered, cx: &mut Context<Self>) -> AnyElement {
+        let sides = match rendered {
+            Rendered::Markdown(sides) => sides,
+            Rendered::Schema(schema) => return self.schema_tree(schema, cx),
+        };
         if self.split
             && let Some(preview) = self.text.as_ref().and_then(|text| text.preview.as_ref())
         {
@@ -183,10 +217,7 @@ impl RepoView {
         let Some(text) = new.as_ref().or(old.as_ref()) else {
             return self.note(t!("diff_too_large").into(), cx);
         };
-        let path = self.selected.as_ref().map(|(path, _)| path.clone());
-        let path = path
-            .or_else(|| self.history.shown_path())
-            .unwrap_or_default();
+        let path = self.shown_file();
         markdown(format!("diff-md-{}", path.display()).into(), text.clone())
             .size_full()
             .into_any_element()
@@ -195,11 +226,13 @@ impl RepoView {
 
 #[cfg(test)]
 mod tests {
-    use super::{follow, line_ranges};
+    use super::{changed_lines, follow, line_ranges};
 
     #[test]
     fn finds_changed_lines_and_follows_the_scrolled_side() {
         assert_eq!(line_ranges("a\n\nbc\r\nd", &[2, 3, 4]), [3..5, 7..8]);
+        let sides = [Some("a\nb\n".into()), Some("a\nc\nd\n".into())];
+        assert_eq!(changed_lines(&sides), [vec![2], vec![2, 3]]);
         // The new side was scrolled halfway.
         assert_eq!(follow([0., 50.], [200., 100.], [0., 0.]), Some((0, 100.)));
         assert_eq!(follow([100., 50.], [200., 100.], [100., 50.]), None);

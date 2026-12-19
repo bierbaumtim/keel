@@ -78,7 +78,7 @@ impl RepoView {
         if self.file_view.is_some() {
             return;
         }
-        let (Some(path), Some(Content::Source(text))) = (&self.file, &self.content) else {
+        let (Some(path), Some(Content::Source(text, _))) = (&self.file, &self.content) else {
             return;
         };
         let language = path
@@ -113,19 +113,21 @@ impl RepoView {
                     .whitespace_nowrap()
                     .child(path.display().to_string()),
             )
-            .children(viewer::is_markdown(path).then(|| {
-                toggle(
-                    "raw-markdown",
-                    Lucide::Code,
-                    t!("as_text").into(),
-                    self.raw_markdown,
-                )
-                .xsmall()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.raw_markdown = !this.raw_markdown;
-                    cx.notify();
-                }))
-            }))
+            .children(
+                matches!(self.content, Some(Content::Source(_, Some(_)))).then(|| {
+                    toggle(
+                        "raw-markdown",
+                        Lucide::Code,
+                        t!("as_text").into(),
+                        self.raw_markdown,
+                    )
+                    .xsmall()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.raw_markdown = !this.raw_markdown;
+                        cx.notify();
+                    }))
+                }),
+            )
             .children((!new).then(|| {
                 Button::new("explorer-history")
                     .cursor_pointer()

@@ -1,0 +1,371 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+           xmlns:o="urn:example:order:v1"
+           targetNamespace="urn:example:order:v1"
+           elementFormDefault="qualified">
+
+  <xs:annotation>
+    <xs:documentation>
+      Beispielschema für ein Bestellsystem.
+      Es dient zum Testen der Vorschau und enthält möglichst viele
+      Konstrukte: Vererbung, Rekursion, Gruppen, Aufzählungen und mehr.
+    </xs:documentation>
+  </xs:annotation>
+
+  <!-- ===== Wurzelelemente ===== -->
+
+  <xs:element name="order" type="o:Order">
+    <xs:annotation>
+      <xs:documentation>Eine einzelne Bestellung.</xs:documentation>
+    </xs:annotation>
+  </xs:element>
+
+  <xs:element name="catalog">
+    <xs:annotation>
+      <xs:documentation>Der Produktkatalog mit seinen Kategorien.</xs:documentation>
+    </xs:annotation>
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element name="category" type="o:Category" maxOccurs="unbounded"/>
+      </xs:sequence>
+      <xs:attribute name="version" type="xs:string" use="required"/>
+      <xs:attribute name="generatedAt" type="xs:dateTime"/>
+    </xs:complexType>
+  </xs:element>
+
+  <xs:element name="comment" type="xs:string">
+    <xs:annotation>
+      <xs:documentation>Freitext, an mehreren Stellen wiederverwendet.</xs:documentation>
+    </xs:annotation>
+  </xs:element>
+
+  <!-- ===== Komplexe Typen ===== -->
+
+  <xs:complexType name="Entity" abstract="true">
+    <xs:annotation>
+      <xs:documentation>Basis für alles, was eine Identität hat.</xs:documentation>
+    </xs:annotation>
+    <xs:sequence>
+      <xs:element name="id" type="o:Uuid"/>
+      <xs:element name="createdAt" type="xs:dateTime"/>
+      <xs:element name="updatedAt" type="xs:dateTime" minOccurs="0"/>
+    </xs:sequence>
+    <xs:attributeGroup ref="o:Audit"/>
+  </xs:complexType>
+
+  <xs:complexType name="Order">
+    <xs:annotation>
+      <xs:documentation>
+        Eine Bestellung eines Kunden.
+
+        Die Summe ergibt sich aus den Positionen zuzüglich Versand.
+        Stornierte Bestellungen bleiben erhalten.
+      </xs:documentation>
+    </xs:annotation>
+    <xs:complexContent>
+      <xs:extension base="o:Entity">
+        <xs:sequence>
+          <xs:element name="status" type="o:OrderStatus"/>
+          <xs:element name="customer" type="o:Customer"/>
+          <xs:element name="items">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:element name="item" type="o:OrderItem" maxOccurs="unbounded"/>
+              </xs:sequence>
+              <xs:attribute name="count" type="xs:positiveInteger" use="required"/>
+            </xs:complexType>
+          </xs:element>
+          <xs:element name="shipping" type="o:Shipping"/>
+          <xs:element name="payment" type="o:Payment"/>
+          <xs:element ref="o:comment" minOccurs="0" maxOccurs="5"/>
+          <xs:element name="total" type="o:Money"/>
+        </xs:sequence>
+        <xs:attribute name="priority" type="o:Priority" default="normal"/>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <xs:complexType name="Customer">
+    <xs:complexContent>
+      <xs:extension base="o:Entity">
+        <xs:sequence>
+          <xs:choice>
+            <xs:annotation>
+              <xs:documentation>Entweder Privatperson oder Firma.</xs:documentation>
+            </xs:annotation>
+            <xs:element name="person">
+              <xs:complexType>
+                <xs:group ref="o:PersonName"/>
+                <xs:attribute name="birthDate" type="xs:date"/>
+              </xs:complexType>
+            </xs:element>
+            <xs:element name="company">
+              <xs:complexType>
+                <xs:sequence>
+                  <xs:element name="name" type="o:NonEmptyString"/>
+                  <xs:element name="vatId" type="o:VatId" minOccurs="0"/>
+                  <xs:element name="contact" minOccurs="0" maxOccurs="3">
+                    <xs:complexType>
+                      <xs:group ref="o:PersonName"/>
+                      <xs:attribute name="role" type="xs:string"/>
+                    </xs:complexType>
+                  </xs:element>
+                </xs:sequence>
+              </xs:complexType>
+            </xs:element>
+          </xs:choice>
+          <xs:element name="email" type="o:Email"/>
+          <xs:element name="phone" type="o:Phone" minOccurs="0" maxOccurs="unbounded"/>
+          <xs:element name="billingAddress" type="o:Address"/>
+          <xs:element name="deliveryAddress" type="o:Address" minOccurs="0"/>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <xs:complexType name="Address">
+    <xs:all>
+      <xs:element name="street" type="o:NonEmptyString"/>
+      <xs:element name="houseNumber" type="xs:string"/>
+      <xs:element name="zip" type="o:Zip"/>
+      <xs:element name="city" type="o:NonEmptyString"/>
+      <xs:element name="country" type="o:CountryCode" default="DE"/>
+      <xs:element name="additional" type="xs:string" minOccurs="0"/>
+    </xs:all>
+  </xs:complexType>
+
+  <xs:complexType name="OrderItem">
+    <xs:sequence>
+      <xs:element name="product" type="o:Product"/>
+      <xs:element name="quantity" type="o:Quantity"/>
+      <xs:element name="unitPrice" type="o:Money"/>
+      <xs:element name="discount" type="o:Percentage" minOccurs="0"/>
+    </xs:sequence>
+    <xs:attribute name="position" type="xs:positiveInteger" use="required"/>
+  </xs:complexType>
+
+  <xs:complexType name="Product">
+    <xs:complexContent>
+      <xs:extension base="o:Entity">
+        <xs:sequence>
+          <xs:element name="sku" type="o:Sku"/>
+          <xs:element name="title" type="o:NonEmptyString"/>
+          <xs:element name="description" type="xs:string" minOccurs="0"/>
+          <xs:element name="price" type="o:Money"/>
+          <xs:element name="tags" type="o:TagList" minOccurs="0"/>
+          <xs:element name="properties" minOccurs="0">
+            <xs:complexType>
+              <xs:sequence>
+                <xs:any namespace="##other" processContents="lax" minOccurs="0" maxOccurs="unbounded"/>
+              </xs:sequence>
+              <xs:anyAttribute processContents="skip"/>
+            </xs:complexType>
+          </xs:element>
+        </xs:sequence>
+      </xs:extension>
+    </xs:complexContent>
+  </xs:complexType>
+
+  <xs:complexType name="Category">
+    <xs:annotation>
+      <xs:documentation>Rekursiv: eine Kategorie kann Unterkategorien haben.</xs:documentation>
+    </xs:annotation>
+    <xs:sequence>
+      <xs:element name="name" type="o:NonEmptyString"/>
+      <xs:element name="product" type="o:Product" minOccurs="0" maxOccurs="unbounded"/>
+      <xs:element name="category" type="o:Category" minOccurs="0" maxOccurs="unbounded"/>
+    </xs:sequence>
+    <xs:attribute name="slug" type="xs:token" use="required"/>
+  </xs:complexType>
+
+  <xs:complexType name="Shipping">
+    <xs:sequence>
+      <xs:element name="carrier" type="o:Carrier"/>
+      <xs:element name="trackingNumber" type="xs:string" minOccurs="0"/>
+      <xs:element name="estimatedDelivery" type="xs:date" minOccurs="0"/>
+      <xs:element name="cost" type="o:Money"/>
+    </xs:sequence>
+    <xs:attribute name="express" type="xs:boolean" default="false"/>
+  </xs:complexType>
+
+  <xs:complexType name="Payment">
+    <xs:choice>
+      <xs:element name="card">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="holder" type="o:NonEmptyString"/>
+            <xs:element name="lastFour" type="o:LastFour"/>
+            <xs:element name="validUntil" type="xs:gYearMonth"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="bankTransfer">
+        <xs:complexType>
+          <xs:sequence>
+            <xs:element name="iban" type="o:Iban"/>
+            <xs:element name="bic" type="xs:string" minOccurs="0"/>
+          </xs:sequence>
+        </xs:complexType>
+      </xs:element>
+      <xs:element name="invoice" type="o:Money"/>
+    </xs:choice>
+  </xs:complexType>
+
+  <xs:complexType name="Money">
+    <xs:simpleContent>
+      <xs:extension base="xs:decimal">
+        <xs:attribute name="currency" type="o:Currency" use="required"/>
+      </xs:extension>
+    </xs:simpleContent>
+  </xs:complexType>
+
+  <!-- ===== Einfache Typen ===== -->
+
+  <xs:simpleType name="OrderStatus">
+    <xs:annotation>
+      <xs:documentation>Der Lebenszyklus einer Bestellung.</xs:documentation>
+    </xs:annotation>
+    <xs:restriction base="xs:token">
+      <xs:enumeration value="new">
+        <xs:annotation><xs:documentation>Eingegangen, noch nicht bezahlt.</xs:documentation></xs:annotation>
+      </xs:enumeration>
+      <xs:enumeration value="paid">
+        <xs:annotation><xs:documentation>Zahlung bestätigt.</xs:documentation></xs:annotation>
+      </xs:enumeration>
+      <xs:enumeration value="shipped">
+        <xs:annotation><xs:documentation>An den Versanddienst übergeben.</xs:documentation></xs:annotation>
+      </xs:enumeration>
+      <xs:enumeration value="delivered"/>
+      <xs:enumeration value="cancelled">
+        <xs:annotation><xs:documentation>Vom Kunden oder vom Shop storniert.</xs:documentation></xs:annotation>
+      </xs:enumeration>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="Priority">
+    <xs:restriction base="xs:token">
+      <xs:enumeration value="low"/>
+      <xs:enumeration value="normal"/>
+      <xs:enumeration value="high"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="Carrier">
+    <xs:restriction base="xs:token">
+      <xs:enumeration value="DHL"/>
+      <xs:enumeration value="DPD"/>
+      <xs:enumeration value="UPS"/>
+      <xs:enumeration value="pickup"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="Currency">
+    <xs:restriction base="xs:token">
+      <xs:enumeration value="EUR"/>
+      <xs:enumeration value="USD"/>
+      <xs:enumeration value="CHF"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="Uuid">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="NonEmptyString">
+    <xs:restriction base="xs:string">
+      <xs:minLength value="1"/>
+      <xs:maxLength value="200"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="Email">
+    <xs:restriction base="o:NonEmptyString">
+      <xs:pattern value="[^@\s]+@[^@\s]+\.[^@\s]+"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="Phone">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="\+?[0-9 \-/]{5,20}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="Zip">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-9]{4,5}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="CountryCode">
+    <xs:restriction base="xs:string">
+      <xs:length value="2"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="VatId">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z]{2}[A-Z0-9]{2,12}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="Sku">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z]{3}-[0-9]{6}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="Quantity">
+    <xs:restriction base="xs:positiveInteger">
+      <xs:maxInclusive value="999"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="Percentage">
+    <xs:restriction base="xs:decimal">
+      <xs:minInclusive value="0"/>
+      <xs:maxInclusive value="100"/>
+      <xs:fractionDigits value="2"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="LastFour">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[0-9]{4}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="Iban">
+    <xs:restriction base="xs:string">
+      <xs:pattern value="[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}"/>
+    </xs:restriction>
+  </xs:simpleType>
+
+  <xs:simpleType name="TagList">
+    <xs:list itemType="xs:token"/>
+  </xs:simpleType>
+
+  <xs:simpleType name="Reference">
+    <xs:annotation>
+      <xs:documentation>Verweis auf eine Bestellung: UUID oder laufende Nummer.</xs:documentation>
+    </xs:annotation>
+    <xs:union memberTypes="o:Uuid xs:positiveInteger"/>
+  </xs:simpleType>
+
+  <!-- ===== Gruppen ===== -->
+
+  <xs:group name="PersonName">
+    <xs:sequence>
+      <xs:element name="title" type="xs:string" minOccurs="0"/>
+      <xs:element name="firstName" type="o:NonEmptyString"/>
+      <xs:element name="lastName" type="o:NonEmptyString"/>
+    </xs:sequence>
+  </xs:group>
+
+  <xs:attributeGroup name="Audit">
+    <xs:attribute name="createdBy" type="xs:string"/>
+    <xs:attribute name="revision" type="xs:nonNegativeInteger" default="0"/>
+  </xs:attributeGroup>
+
+</xs:schema>
