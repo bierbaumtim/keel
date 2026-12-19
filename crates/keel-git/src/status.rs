@@ -33,6 +33,8 @@ pub struct Status {
     /// merely not on the recorded commit does not count, or a repository would
     /// stay blocked after every pull that moves a submodule.
     pub blocking: u32,
+    /// Submodules on another commit than recorded, or with changes.
+    pub changed_submodules: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,13 +74,16 @@ impl Git {
         let mut branches: Vec<String> = self.refs(repo)?.into_iter().map(|r| r.branch).collect();
         branches.sort();
         branches.dedup();
+        let status = self.status(repo).map_err(|error| error.to_string())??;
         // A broken `.gitmodules` must not hide the rest of the repository.
-        let submodules = self.submodules(repo).unwrap_or_default();
+        let submodules = self
+            .submodules_among(repo, &status.changed_submodules)
+            .unwrap_or_default();
         let count = |state| submodules.iter().filter(|one| one.state == state).count() as u32;
         Ok(Snapshot {
             submodules_missing: count(crate::SubmoduleState::Missing),
             submodules_changed: count(crate::SubmoduleState::Changed),
-            status: self.status(repo).map_err(|error| error.to_string())??,
+            status,
             operation: operation(&git_dir),
             last_fetch: fetched(&git_dir).max(fetched(&common_dir)),
             branches,
@@ -183,6 +188,7 @@ fn parse_status(output: &[u8]) -> Status {
         untracked: 0,
         conflicted: 0,
         blocking: 0,
+        changed_submodules: Vec::new(),
     };
     while let Some(field) = fields.next() {
         if let Some(value) = field.strip_prefix("# branch.oid ") {
@@ -201,6 +207,12 @@ fn parse_status(output: &[u8]) -> Status {
             let mut parts = field.split(' ').skip(1);
             let staged = !parts.next().is_some_and(|xy| xy.starts_with('.'));
             let submodule = parts.next().is_some_and(|sub| sub.starts_with('S'));
+            if submodule {
+                // The path is the last column; it may contain spaces.
+                let columns = if field.starts_with("2 ") { 10 } else { 9 };
+                let path = field.splitn(columns, ' ').nth(columns - 1);
+                status.changed_submodules.extend(path.map(PathBuf::from));
+            }
             if staged || !submodule {
                 status.blocking += 1;
             }
@@ -211,6 +223,14 @@ fn parse_status(output: &[u8]) -> Status {
         } else if field.starts_with("u ") {
             status.conflicted += 1;
             status.blocking += 1;
+            if field
+                .split(' ')
+                .nth(2)
+                .is_some_and(|sub| sub.starts_with('S'))
+            {
+                let path = field.splitn(11, ' ').nth(10);
+                status.changed_submodules.extend(path.map(PathBuf::from));
+            }
         } else if field.starts_with("? ") {
             status.untracked += 1;
         }
@@ -244,6 +264,7 @@ u UU N... 1 2 3 4 a b c both\0? extra\0";
             (3, 1, 1)
         );
         assert_eq!(status.blocking, 3);
+        assert_eq!(status.changed_submodules, [Path::new("sub")]);
     }
 
     #[test]

@@ -482,6 +482,12 @@ impl RepoView {
                 .as_ref()
                 .is_some_and(|text| text.preview.is_some());
         let by_line = by_line && staging.is_some();
+        // Git cannot take apart the patch that unstages a new file, or stages a
+        // deleted one: only the file as a whole.
+        let whole = change.as_ref().is_some_and(|change| match area {
+            Area::Staged => change.staged == Some(Kind::Added),
+            Area::Unstaged => change.unstaged == Some(Kind::Deleted),
+        });
 
         // Only what git already knows has a past.
         let past = match &change {
@@ -613,7 +619,7 @@ impl RepoView {
                     cx.notify();
                 }))
             }))
-            .children((text && by_line).then(|| {
+            .children((text && by_line && !whole).then(|| {
                 let lines = lines.clone();
                 Button::new("lines")
                     .cursor_pointer()

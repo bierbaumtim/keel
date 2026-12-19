@@ -250,7 +250,14 @@ impl Keel {
             };
         let drafts = config_path
             .as_ref()
-            .map_or_else(Vec::new, |path| load_drafts(&path.with_file_name(DRAFTS)));
+            .map_or_else(
+                || Ok(Vec::new()),
+                |path| load_drafts(&path.with_file_name(DRAFTS)),
+            )
+            .unwrap_or_else(|error| {
+                notice = Some(t!("drafts_broken", error = error).into());
+                Vec::new()
+            });
         if !drafts.is_empty() {
             let files: Vec<String> = drafts
                 .iter()

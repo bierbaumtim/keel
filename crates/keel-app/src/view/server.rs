@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -78,11 +79,19 @@ impl State {
     }
 }
 
+/// Stops what is in `slot`, or waits for whoever is doing that.
+pub fn halt(slot: &Mutex<Option<Task>>) -> std::io::Result<()> {
+    let mut task = slot.lock().unwrap();
+    task.take().map_or(Ok(()), Task::stop)
+}
+
 pub struct Server {
     project: PathBuf,
     dotnet: Dotnet,
     state: State,
     task: Option<Task>,
+    /// What is being stopped; locked for as long as that takes.
+    stopping: Arc<Mutex<Option<Task>>>,
     output: Option<(Sender<String>, Receiver<String>)>,
     lines: VecDeque<Line>,
     ports: BTreeSet<u16>,
@@ -113,6 +122,7 @@ impl Server {
             dotnet,
             state: State::Stopped,
             task: None,
+            stopping: Arc::default(),
             output: None,
             lines: VecDeque::new(),
             ports: BTreeSet::new(),
@@ -355,8 +365,10 @@ impl Server {
         };
         self.state = State::Stopping;
         cx.notify();
+        *self.stopping.lock().unwrap() = Some(task);
+        let stopping = self.stopping.clone();
         cx.spawn(async move |this, cx| {
-            let stopped = cx.background_spawn(async move { task.stop() }).await;
+            let stopped = cx.background_spawn(async move { halt(&stopping) }).await;
             this.update(cx, |this, cx| {
                 this.ports.clear();
                 this.state = State::Stopped;
@@ -386,9 +398,13 @@ impl Server {
         }
     }
 
-    /// For quitting, when nothing can be waited for later.
-    pub fn take_task(&mut self) -> Option<Task> {
-        self.task.take()
+    /// For quitting, when nothing can be waited for later: what to [`halt`],
+    /// also if it is being stopped already.
+    pub fn take_down(&mut self) -> Arc<Mutex<Option<Task>>> {
+        if let Some(task) = self.task.take() {
+            *self.stopping.lock().unwrap() = Some(task);
+        }
+        self.stopping.clone()
     }
 
     fn append(&mut self, raw: &str) {

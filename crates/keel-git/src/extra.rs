@@ -169,6 +169,19 @@ impl crate::Git {
         if !repo.join(".gitmodules").is_file() {
             return Ok(Vec::new());
         }
+        let changed: Vec<PathBuf> = self.changes(repo)?.into_iter().map(|c| c.path).collect();
+        self.submodules_among(repo, &changed)
+    }
+
+    /// [`Git::submodules`] for a caller that knows the changed paths already.
+    pub(crate) fn submodules_among(
+        &self,
+        repo: &Path,
+        changed: &[PathBuf],
+    ) -> Result<Vec<Submodule>> {
+        if !repo.join(".gitmodules").is_file() {
+            return Ok(Vec::new());
+        }
         let listed = self.run(
             repo,
             &args(&[
@@ -181,7 +194,6 @@ impl crate::Git {
             ]),
             None,
         )?;
-        let changed = self.changes(repo)?;
         Ok(listed
             .stdout
             .split(|&byte| byte == 0)
@@ -191,7 +203,7 @@ impl crate::Git {
                 let path = PathBuf::from(record.split_once('\n')?.1);
                 let state = if !repo.join(&path).join(".git").exists() {
                     SubmoduleState::Missing
-                } else if changed.iter().any(|change| change.path == path) {
+                } else if changed.contains(&path) {
                     SubmoduleState::Changed
                 } else {
                     SubmoduleState::Clean

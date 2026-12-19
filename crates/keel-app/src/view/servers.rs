@@ -14,7 +14,7 @@ use rust_i18n::t;
 
 use super::Keel;
 use super::modal::{action, frame};
-use super::server::{Server, State};
+use super::server::{Server, State, halt};
 use super::shell::Tab;
 
 /// Ports are looked for this often while one starts, and every fifth time else.
@@ -207,11 +207,11 @@ impl Keel {
         let tasks: Vec<_> = self
             .servers
             .values()
-            .filter_map(|(server, _)| server.update(cx, |server, _| server.take_task()))
+            .map(|(server, _)| server.update(cx, |server, _| server.take_down()))
             .collect();
         thread::scope(|scope| {
-            for task in tasks {
-                scope.spawn(move || task.stop());
+            for task in &tasks {
+                scope.spawn(move || halt(task));
             }
         });
     }

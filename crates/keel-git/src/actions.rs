@@ -69,14 +69,8 @@ impl From<GitError> for Stop {
     }
 }
 
-fn text(output: &GitOutput) -> String {
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let joined = format!("{}{}", output.stderr, crate::runner::redact(&stdout));
-    joined.trim().to_owned()
-}
-
 fn finish(output: GitOutput) -> Outcome {
-    let text = text(&output);
+    let text = output.text();
     if output.success {
         Outcome::Done(text)
     } else {
@@ -163,8 +157,8 @@ impl Git {
         };
         Ok(match self.abort_pull(repo)? {
             None => finish(output),
-            Some(aborted) if aborted.success => Outcome::Conflict(text(&output)),
-            Some(aborted) => Outcome::Failed(format!("{}\n{}", text(&output), text(&aborted))),
+            Some(aborted) if aborted.success => Outcome::Conflict(output.text()),
+            Some(aborted) => Outcome::Failed(format!("{}\n{}", output.text(), aborted.text())),
         })
     }
 

@@ -24,5 +24,8 @@ dirs = "6"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 
+[build-dependencies]
+embed-resource = "3"
+
 [dev-dependencies]
 gpui-kit = { version = "=1.0.0", features = ["test-support"] }

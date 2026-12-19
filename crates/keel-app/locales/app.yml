@@ -524,6 +524,9 @@ not_editable:
 file_gone:
   en: 'The file no longer exists.'
   de: 'Die Datei gibt es nicht mehr.'
+drafts_broken:
+  en: "Unsaved text of the last run could not be read. The file is kept: %{error}"
+  de: "Ungespeicherter Text vom letzten Mal konnte nicht gelesen werden. Die Datei bleibt erhalten: %{error}"
 drafts_kept:
   de: "Ungespeicherter Text wurde gesichert und steht beim Öffnen des Repositorys wieder im Editor: %{files}"
   en: "Unsaved text was kept and is back in the editor when you open the repository: %{files}"

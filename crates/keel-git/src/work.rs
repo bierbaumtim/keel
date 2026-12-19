@@ -148,7 +148,7 @@ pub(crate) fn parse_name_status(output: &[u8]) -> Vec<Change> {
 }
 
 /// Arguments that make `diff` output independent of the user's settings.
-pub(crate) const DIFF: [&str; 8] = [
+pub(crate) const DIFF: [&str; 11] = [
     "-c",
     "core.quotepath=false",
     "-c",
@@ -157,6 +157,11 @@ pub(crate) const DIFF: [&str; 8] = [
     "--no-color",
     "--no-ext-diff",
     "--no-textconv",
+    // `git apply` reads these patches: `diff.noprefix` and `diff.context` must
+    // not reach them.
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "-U3",
 ];
 
 impl Git {
@@ -268,20 +273,55 @@ impl Git {
         changes: &[Change],
         originals: bool,
     ) -> Result<()> {
-        if changes.is_empty() {
+        let paths: Vec<&PathBuf> = changes
+            .iter()
+            .flat_map(|change| {
+                let original = change.original.as_ref().filter(|_| originals);
+                [Some(&change.path), original].into_iter().flatten()
+            })
+            .collect();
+        if paths.is_empty() {
             return Ok(());
         }
         // Paths are taken literally, not as patterns.
         let mut full = args(&["--literal-pathspecs"]);
         full.extend(args(command));
-        full.push("--".into());
-        for change in changes {
-            full.push(change.path.clone().into());
-            if originals {
-                full.extend(change.original.iter().map(|path| path.clone().into()));
+        // A command line is too short for many files, on Windows after a few
+        // hundred. `clean` cannot read them from stdin, so it gets them in turns.
+        if command[0] == "clean" {
+            full.push("--".into());
+            for chunk in paths.chunks(100) {
+                let mut full = full.clone();
+                full.extend(chunk.iter().map(|path| path.as_os_str().to_owned()));
+                self.filtering(repo, &full, None)?;
             }
+            return Ok(());
         }
-        self.checked(repo, &full).map(drop)
+        full.extend(args(&["--pathspec-from-file=-", "--pathspec-file-nul"]));
+        let mut input = Vec::new();
+        for path in paths {
+            input.extend_from_slice(path.as_os_str().as_encoded_bytes());
+            input.push(0);
+        }
+        self.filtering(repo, &full, Some(input)).map(drop)
+    }
+
+    /// Like [`Git::checked`], for what runs the filters of the repository, such
+    /// as git-lfs, which take long on large files.
+    pub(crate) fn filtering(
+        &self,
+        repo: &Path,
+        args: &[OsString],
+        input: Option<Vec<u8>>,
+    ) -> Result<GitOutput> {
+        let output = self
+            .local_filtering(repo, args, input)
+            .map_err(|error| error.to_string())?;
+        if output.success {
+            Ok(output)
+        } else {
+            Err(output.stderr)
+        }
     }
 
     /// Stages, unstages or discards only the lines `selected` accepts.
@@ -392,9 +432,10 @@ impl Git {
         if size > MAX_CONTENT {
             return Err(format!("file is too large to show ({size} bytes)"));
         }
-        let output = self.checked(
+        let output = self.filtering(
             repo,
             &[args(&["cat-file", "--filters"]), vec![object]].concat(),
+            None,
         )?;
         Ok(Some(output.stdout))
     }
@@ -486,13 +527,7 @@ pub(crate) fn args(list: &[&str]) -> Vec<OsString> {
 
 /// Git's output as one text, for showing it.
 pub(crate) fn said(output: GitOutput) -> Result<String> {
-    let text = format!(
-        "{}{}",
-        output.stderr,
-        crate::runner::redact(&String::from_utf8_lossy(&output.stdout))
-    )
-    .trim()
-    .to_owned();
+    let text = output.text();
     if output.success { Ok(text) } else { Err(text) }
 }
 

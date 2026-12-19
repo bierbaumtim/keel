@@ -255,3 +255,65 @@ fn does_not_force_over_commits_that_were_only_fetched() {
     let git = f.runner();
     assert!(git.push(&repo, true).is_err());
 }
+
+#[test]
+fn stages_lines_whatever_the_diff_settings_say() {
+    let f = Fixture::new("diff-config");
+    let (_, repo) = f.origin_and_clone();
+    std::fs::create_dir(repo.join("sub")).unwrap();
+    // One of the same name above: where a patch without prefixes would land.
+    f.commit(&repo, "file", "x\nsame\ny\n");
+    f.commit(&repo, "sub/file", "x\nsame\ny\n");
+    f.git(&repo, &["config", "diff.noprefix", "true"]);
+    f.git(&repo, &["config", "diff.context", "0"]);
+    f.write(&repo, "sub/file", "x\nnew\ny\n");
+    let git = f.runner();
+    let change = find(&git.changes(&repo).unwrap(), "sub/file").clone();
+    let diff = git.diff(&repo, &change, Area::Unstaged).unwrap();
+    git.apply_lines(&repo, &diff, Apply::Stage, |_| true)
+        .unwrap();
+    assert_eq!(f.git(&repo, &["show", ":sub/file"]), "x\nnew\ny");
+    assert_eq!(f.git(&repo, &["show", ":file"]), "x\nsame\ny");
+}
+
+#[test]
+fn stages_unstages_and_discards_more_files_than_one_turn_takes() {
+    let f = Fixture::new("many");
+    let (_, repo) = f.origin_and_clone();
+    let git = f.runner();
+    for n in 0..250 {
+        f.write(&repo, &format!("new [{n}]"), "x");
+    }
+    f.write(&repo, "file", "two");
+    git.stage(&repo, &git.changes(&repo).unwrap()).unwrap();
+    assert!(
+        git.changes(&repo)
+            .unwrap()
+            .iter()
+            .all(|c| c.unstaged.is_none())
+    );
+    git.unstage(&repo, &git.changes(&repo).unwrap()).unwrap();
+    assert!(
+        git.changes(&repo)
+            .unwrap()
+            .iter()
+            .all(|c| c.staged.is_none())
+    );
+    git.discard(&repo, &git.changes(&repo).unwrap()).unwrap();
+    assert_eq!(git.changes(&repo).unwrap(), []);
+}
+
+#[test]
+fn unstages_before_the_first_commit() {
+    let f = Fixture::new("unborn");
+    f.git(&f.root, &["init", "-q", "new"]);
+    let repo = f.root.join("new");
+    f.write(&repo, "a [1]", "x");
+    f.write(&repo, "with space", "x");
+    let git = f.runner();
+    git.stage(&repo, &git.changes(&repo).unwrap()).unwrap();
+    git.unstage(&repo, &git.changes(&repo).unwrap()).unwrap();
+    let changes = git.changes(&repo).unwrap();
+    assert_eq!(changes.len(), 2);
+    assert!(changes.iter().all(|c| c.staged.is_none()));
+}

@@ -154,12 +154,7 @@ impl Config {
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let text = toml::to_string_pretty(self).map_err(|error| error.to_string())?;
-        let temporary = path.with_extension("toml.tmp");
-        path.parent()
-            .map_or(Ok(()), fs::create_dir_all)
-            .and_then(|()| fs::write(&temporary, text))
-            .and_then(|()| fs::rename(&temporary, path))
-            .map_err(|error| error.to_string())
+        write(path, &text)
     }
 
     pub fn pull_mode(&self) -> PullMode {
@@ -169,6 +164,16 @@ impl Config {
             _ => PullMode::FfOnly,
         }
     }
+}
+
+/// Written beside the file and moved over it: never a half written file.
+fn write(path: &Path, text: &str) -> Result<(), String> {
+    let temporary = path.with_extension("toml.tmp");
+    path.parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::write(&temporary, text))
+        .and_then(|()| fs::rename(&temporary, path))
+        .map_err(|error| error.to_string())
 }
 
 /// Text typed in the editor that was not saved when the app was quit.
@@ -186,12 +191,23 @@ struct Drafts {
     draft: Vec<Draft>,
 }
 
-pub fn load_drafts(path: &Path) -> Vec<Draft> {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|text| toml::from_str::<Drafts>(&text).ok())
-        .unwrap_or_default()
-        .draft
+/// A file that cannot be read is put aside, where the next save does not
+/// remove it; the error says where.
+pub fn load_drafts(path: &Path) -> Result<Vec<Draft>, String> {
+    let error = match fs::read_to_string(path) {
+        Ok(text) => match toml::from_str::<Drafts>(&text) {
+            Ok(drafts) => return Ok(drafts.draft),
+            Err(error) => error.to_string(),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => error.to_string(),
+    };
+    let aside = path.with_extension("toml.broken");
+    let kept = match fs::rename(path, &aside) {
+        Ok(()) => aside,
+        Err(_) => path.to_owned(),
+    };
+    Err(format!("{}: {error}", kept.display()))
 }
 
 /// No drafts, no file.
@@ -206,10 +222,7 @@ pub fn save_drafts(path: &Path, drafts: &[Draft]) -> Result<(), String> {
         draft: drafts.to_vec(),
     };
     let text = toml::to_string_pretty(&drafts).map_err(|error| error.to_string())?;
-    path.parent()
-        .map_or(Ok(()), fs::create_dir_all)
-        .and_then(|()| fs::write(path, text))
-        .map_err(|error| error.to_string())
+    write(path, &text)
 }
 
 #[cfg(test)]
@@ -227,9 +240,14 @@ mod tests {
             disk: "old\r\n".into(),
         }];
         save_drafts(&path, &drafts).unwrap();
-        assert_eq!(load_drafts(&path), drafts);
+        assert_eq!(load_drafts(&path).unwrap(), drafts);
         save_drafts(&path, &[]).unwrap();
-        assert!(!path.exists() && load_drafts(&path).is_empty());
+        assert!(!path.exists() && load_drafts(&path).unwrap().is_empty());
+        // Half a file is kept, not taken for none and removed.
+        fs::write(&path, "[[draft]]\nrepo = ").unwrap();
+        assert!(load_drafts(&path).is_err());
+        save_drafts(&path, &[]).unwrap();
+        assert!(path.with_extension("toml.broken").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -31,6 +31,14 @@ pub struct GitOutput {
     pub stderr: String,
 }
 
+impl GitOutput {
+    /// Both streams as one text, for showing it.
+    pub(crate) fn text(&self) -> String {
+        let stdout = redact(&String::from_utf8_lossy(&self.stdout));
+        format!("{}{stdout}", self.stderr).trim().to_owned()
+    }
+}
+
 #[derive(Debug)]
 pub enum GitError {
     Start(io::Error),
@@ -194,6 +202,17 @@ impl Git {
     ) -> Result<GitOutput, GitError> {
         let command = self.command(Some(repo), args);
         self.exec_asking(command, input, LOCAL_TIMEOUT, None)
+    }
+
+    /// A command on disk that may still take as long as one on the network.
+    pub(crate) fn local_filtering(
+        &self,
+        repo: &Path,
+        args: &[impl AsRef<OsStr>],
+        input: Option<Vec<u8>>,
+    ) -> Result<GitOutput, GitError> {
+        let command = self.command(Some(repo), args);
+        self.exec_asking(command, input, NETWORK_TIMEOUT, None)
     }
 
     /// Like [`Git::remote`], for what downloads whole repositories.

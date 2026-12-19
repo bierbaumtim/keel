@@ -420,7 +420,7 @@ impl crate::Git {
             full.extend(args(command));
             full.push("--".into());
             full.push(path.into());
-            self.checked(repo, &full)
+            self.filtering(repo, &full, None)
         };
         let listed = with_path(&["ls-files", "-u", "-z"])?;
         // `<mode> <object> <stage>\t<path>`
