@@ -1,15 +1,16 @@
 //! The command center and the keyboard shortcuts of the window.
 
 use gpui_kit::component::command::{Command, CommandItem, CommandState};
+use gpui_kit::component::dialog::{Dialog, DialogEntrance};
 use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::*;
 use keel_git::Action;
 use rust_i18n::t;
 
 use super::Keel;
+use super::modal::Modal;
 use super::repo::{RepoView, moved};
 use super::servers::ServerAction;
-use super::style::overlay;
 use crate::config::Tab;
 use crate::model::Line;
 
@@ -36,7 +37,6 @@ pub(super) enum Cmd {
     Server(std::path::PathBuf, ServerAction),
     NewGroup,
     Group(String, ServerAction),
-    AddToGroup(String, std::path::PathBuf),
     /// The overview, with the servers or the repositories.
     Side(bool),
 }
@@ -45,16 +45,6 @@ pub(super) struct Entry {
     label: String,
     shortcut: Option<String>,
     command: Cmd,
-}
-
-impl Entry {
-    pub(super) fn new(label: String, command: Cmd) -> Self {
-        Self {
-            label,
-            shortcut: None,
-            command,
-        }
-    }
 }
 
 pub(super) struct Palette {
@@ -74,7 +64,7 @@ pub(super) fn shortcut(key: &str) -> String {
 
 impl Keel {
     /// The repository tab on display.
-    fn shown_repo(&self) -> Option<Entity<RepoView>> {
+    pub(super) fn shown_repo(&self) -> Option<Entity<RepoView>> {
         match self.tabs.get(self.active) {
             Some(Tab::Repo(path)) => self.repo_tabs.get(path).map(|(view, _)| view.clone()),
             _ => None,
@@ -183,7 +173,14 @@ impl Keel {
         cx: &mut Context<Self>,
     ) {
         let state = cx.new(|cx| CommandState::new(window, cx));
-        state.update(cx, |state, cx| state.focus(window, cx));
+        // A dialog that is open already does not focus a new list itself.
+        if self
+            .modals
+            .iter()
+            .any(|(modal, _)| *modal == Modal::Palette)
+        {
+            state.update(cx, |state, cx| state.focus(window, cx));
+        }
         self.palette = Some(Palette {
             state,
             entries,
@@ -273,7 +270,6 @@ impl Keel {
                 self.show_side(servers, cx);
             }
             Cmd::Group(name, action) => self.group_action(&name, action, cx),
-            Cmd::AddToGroup(name, path) => self.add_to_group(&name, path, cx),
             Cmd::AddProjects => {
                 if !self.scanning && self.pending.is_none() {
                     self.open_tab(Tab::Overview, window, cx);
@@ -454,8 +450,10 @@ impl Keel {
         cx.stop_propagation();
     }
 
-    pub(super) fn palette(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let palette = self.palette.as_ref()?;
+    pub(super) fn palette_dialog(&self, dialog: Dialog, cx: &mut Context<Self>) -> Dialog {
+        let Some(palette) = &self.palette else {
+            return dialog;
+        };
         let muted = cx.theme().muted_foreground;
         let items = palette.entries.iter().map(|entry| {
             let (label, key) = (entry.label.clone(), entry.shortcut.clone());
@@ -493,14 +491,25 @@ impl Keel {
                 let _ = cancel.update(cx, |this, cx| this.close_palette(window, cx));
             });
         let frame = div()
-            .w(px(560.))
-            .rounded_lg()
-            .bg(cx.theme().background)
-            .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                this.close_palette(window, cx);
+            // Escape is the list's, and the window's keys do not get here.
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "k" && event.keystroke.modifiers.secondary(cx) {
+                    this.close_palette(window, cx);
+                    cx.stop_propagation();
+                }
             }))
             .child(command);
-        Some(overlay(frame, cx))
+        let outside = cx.weak_entity();
+        dialog
+            .w(px(560.))
+            .p_0()
+            .entrance(DialogEntrance::None)
+            .close_button(false)
+            .child(frame)
+            .on_ok(|_, _, _| false)
+            .on_cancel(move |_, window, cx| {
+                let _ = outside.update(cx, |this, cx| this.close_palette(window, cx));
+                false
+            })
     }
 }

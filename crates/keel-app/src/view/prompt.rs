@@ -1,19 +1,20 @@
 //! The dialog for SSH key passphrases. Questions from several repositories wait
 //! in line; an answer goes to ssh and is kept nowhere.
 
-use super::style::overlay;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::*;
 use keel_git::{Asker, Question};
 use rust_i18n::t;
 
 use super::Keel;
+use super::modal::{action, frame};
 
 /// A waiting question. Dropping `reply` skips it.
 struct Ask {
@@ -124,35 +125,38 @@ impl Keel {
         }
     }
 
-    pub(super) fn passphrase_dialog(
+    /// A field for the first waiting question. `focus` is for a dialog that is
+    /// open already; one that opens focuses its first field itself.
+    pub(super) fn ensure_passphrase_field(
         &mut self,
+        focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let question = self.prompts.queue.front()?.question.clone();
-        if self.prompts.input.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).masked(true));
-            input.update(cx, |input, cx| input.focus(window, cx));
-            let enter = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::PressEnter { .. }) {
-                    this.submit(cx);
-                }
-            });
-            self.prompts.input = Some((input, enter));
+    ) {
+        if !self.asking() || self.prompts.input.is_some() {
+            return;
         }
-        let (input, _) = self.prompts.input.as_ref()?;
-        let others = self.prompts.queue.len() - 1;
+        let input = cx.new(|cx| InputState::new(window, cx).masked(true));
+        if focus {
+            input.update(cx, |input, cx| input.focus(window, cx));
+        }
+        let enter = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.submit(cx);
+            }
+        });
+        self.prompts.input = Some((input, enter));
+    }
 
-        let panel = v_flex()
-            .w(px(560.))
-            .p_4()
+    pub(super) fn passphrase_dialog(&self, dialog: Dialog, cx: &mut Context<Self>) -> Dialog {
+        let (Some(ask), Some((input, _))) = (self.prompts.queue.front(), &self.prompts.input)
+        else {
+            return dialog;
+        };
+        let question = ask.question.clone();
+        let others = self.prompts.queue.len() - 1;
+        let body = v_flex()
             .gap_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .shadow_lg()
-            .child(t!("passphrase_title").to_string())
             .child(
                 v_flex()
                     .text_sm()
@@ -165,41 +169,39 @@ impl Keel {
                 div()
                     .text_sm()
                     .child(t!("passphrase_more", n = others).to_string())
-            }))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("passphrase-ok")
-                            .cursor_pointer()
-                            .primary()
-                            .label("OK")
-                            .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
-                    )
-                    .child(
-                        Button::new("passphrase-skip")
-                            .cursor_pointer()
-                            .label(t!("skip").to_string())
-                            .on_click(cx.listener(|this, _, _, cx| this.answer(None, cx))),
-                    )
-                    .child(div().flex_1())
-                    .child(
-                        Button::new("passphrase-abort")
-                            .cursor_pointer()
-                            .label(t!("cancel_all").to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.cancel();
-                                cx.notify();
-                            })),
-                    ),
-            );
-        Some(overlay(panel, cx).capture_key_down(cx.listener(
-            |this, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    this.answer(None, cx);
-                }
-            },
-        )))
+            }));
+        let actions = vec![
+            action(
+                Button::new("passphrase-abort").label(t!("cancel_all").to_string()),
+                false,
+                |this: &mut Self, _, cx| {
+                    this.cancel();
+                    cx.notify();
+                },
+                cx,
+            ),
+            action(
+                Button::new("passphrase-skip").label(t!("skip").to_string()),
+                false,
+                |this: &mut Self, _, cx| this.answer(None, cx),
+                cx,
+            ),
+            action(
+                Button::new("passphrase-ok").primary().label("OK"),
+                false,
+                |this: &mut Self, _, cx| this.submit(cx),
+                cx,
+            ),
+        ];
+        let skip = |this: &mut Self, cx: &mut Context<Self>| this.answer(None, cx);
+        frame(
+            dialog,
+            t!("passphrase_title").into(),
+            body,
+            actions,
+            skip,
+            cx,
+        )
+        .w(px(560.))
     }
 }

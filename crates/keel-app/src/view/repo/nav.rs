@@ -1,12 +1,13 @@
 //! What the keyboard and the command center can do in a repository.
 
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::*;
 use keel_git::{Action, Area, Kind, RefKind};
 
-use super::RepoView;
 use super::history::{PAGES, Page};
 use super::render::Entry;
 use super::tree::Node;
+use super::{RepoModal, RepoView};
 
 /// The position `delta` away from `current`; without one, the first or the last.
 pub(in crate::view) fn moved(current: Option<usize>, delta: isize, count: usize) -> Option<usize> {
@@ -66,6 +67,38 @@ impl RepoView {
 
     pub(in crate::view) fn command_push(&mut self, cx: &mut Context<Self>) {
         self.push(false, cx);
+    }
+
+    pub(in crate::view) fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    /// The dialog to show; the one `escape` would close.
+    pub(in crate::view) fn modal(&self) -> Option<RepoModal> {
+        [
+            self.confirm.is_some().then_some(RepoModal::Confirm),
+            self.history.ask.is_some().then_some(RepoModal::Ask),
+            self.merge.is_some().then_some(RepoModal::Merge),
+            self.rebase.is_some().then_some(RepoModal::Rebase),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
+    }
+
+    pub(in crate::view) fn dialog(
+        &mut self,
+        kind: RepoModal,
+        dialog: Dialog,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Dialog {
+        match kind {
+            RepoModal::Confirm => self.confirm_dialog(dialog, cx),
+            RepoModal::Ask => self.ask_dialog(dialog, cx),
+            RepoModal::Merge => self.merge_dialog(dialog, cx),
+            RepoModal::Rebase => self.rebase_dialog(dialog, window, cx),
+        }
     }
 
     pub(in crate::view) fn dialog_open(&self) -> bool {

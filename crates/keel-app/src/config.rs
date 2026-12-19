@@ -39,10 +39,18 @@ pub struct ServerEntry {
     pub path: PathBuf,
     /// The scanned folder it was found in.
     pub root: PathBuf,
+    /// A name of the user's own, to tell projects apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 impl ServerEntry {
     pub fn name(&self) -> String {
+        self.label.clone().unwrap_or_else(|| self.file_name())
+    }
+
+    /// The name of the project file, without `.csproj`.
+    pub fn file_name(&self) -> String {
         self.path
             .file_stem()
             .unwrap_or_default()
@@ -246,6 +254,7 @@ mod tests {
             servers: vec![ServerEntry {
                 path: "/s/Api/Api.csproj".into(),
                 root: "/s".into(),
+                label: Some("Shop".into()),
             }],
             repos: vec![RepoEntry {
                 path: "/a b/ü".into(),

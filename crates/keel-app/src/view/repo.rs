@@ -32,6 +32,35 @@ use super::render::{action_name, outcome_detail, outcome_name};
 use super::viewer::{self, Content, Source, Versions};
 
 pub use extra::Request;
+
+#[cfg(test)]
+impl RepoView {
+    pub(super) fn ask_to_reset_hard(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        self.confirm = Some(Confirm::Reset {
+            mode: keel_git::Reset::Hard,
+            oid: "HEAD".into(),
+            subject: String::new(),
+        });
+        cx.notify();
+    }
+
+    pub(super) fn ask_for_branch(&mut self, window: &mut Window, cx: &mut gpui_kit::Context<Self>) {
+        self.ask(history::Purpose::Branch("HEAD".into()), window, cx);
+    }
+
+    pub(super) fn is_busy(&self) -> bool {
+        self.busy
+    }
+}
+
+/// Which of the repository's dialogs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RepoModal {
+    Confirm,
+    Ask,
+    Merge,
+    Rebase,
+}
 pub(super) use nav::moved;
 
 /// What the window's status bar says about a repository.

@@ -1,19 +1,21 @@
 //! Adding a repository that is not there yet: by cloning or `git init`.
 
 use super::style::OffIf as _;
-use crate::view::style::{Lucide, icon, overlay};
+use crate::view::style::{Lucide, icon};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::thread;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 use rust_i18n::t;
 
 use super::Keel;
+use super::modal::{action, frame};
 use super::shell::Tab;
 use crate::config::RepoEntry;
 
@@ -38,7 +40,6 @@ pub fn folder_name(url: &str) -> String {
 impl Keel {
     pub(super) fn open_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let url = cx.new(|cx| InputState::new(window, cx));
-        url.update(cx, |url, cx| url.focus(window, cx));
         self.clone = Some(CloneDialog {
             url,
             folder: cx.new(|cx| InputState::new(window, cx)),
@@ -202,8 +203,10 @@ impl Keel {
         cx.notify();
     }
 
-    pub(super) fn clone_dialog(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let dialog = self.clone.as_ref()?;
+    pub(super) fn clone_dialog(&self, frame_of: Dialog, cx: &mut Context<Self>) -> Dialog {
+        let Some(dialog) = &self.clone else {
+            return frame_of;
+        };
         let running = dialog.cancel.is_some();
         let field = |label: String, input: &Entity<InputState>| {
             v_flex()
@@ -211,15 +214,8 @@ impl Keel {
                 .child(label)
                 .child(Input::new(input).disabled(running))
         };
-        let panel = v_flex()
-            .w(px(560.))
-            .p_4()
+        let body = v_flex()
             .gap_3()
-            .rounded_xl()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .shadow_lg()
             .child(field(t!("clone_url").into(), &dialog.url))
             .child(field(t!("clone_folder").into(), &dialog.folder))
             .child(
@@ -244,30 +240,27 @@ impl Keel {
                     .text_color(cx.theme().danger)
                     .child(dialog.error.clone())
             }))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .children(running.then(|| t!("running").to_string()))
-                    .child(
-                        Button::new("clone-cancel")
-                            .cursor_pointer()
-                            .label(t!("cancel").to_string())
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_clone(cx))),
-                    )
-                    .child(
-                        Button::new("clone-run")
-                            .cursor_pointer()
-                            .icon(icon(Lucide::Download))
-                            .primary()
-                            .label("Clone")
-                            .off_if(running || self.git().is_none())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.run_clone(window, cx);
-                            })),
-                    ),
-            );
-        Some(overlay(panel, cx))
+            .children(running.then(|| t!("running").to_string()));
+        let actions = vec![
+            action(
+                Button::new("clone-cancel").label(t!("cancel").to_string()),
+                false,
+                |this: &mut Self, _, cx| this.cancel_clone(cx),
+                cx,
+            ),
+            action(
+                Button::new("clone-run")
+                    .icon(icon(Lucide::Download))
+                    .primary()
+                    .label("Clone"),
+                running || self.git().is_none(),
+                |this: &mut Self, window, cx| this.run_clone(window, cx),
+                cx,
+            ),
+        ];
+        let title = t!("clone_title").into();
+        let cancel = |this: &mut Self, cx: &mut Context<Self>| this.cancel_clone(cx);
+        frame(frame_of, title, body, actions, cancel, cx).w(px(560.))
     }
 }
 

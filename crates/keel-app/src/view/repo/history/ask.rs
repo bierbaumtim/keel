@@ -1,6 +1,8 @@
 //! The dialog that asks for a name, and what is done with it.
 
 use super::*;
+use crate::view::modal::{action, frame};
+use gpui_kit::component::dialog::Dialog;
 
 /// What a name is being asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +50,6 @@ impl RepoView {
             let beside = format!("{}-", self.path.display());
             note.update(cx, |note, cx| note.set_value(beside, window, cx));
         }
-        name.update(cx, |name, cx| name.focus(window, cx));
         let enter = cx.subscribe(&name, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.answer(cx);
@@ -103,9 +104,12 @@ impl RepoView {
 
     pub(in crate::view::repo) fn ask_dialog(
         &self,
+        dialog: Dialog,
         cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let ask = self.history.ask.as_ref()?;
+    ) -> Dialog {
+        let Some(ask) = &self.history.ask else {
+            return dialog;
+        };
         let (title, option) = match &ask.purpose {
             Purpose::Branch(_) => (t!("ask_branch"), Some(t!("switch_to_it"))),
             Purpose::Rename(_) => (t!("ask_rename"), None),
@@ -117,16 +121,8 @@ impl RepoView {
             Purpose::RenameRemote(_) => (t!("ask_remote_rename"), None),
             Purpose::RemoteUrl(_) => (t!("ask_remote_url"), None),
         };
-        let panel = v_flex()
-            .w(px(460.))
-            .p_4()
+        let body = v_flex()
             .gap_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .shadow_lg()
-            .child(title.to_string())
             .child(Input::new(&ask.name))
             .children(
                 match ask.purpose {
@@ -153,29 +149,25 @@ impl RepoView {
                         }
                         cx.notify();
                     }))
-            }))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        Button::new("ask-no")
-                            .cursor_pointer()
-                            .label(t!("cancel").to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.history.ask = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("ask-yes")
-                            .cursor_pointer()
-                            .primary()
-                            .off_if(self.busy)
-                            .label("OK")
-                            .on_click(cx.listener(|this, _, _, cx| this.answer(cx))),
-                    ),
-            );
-        Some(overlay(panel, cx))
+            }));
+        let leave = |this: &mut Self, cx: &mut Context<Self>| {
+            this.history.ask = None;
+            cx.notify();
+        };
+        let actions = vec![
+            action(
+                Button::new("ask-no").label(t!("cancel").to_string()),
+                false,
+                move |this, _, cx| leave(this, cx),
+                cx,
+            ),
+            action(
+                Button::new("ask-yes").primary().label("OK"),
+                self.busy,
+                |this: &mut Self, _, cx| this.answer(cx),
+                cx,
+            ),
+        ];
+        frame(dialog, title.to_string(), body, actions, leave, cx).w(px(460.))
     }
 }

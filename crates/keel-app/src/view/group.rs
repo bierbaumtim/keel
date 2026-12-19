@@ -1,8 +1,13 @@
 //! Server groups: a saved list of servers shown as one grid of consoles.
 
+use std::collections::HashSet;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use gpui_kit::base::actions::Confirm;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -10,14 +15,35 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use super::Keel;
-use super::command::{Cmd, Entry};
+use super::modal::{action, frame};
+use super::repo::moved;
 use super::servers::ServerAction;
 use super::shell::Tab;
-use super::style::{Lucide, OffIf as _, icon, panel, tone};
+use super::style::{Lucide, OffIf as _, RowHover as _, icon, panel, tone};
 use crate::config::ServerGroup;
 
 /// A tile of a grid that scrolls.
 const TILE_HEIGHT: f32 = 280.;
+const PICK_HEIGHT: f32 = 30.;
+
+/// What a name field is for.
+#[derive(Clone, PartialEq)]
+pub(super) enum Renamed {
+    Group(String),
+    Server(PathBuf),
+}
+
+/// The choice of servers to add to a group, while its dialog is open.
+pub(super) struct Picking {
+    group: String,
+    /// What was not in the group when the dialog opened.
+    offered: Vec<PathBuf>,
+    pub(super) checked: HashSet<PathBuf>,
+    cursor: usize,
+    scroll: UniformListScrollHandle,
+    /// Of the list, so that the keys arrive there.
+    focus: FocusHandle,
+}
 
 /// Columns of the grid for `count` tiles: the square root rounded up, at most
 /// three. The last row is stretched to the full width.
@@ -110,40 +136,249 @@ impl Keel {
         }
     }
 
-    /// The command center with the servers that are not in the group yet.
-    fn pick_for_group(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn server_name(&self, path: &Path) -> String {
+        self.config
+            .servers
+            .iter()
+            .find(|server| server.path == path)
+            .map_or_else(|| path.display().to_string(), |server| server.name())
+    }
+
+    /// An empty name, or the file's, goes back to the file's.
+    pub(super) fn rename_server(&mut self, path: &Path, new: &str, cx: &mut Context<Self>) {
+        let new = new.trim();
+        let Some(server) = self.config.servers.iter_mut().find(|s| s.path == path) else {
+            return;
+        };
+        server.label = (!new.is_empty() && new != server.file_name()).then(|| new.to_owned());
+        self.sort_servers();
+        self.save();
+        cx.notify();
+    }
+
+    /// Opens the choice of servers that are not in the group yet.
+    pub(super) fn pick_for_group(&mut self, name: String, cx: &mut Context<Self>) {
         let Some(group) = self.group(&name) else {
             return;
         };
-        let entries = self
+        let offered = self
             .config
             .servers
             .iter()
-            .filter(|server| !group.servers.contains(&server.path))
-            .map(|server| {
-                let command = Cmd::AddToGroup(name.clone(), server.path.clone());
-                Entry::new(server.name(), command)
-            })
+            .map(|server| server.path.clone())
+            .filter(|path| !group.servers.contains(path))
             .collect();
-        let placeholder = t!("server_placeholder").into();
-        self.show_palette(entries, placeholder, window, cx);
+        self.picking = Some(Picking {
+            group: name,
+            offered,
+            checked: HashSet::new(),
+            cursor: 0,
+            scroll: UniformListScrollHandle::new(),
+            // The first stop of the dialog, so it has the focus on opening.
+            focus: cx.focus_handle().tab_stop(true),
+        });
+        cx.notify();
     }
 
-    fn start_rename(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(name.clone()));
+    fn toggle_pick(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if let Some(picking) = &mut self.picking
+            && !picking.checked.remove(path)
+        {
+            picking.checked.insert(path.to_owned());
+        }
+        // The dialog is drawn outside of this view.
+        cx.refresh_windows();
+    }
+
+    /// Adds what is ticked, or else the one the keys are on.
+    fn add_picked(&mut self, cx: &mut Context<Self>) {
+        let Some(picking) = self.picking.take() else {
+            return;
+        };
+        let group = picking.group.clone();
+        let current = picking.offered.get(picking.cursor);
+        // In the order they were listed.
+        let chosen: Vec<PathBuf> = picking
+            .offered
+            .iter()
+            .filter(|path| {
+                picking.checked.contains(*path)
+                    || picking.checked.is_empty() && current == Some(*path)
+            })
+            .cloned()
+            .collect();
+        for path in chosen {
+            self.add_to_group(&group, path, cx);
+        }
+        cx.notify();
+    }
+
+    /// Arrows walk the list and space ticks. Enter and escape are the dialog's.
+    fn picking_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        let Some(picking) = &mut self.picking else {
+            return;
+        };
+        match key {
+            "up" | "down" => {
+                let delta = if key == "up" { -1 } else { 1 };
+                if let Some(next) = moved(Some(picking.cursor), delta, picking.offered.len()) {
+                    picking.cursor = next;
+                    picking.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+                    cx.refresh_windows();
+                }
+            }
+            "space" => {
+                if let Some(path) = picking.offered.get(picking.cursor).cloned() {
+                    self.toggle_pick(&path, cx);
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    pub(super) fn picking_dialog(&self, dialog: Dialog, cx: &mut Context<Self>) -> Dialog {
+        let Some(picking) = &self.picking else {
+            return dialog;
+        };
+        let count = picking.offered.len();
+        let chosen = picking.checked.len();
+        let list = if count == 0 {
+            div()
+                // In line with the rows and the header.
+                .px_2()
+                .text_color(cx.theme().muted_foreground)
+                .child(t!("all_in_group").to_string())
+                .into_any_element()
+        } else {
+            uniform_list(
+                "picks",
+                count,
+                cx.processor(|this, range: Range<usize>, _, cx| {
+                    range.filter_map(|index| this.pick_row(index, cx)).collect()
+                }),
+            )
+            .track_scroll(&picking.scroll)
+            .h(px(PICK_HEIGHT * count.min(12) as f32))
+            .into_any_element()
+        };
+        let body = div()
+            .track_focus(&picking.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                this.picking_key(&event.keystroke.key, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.add_picked(cx)))
+            .child(list);
+        let leave = |this: &mut Self, cx: &mut Context<Self>| {
+            this.picking = None;
+            cx.notify();
+        };
+        let actions = vec![
+            action(
+                Button::new("pick-cancel").label(t!("cancel").to_string()),
+                false,
+                move |this, _, cx| leave(this, cx),
+                cx,
+            ),
+            action(
+                Button::new("pick-add")
+                    .primary()
+                    .label(t!("add_chosen", n = chosen).to_string()),
+                chosen == 0,
+                |this: &mut Self, _, cx| this.add_picked(cx),
+                cx,
+            ),
+        ];
+        let title = t!("add_to_group", name = picking.group).to_string();
+        frame(dialog, title, body, actions, leave, cx)
+            .w(px(440.))
+            .overlay_closable(true)
+    }
+
+    fn pick_row(&self, index: usize, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let picking = self.picking.as_ref()?;
+        let path = picking.offered.get(index)?.clone();
+        let selected = picking.cursor == index;
+        let ticked = picking.checked.contains(&path);
+        let name = self.server_name(&path);
+        let clicked = path.clone();
+        Some(
+            h_flex()
+                .id(("pick", index))
+                .h(px(PICK_HEIGHT))
+                .w_full()
+                .gap_2()
+                .px_2()
+                .rounded_md()
+                .cursor_pointer()
+                .when(selected, |row| row.bg(cx.theme().accent))
+                .row_hover(selected, cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_pick(&clicked, cx)))
+                .child(
+                    Checkbox::new(("pick-check", index))
+                        .tab_stop(false)
+                        .cursor_pointer()
+                        .checked(ticked)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // Not also the row it is in.
+                            cx.stop_propagation();
+                            this.toggle_pick(&path, cx);
+                        })),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(name)),
+        )
+    }
+
+    pub(super) fn start_rename(
+        &mut self,
+        target: Renamed,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = match &target {
+            Renamed::Group(name) => name.clone(),
+            Renamed::Server(path) => self.server_name(path),
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(current));
         input.update(cx, |input, cx| input.focus(window, cx));
         let done = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
             let enter = matches!(event, InputEvent::PressEnter { .. });
             if (enter || matches!(event, InputEvent::Blur))
-                && let Some((old, ..)) = this.renaming.take()
+                && let Some((target, ..)) = this.renaming.take()
             {
                 let new = input.read(cx).value();
-                this.rename_group(&old, &new, cx);
+                match target {
+                    Renamed::Group(old) => this.rename_group(&old, &new, cx),
+                    Renamed::Server(path) => this.rename_server(&path, &new, cx),
+                }
                 cx.notify();
             }
         });
-        self.renaming = Some((name, input, done));
+        self.renaming = Some((target, input, done));
         cx.notify();
+    }
+
+    /// `name`, or the field to change it while that is being done.
+    pub(super) fn name_field(
+        &self,
+        target: &Renamed,
+        name: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match &self.renaming {
+            Some((renamed, input, _)) if renamed == target => div()
+                .w(px(240.))
+                .child(Input::new(input).small())
+                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.stop_propagation();
+                        this.renaming = None;
+                        cx.notify();
+                    }
+                }))
+                .into_any_element(),
+            _ => div().child(name).into_any_element(),
+        }
     }
 
     pub(super) fn group_tab(&mut self, name: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -159,20 +394,7 @@ impl Keel {
                 .icon(icon(glyph))
                 .label(label)
         };
-        let title = match &self.renaming {
-            Some((renamed, input, _)) if *renamed == name => div()
-                .w(px(240.))
-                .child(Input::new(input).small())
-                .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        this.renaming = None;
-                        cx.notify();
-                    }
-                }))
-                .into_any_element(),
-            _ => div().child(name.clone()).into_any_element(),
-        };
+        let title = self.name_field(&Renamed::Group(name.clone()), name.clone(), cx);
         let header = panel(cx).child(
             h_flex()
                 .gap_2()
@@ -198,15 +420,15 @@ impl Keel {
                 .child({
                     let name = name.clone();
                     button("add-server", Lucide::Plus, t!("add_server").into()).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.pick_for_group(name.clone(), window, cx)
-                        }),
+                        cx.listener(move |this, _, _, cx| this.pick_for_group(name.clone(), cx)),
                     )
                 })
                 .child({
                     let name = name.clone();
                     button("rename", Lucide::Pencil, t!("rename").into()).on_click(cx.listener(
-                        move |this, _, window, cx| this.start_rename(name.clone(), window, cx),
+                        move |this, _, window, cx| {
+                            this.start_rename(Renamed::Group(name.clone()), window, cx)
+                        },
                     ))
                 })
                 .child({
@@ -281,12 +503,7 @@ impl Keel {
     ) -> AnyElement {
         let server = self.server(path, cx);
         let state = self.server_state(path, cx);
-        let name = self
-            .config
-            .servers
-            .iter()
-            .find(|server| server.path == path)
-            .map_or_else(|| path.display().to_string(), |server| server.name());
+        let name = self.server_name(path);
         let id = |what: &str| SharedString::from(format!("{what} {}", path.display()));
         let button = |what: &str, glyph: Lucide, label: String| {
             Button::new(id(what))

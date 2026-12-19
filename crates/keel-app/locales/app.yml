@@ -875,9 +875,6 @@ stop_all:
 add_server:
   en: "Add server…"
   de: "Server hinzufügen …"
-server_placeholder:
-  en: "Add which server?"
-  de: "Welchen Server hinzufügen?"
 delete_group:
   en: "Delete group"
   de: "Gruppe löschen"
@@ -947,3 +944,24 @@ filter_output:
 dotnet_path:
   en: "Path to dotnet (empty: found on the PATH)"
   de: "Pfad zu dotnet (leer: aus dem PATH)"
+add_to_group:
+  en: "Add to %{name}"
+  de: "Zu %{name} hinzufügen"
+add_chosen:
+  en: "Add (%{n})"
+  de: "Hinzufügen (%{n})"
+all_in_group:
+  en: "Every project is in this group already."
+  de: "Alle Projekte sind schon in dieser Gruppe."
+quit_title:
+  en: "Quit Keel"
+  de: "Keel beenden"
+servers_running_title:
+  en: "Servers are running"
+  de: "Server laufen"
+clone_title:
+  en: "Clone a repository"
+  de: "Repository klonen"
+confirm_title:
+  en: "Please confirm"
+  de: "Bitte bestätigen"

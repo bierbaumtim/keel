@@ -1,15 +1,17 @@
 use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
 use crate::view::style::toggle;
-use crate::view::style::{Lucide, icon, overlay};
+use crate::view::style::{Lucide, icon};
 use crate::view::style::{open_folder, split};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::view::modal::{action, frame};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffLinePosition, DiffSide};
 use gpui_kit::component::input::{Editor, Enter, Textarea};
 use gpui_kit::component::tag::Tag;
@@ -877,41 +879,32 @@ impl RepoView {
         }
     }
 
-    fn confirm_dialog(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let text = Self::confirm_text(self.confirm.as_ref()?);
-        let panel = v_flex()
-            .w(px(460.))
-            .p_4()
-            .gap_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .shadow_lg()
-            .child(text)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        Button::new("confirm-no")
-                            .cursor_pointer()
-                            .label(t!("cancel").to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirm = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("confirm-yes")
-                            .cursor_pointer()
-                            .danger()
-                            .off_if(self.busy)
-                            .label(t!("yes_do_it").to_string())
-                            .on_click(cx.listener(|this, _, _, cx| this.confirmed(cx))),
-                    ),
-            );
-        Some(overlay(panel, cx))
+    pub(super) fn confirm_dialog(&self, dialog: Dialog, cx: &mut Context<Self>) -> Dialog {
+        let Some(confirm) = &self.confirm else {
+            return dialog;
+        };
+        let text = Self::confirm_text(confirm);
+        let leave = |this: &mut Self, cx: &mut Context<Self>| {
+            this.confirm = None;
+            cx.notify();
+        };
+        let actions = vec![
+            action(
+                Button::new("confirm-no").label(t!("cancel").to_string()),
+                false,
+                move |this, _, cx| leave(this, cx),
+                cx,
+            ),
+            action(
+                Button::new("confirm-yes")
+                    .danger()
+                    .label(t!("yes_do_it").to_string()),
+                self.busy,
+                |this: &mut Self, _, cx| this.confirmed(cx),
+                cx,
+            ),
+        ];
+        frame(dialog, t!("confirm_title").into(), text, actions, leave, cx).w(px(460.))
     }
 }
 
@@ -1031,9 +1024,5 @@ impl Render for RepoView {
             .children(self.operation_bar(cx))
             .children(error.map(|error| div().text_color(cx.theme().danger).child(error)))
             .child(div().flex_1().min_h_0().child(page))
-            .children(self.merge_dialog(cx))
-            .children(self.rebase_dialog(cx))
-            .children(self.ask_dialog(cx))
-            .children(self.confirm_dialog(cx))
     }
 }

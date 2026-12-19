@@ -260,6 +260,99 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     view.update(cx, |keel, _| keel.cancel());
     assert_eq!(single.join().unwrap(), None);
 
+    // Two questions in a row, typed without a click: the second field has to
+    // take the focus too.
+    let question = |cx: &mut TestAppContext| {
+        let asker = view.update(cx, |keel, _| keel.prompts.asker(Default::default()));
+        std::thread::spawn(move || {
+            asker(Question {
+                repo: PathBuf::from("/tmp/r"),
+                prompt: "Enter passphrase for key '/k': ".into(),
+            })
+        })
+    };
+    let first = question(cx);
+    wait(cx, &view, |keel| keel.prompts.waiting() == 1);
+    let second = question(cx);
+    wait(cx, &view, |keel| keel.prompts.waiting() == 2);
+    frame(cx);
+    cx.simulate_keystrokes(window, "s 1 enter");
+    frame(cx);
+    cx.simulate_keystrokes(window, "s 2 enter");
+    frame(cx);
+    assert_eq!(cx.update(|cx| view.read(cx).prompts.waiting()), 0);
+    let mut answers = [first.join().unwrap(), second.join().unwrap()];
+    // The threads may have asked in either order.
+    answers.sort();
+    assert_eq!(answers, [Some("s1".to_owned()), Some("s2".to_owned())]);
+
+    // The dialogs of a repository, with real keys.
+    let tab = cx.update(|cx| {
+        let keel = view.read(cx);
+        crate::config::Tab::Repo(keel.rows[0].entry.path.clone())
+    });
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| keel.open_tab(tab.clone(), window, cx))
+    })
+    .unwrap();
+    frame(cx);
+    let repo = cx.update(|cx| view.read(cx).shown_repo().unwrap());
+    let idle = |cx: &mut TestAppContext| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while cx.update(|cx| repo.read(cx).is_busy()) {
+            assert!(Instant::now() < deadline, "timed out");
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+    };
+    idle(cx);
+    // A staged file, which only a hard reset takes away.
+    let folder = cx.update(|cx| view.read(cx).rows[0].entry.path.clone());
+    let probe = folder.join("reset-probe");
+    std::fs::write(&probe, "x").unwrap();
+    git(&folder, &["add", "reset-probe"]);
+    let reset = |cx: &mut TestAppContext, keys: &str| {
+        repo.update(cx, |repo, cx| repo.ask_to_reset_hard(cx));
+        frame(cx);
+        cx.simulate_keystrokes(window, keys);
+        frame(cx);
+        cx.update(|cx| assert_eq!(repo.read(cx).modal(), None, "{keys}"));
+        idle(cx);
+        !probe.exists()
+    };
+    // Enter straight away is "Cancel"; only the danger button resets.
+    assert!(!reset(cx, "enter"));
+    assert!(!reset(cx, "escape"));
+    assert!(reset(cx, "tab enter"));
+    // The window's keys work again without a click.
+    cx.simulate_keystrokes(window, "secondary-k");
+    frame(cx);
+    cx.update(|cx| assert!(view.read(cx).palette.is_some()));
+    cx.simulate_keystrokes(window, "secondary-k");
+    frame(cx);
+    cx.update(|cx| assert!(view.read(cx).palette.is_none()));
+    // The name field has the focus; an empty name keeps the dialog.
+    cx.update_window(window, |_, window, cx| {
+        repo.update(cx, |repo, cx| repo.ask_for_branch(window, cx))
+    })
+    .unwrap();
+    frame(cx);
+    cx.simulate_keystrokes(window, "enter");
+    cx.update(|cx| assert!(repo.read(cx).modal().is_some()));
+    cx.simulate_keystrokes(window, "v i a enter");
+    frame(cx);
+    cx.update(|cx| assert_eq!(repo.read(cx).modal(), None));
+    idle(cx);
+    // The tabs as the rest of the test expects them.
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| {
+            let index = keel.tabs.iter().position(|open| *open == tab).unwrap();
+            keel.close_tab(index, window, cx);
+        })
+    })
+    .unwrap();
+    frame(cx);
+
     // A sidebar entry opens its tab once and jumps to it afterwards.
     let b = cx.update(|cx| view.read(cx).rows[1].entry.path.clone());
     cx.update_window(window, |_, window, cx| {
@@ -633,6 +726,7 @@ wait
         dotnet: Some(script.display().to_string()),
         server_roots: vec![root.clone()],
         servers: vec![crate::config::ServerEntry {
+            label: None,
             path: project.clone(),
             root: root.clone(),
         }],
@@ -737,6 +831,97 @@ wait
     .unwrap();
     frame(cx);
 
+    // Several servers are picked for a group at once, and one gets a name.
+    // Real keys, so that the dialog's focus is checked too.
+    let other = root.join("Other.csproj");
+    let group = cx
+        .update_window(window, |_, window, cx| {
+            view.update(cx, |keel, cx| {
+                keel.config.servers.push(crate::config::ServerEntry {
+                    path: other.clone(),
+                    root: root.clone(),
+                    label: None,
+                });
+                let group = keel.new_group(window, cx);
+                keel.pick_for_group(group.clone(), cx);
+                group
+            })
+        })
+        .unwrap();
+    frame(cx);
+    cx.simulate_keystrokes(window, "space down space");
+    frame(cx);
+    assert_eq!(
+        cx.update(|cx| view.read(cx).picking.as_ref().map(|p| p.checked.len())),
+        Some(2)
+    );
+    cx.simulate_keystrokes(window, "enter");
+    frame(cx);
+    cx.update(|cx| {
+        assert_eq!(
+            view.read(cx).config.groups[0].servers,
+            [project.clone(), other.clone()]
+        );
+    });
+
+    // Escape leaves without adding; with nothing ticked, enter adds the one
+    // under the cursor.
+    let open = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, _, cx| {
+            view.update(cx, |keel, cx| {
+                keel.config.groups[0].servers.clear();
+                keel.pick_for_group(group.clone(), cx);
+            })
+        })
+        .unwrap();
+        frame(cx);
+    };
+    open(cx);
+    cx.simulate_keystrokes(window, "space escape");
+    frame(cx);
+    cx.update(|cx| assert!(view.read(cx).config.groups[0].servers.is_empty()));
+    // Enter on "Cancel", one stop on from the list, must not add.
+    open(cx);
+    cx.simulate_keystrokes(window, "space tab enter");
+    frame(cx);
+    cx.update(|cx| assert!(view.read(cx).config.groups[0].servers.is_empty()));
+    // Enter on "Add", two stops on, does.
+    open(cx);
+    cx.simulate_keystrokes(window, "space tab tab enter");
+    frame(cx);
+    cx.update(|cx| {
+        assert_eq!(
+            view.read(cx).config.groups[0].servers,
+            std::slice::from_ref(&project)
+        );
+    });
+    open(cx);
+    cx.simulate_keystrokes(window, "down enter");
+    frame(cx);
+    cx.update(|cx| {
+        assert_eq!(
+            view.read(cx).config.groups[0].servers,
+            std::slice::from_ref(&other)
+        );
+    });
+
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| {
+            let file = keel.server_name(&other);
+            keel.rename_server(&other, " Billing ", cx);
+            assert_eq!(keel.server_name(&other), "Billing");
+            keel.rename_server(&other, "", cx);
+            assert_eq!(keel.server_name(&other), file);
+            keel.delete_group(&group, window, cx);
+            keel.remove_server(&other, window, cx);
+            keel.open_tab(crate::config::Tab::Server(project.clone()), window, cx);
+            keel.start_rename(super::group::Renamed::Server(project.clone()), window, cx);
+        })
+    })
+    .unwrap();
+    frame(cx);
+    view.update(cx, |keel, _| keel.renaming = None);
+
     // The overview's server side lists it, and the keys tick and open it.
     cx.update_window(window, |_, window, cx| {
         view.update(cx, |keel, cx| {
@@ -803,6 +988,7 @@ wait
         .update_window(window, |_, window, cx| {
             view.update(cx, |keel, cx| {
                 keel.config.servers.push(crate::config::ServerEntry {
+                    label: None,
                     path: worker.clone(),
                     root: root.clone(),
                 });

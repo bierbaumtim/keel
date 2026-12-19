@@ -3,7 +3,7 @@
 
 use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
-use crate::view::style::{Lucide, icon, overlay};
+use crate::view::style::{Lucide, icon};
 use crate::view::viewer::markdown;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;

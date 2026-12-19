@@ -2,12 +2,14 @@
 
 use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
-use crate::view::style::{Lucide, icon, overlay};
+use crate::view::style::{Lucide, icon};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use crate::view::modal::{action, frame};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -653,8 +655,10 @@ impl RepoView {
         }
     }
 
-    pub(super) fn merge_dialog(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let dialog = self.merge.as_ref()?;
+    pub(super) fn merge_dialog(&self, frame_of: Dialog, cx: &mut Context<Self>) -> Dialog {
+        let Some(dialog) = &self.merge else {
+            return frame_of;
+        };
         let muted = cx.theme().muted_foreground;
         let mode = |id: &'static str, label: String, value: MergeMode| {
             let button = Button::new(id).cursor_pointer().small().label(label);
@@ -769,16 +773,8 @@ impl RepoView {
                     (body, true)
                 }
             };
-        let panel = v_flex()
-            .w(px(640.))
-            .p_4()
+        let content = v_flex()
             .gap_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .shadow_lg()
-            .child(t!("merge_into", name = dialog.title).to_string())
             .child(
                 h_flex()
                     .gap_1()
@@ -786,35 +782,41 @@ impl RepoView {
                     .child(mode("merge-no-ff", "--no-ff".into(), MergeMode::NoFf))
                     .child(mode("merge-squash", "Squash".into(), MergeMode::Squash)),
             )
-            .child(body.text_sm())
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        Button::new("merge-cancel")
-                            .cursor_pointer()
-                            .label(t!("cancel").to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.merge = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("merge-run")
-                            .cursor_pointer()
-                            .icon(icon(Lucide::GitMerge))
-                            .primary()
-                            .label("Merge")
-                            .off_if(!possible || self.busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.run_merge(cx))),
-                    ),
-            );
-        Some(overlay(panel, cx))
+            .child(body.text_sm());
+        let leave = |this: &mut Self, cx: &mut Context<Self>| {
+            this.merge = None;
+            cx.notify();
+        };
+        let actions = vec![
+            action(
+                Button::new("merge-cancel").label(t!("cancel").to_string()),
+                false,
+                move |this, _, cx| leave(this, cx),
+                cx,
+            ),
+            action(
+                Button::new("merge-run")
+                    .icon(icon(Lucide::GitMerge))
+                    .primary()
+                    .label("Merge"),
+                !possible || self.busy,
+                |this: &mut Self, _, cx| this.run_merge(cx),
+                cx,
+            ),
+        ];
+        let title = t!("merge_into", name = dialog.title).to_string();
+        frame(frame_of, title, content, actions, leave, cx).w(px(640.))
     }
 
-    pub(super) fn rebase_dialog(&self, cx: &mut Context<Self>) -> Option<Div> {
-        let rebase = self.rebase.as_ref()?;
+    pub(super) fn rebase_dialog(
+        &self,
+        dialog: Dialog,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Dialog {
+        let Some(rebase) = &self.rebase else {
+            return dialog;
+        };
         let count = rebase.steps.len();
         let rows = rebase
             .steps
@@ -890,48 +892,35 @@ impl RepoView {
                     )
             })
             .collect::<Vec<_>>();
-        let panel = v_flex()
-            .w(relative(0.9))
-            .h(relative(0.85))
-            .p_4()
-            .gap_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .shadow_lg()
-            .child(t!("rebase_title", n = count).to_string())
-            .child(
-                v_flex()
-                    .id("steps")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .text_sm()
-                    .children(rows),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_end()
-                    .child(
-                        Button::new("rebase-cancel")
-                            .cursor_pointer()
-                            .label(t!("cancel").to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.rebase = None;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("rebase-run")
-                            .cursor_pointer()
-                            .primary()
-                            .label(t!("start_rebase").to_string())
-                            .off_if(self.busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.run_rebase(cx))),
-                    ),
-            );
-        Some(overlay(panel, cx))
+        // Most of the window: the dialog's own width and height go by pixels.
+        let size = window.viewport_size();
+        let content = v_flex()
+            .id("steps")
+            .h(size.height * 0.55)
+            .overflow_y_scroll()
+            .text_sm()
+            .children(rows);
+        let leave = |this: &mut Self, cx: &mut Context<Self>| {
+            this.rebase = None;
+            cx.notify();
+        };
+        let actions = vec![
+            action(
+                Button::new("rebase-cancel").label(t!("cancel").to_string()),
+                false,
+                move |this, _, cx| leave(this, cx),
+                cx,
+            ),
+            action(
+                Button::new("rebase-run")
+                    .primary()
+                    .label(t!("start_rebase").to_string()),
+                self.busy,
+                |this: &mut Self, _, cx| this.run_rebase(cx),
+                cx,
+            ),
+        ];
+        let title = t!("rebase_title", n = count).to_string();
+        frame(dialog, title, content, actions, leave, cx).w(size.width * 0.9)
     }
 }

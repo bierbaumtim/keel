@@ -3,6 +3,7 @@ mod clone;
 mod command;
 mod group;
 mod link;
+mod modal;
 mod overview;
 mod prompt;
 mod render;
@@ -157,7 +158,11 @@ pub struct Keel {
     /// The server that fills its group's tab for now.
     maximized: Option<PathBuf>,
     /// The group being renamed, and the field for it.
-    renaming: Option<(String, Entity<InputState>, Subscription)>,
+    renaming: Option<(group::Renamed, Entity<InputState>, Subscription)>,
+    /// The dialogs on screen.
+    modals: modal::OpenModals,
+    /// The servers being chosen for a group.
+    picking: Option<group::Picking>,
     /// The loop that asks for ports is running.
     watching_ports: bool,
     /// A bulk action asked about because servers run.
@@ -318,6 +323,8 @@ impl Keel {
             server_scroll: UniformListScrollHandle::new(),
             maximized: None,
             renaming: None,
+            modals: Vec::new(),
+            picking: None,
             watching_ports: false,
             confirm: None,
             dotnet_field: None,
@@ -752,7 +759,11 @@ impl Keel {
                         if known.insert(path.clone()) {
                             let root = root.clone();
                             offered.push(Candidate {
-                                found: Found::Server(ServerEntry { path, root }),
+                                found: Found::Server(ServerEntry {
+                                    path,
+                                    root,
+                                    label: None,
+                                }),
                                 checked: true,
                             });
                         }
@@ -780,11 +791,15 @@ impl Keel {
             }
             self.config.servers.push(entry);
         }
+        self.sort_servers();
+        self.config.servers_collapsed = false;
+        self.save();
+    }
+
+    fn sort_servers(&mut self) {
         self.config
             .servers
             .sort_by_cached_key(|server| (server.name().to_lowercase(), server.path.clone()));
-        self.config.servers_collapsed = false;
-        self.save();
     }
 
     /// Takes a project out of the list; no file is touched.

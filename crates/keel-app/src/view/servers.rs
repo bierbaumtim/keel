@@ -6,16 +6,16 @@ use std::thread;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::*;
 use keel_dotnet::{Dotnet, Group, listening_ports};
 use rust_i18n::t;
 
 use super::Keel;
+use super::modal::{action, frame};
 use super::server::{Server, State};
 use super::shell::Tab;
-use super::style::{OffIf as _, overlay};
 
 /// Ports are looked for this often while one starts, and every fifth time else.
 const POLL: Duration = Duration::from_secs(1);
@@ -232,44 +232,37 @@ impl Keel {
         cx.notify();
     }
 
-    pub(super) fn quit_dialog(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        if !self.quit_asked {
-            return None;
-        }
-        let panel = v_flex()
+    pub(super) fn quit_dialog(&self, dialog: Dialog, cx: &mut Context<Self>) -> Dialog {
+        let quitting = self.quitting;
+        let text = if quitting {
+            t!("stopping_servers").to_string()
+        } else {
+            t!("quit_servers", n = self.running_servers(cx)).to_string()
+        };
+        let stay = |this: &mut Self, cx: &mut Context<Self>| {
+            if !this.quitting {
+                this.quit_asked = false;
+                cx.notify();
+            }
+        };
+        let actions = vec![
+            action(
+                Button::new("quit-cancel").label(t!("cancel").to_string()),
+                quitting,
+                move |this, _, cx| stay(this, cx),
+                cx,
+            ),
+            action(
+                Button::new("quit-stop")
+                    .primary()
+                    .label(t!("stop_and_quit").to_string()),
+                quitting,
+                |this: &mut Self, _, cx| this.quit_with_servers(cx),
+                cx,
+            ),
+        ];
+        frame(dialog, t!("quit_title").into(), text, actions, stay, cx)
             .w(px(440.))
-            .p_4()
-            .gap_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .shadow_lg()
-            .child(if self.quitting {
-                t!("stopping_servers").to_string()
-            } else {
-                t!("quit_servers", n = self.running_servers(cx)).to_string()
-            })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("quit-stop")
-                            .primary()
-                            .label(t!("stop_and_quit").to_string())
-                            .off_if(self.quitting)
-                            .on_click(cx.listener(|this, _, _, cx| this.quit_with_servers(cx))),
-                    )
-                    .child(
-                        Button::new("quit-cancel")
-                            .label(t!("cancel").to_string())
-                            .off_if(self.quitting)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.quit_asked = false;
-                                cx.notify();
-                            })),
-                    ),
-            );
-        Some(overlay(panel, cx))
+            .close_button(!quitting)
     }
 }

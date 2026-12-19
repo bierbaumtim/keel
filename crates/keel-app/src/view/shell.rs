@@ -17,6 +17,8 @@ use rust_i18n::t;
 
 use super::Keel;
 use super::command::{Cmd, shortcut};
+use super::group::Renamed;
+use super::modal::Modal;
 use super::repo::{Changed, ListMode, RepoView, Request};
 use super::servers::ServerAction;
 use super::style::{Lucide, Panes, Tone, canvas, icon, panel, recolor, split, tab_label, tone};
@@ -276,16 +278,34 @@ impl Keel {
         }
     }
 
+    /// The name of the server's tab, to change, and its repository.
+    fn server_heading(&self, path: &Path, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let target = Renamed::Server(path.to_owned());
+        let name = self.name_field(&target, self.server_name(path), cx);
+        h_flex()
+            .gap_2()
+            .child(name)
+            .child(
+                Button::new("rename-server")
+                    .cursor_pointer()
+                    .ghost()
+                    .xsmall()
+                    .icon(icon(Lucide::Pencil))
+                    .accessibility_label(t!("rename").to_string())
+                    .tooltip(t!("rename").to_string())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.start_rename(target.clone(), window, cx)
+                    })),
+            )
+            .children(self.repo_link(path, cx))
+    }
+
     fn tab_title(&self, tab: &Tab) -> String {
         match tab {
             Tab::Overview => t!("overview").into(),
             Tab::Settings => t!("settings").into(),
             Tab::Group(name) => name.clone(),
-            Tab::Server(path) => path
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
+            Tab::Server(path) => self.server_name(path),
             Tab::Repo(path) => path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -451,12 +471,31 @@ impl Keel {
                     .icon(IconName::SquareTerminal)
                     .context_menu(move |menu, _, _| {
                         let (path, view) = (path.clone(), view.clone());
-                        menu.item(PopupMenuItem::new(t!("remove").to_string()).on_click(
-                            move |_, window, cx| {
-                                let _ = view
-                                    .update(cx, |this, cx| this.remove_server(&path, window, cx));
-                            },
-                        ))
+                        let rename = {
+                            let (path, view) = (path.clone(), view.clone());
+                            PopupMenuItem::new(t!("rename").to_string()).on_click(
+                                move |_, window, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.open_tab(Tab::Server(path.clone()), window, cx);
+                                        // After the menu has given the focus back,
+                                        // or the field would lose it at once.
+                                        let target = Renamed::Server(path.clone());
+                                        cx.defer_in(window, move |this, window, cx| {
+                                            this.start_rename(target, window, cx)
+                                        });
+                                    });
+                                },
+                            )
+                        };
+                        menu.item(rename).item(
+                            PopupMenuItem::new(t!("remove").to_string()).on_click(
+                                move |_, window, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        this.remove_server(&path, window, cx)
+                                    });
+                                },
+                            ),
+                        )
                     })
             })
             .collect();
@@ -807,7 +846,10 @@ impl Keel {
 
 impl Render for Keel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dialog = self.passphrase_dialog(window, cx);
+        // A dialog that is open already does not focus a new field itself.
+        let asking = self.modals.iter().any(|(m, _)| *m == Modal::Passphrase);
+        self.ensure_passphrase_field(asking, window, cx);
+        self.sync_modals(window, cx);
         let content = match self.tabs.get(self.active) {
             None => div()
                 .text_color(cx.theme().muted_foreground)
@@ -827,7 +869,7 @@ impl Render for Keel {
                         v_flex()
                             .size_full()
                             .gap_1()
-                            .children(self.repo_link(&path, cx))
+                            .child(self.server_heading(&path, cx))
                             .child(div().flex_1().min_h_0().child(server))
                             .into_any_element()
                     }
@@ -920,10 +962,5 @@ impl Render for Keel {
                     ))
                     .children(peek),
             )
-            .children(self.palette(cx))
-            .children(self.clone_dialog(cx))
-            .children(dialog)
-            .children(self.confirm_dialog(cx))
-            .children(self.quit_dialog(cx))
     }
 }

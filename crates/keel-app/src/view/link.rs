@@ -4,14 +4,16 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::dialog::Dialog;
+use gpui_kit::component::{Sizable as _, h_flex};
 use gpui_kit::*;
 use keel_git::Action;
 use rust_i18n::t;
 
 use super::Keel;
+use super::modal::{action, frame};
 use super::shell::{Tab, badge};
-use super::style::{overlay, tone};
+use super::style::tone;
 
 /// A bulk action that waits to be confirmed.
 pub(super) struct Confirm {
@@ -113,41 +115,39 @@ impl Keel {
         cx.notify();
     }
 
-    pub(super) fn confirm_dialog(
-        &self,
-        cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement + use<>> {
-        let confirm = self.confirm.as_ref()?;
-        let panel = v_flex()
-            .w(px(440.))
-            .p_4()
-            .gap_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(cx.theme().border)
-            .bg(cx.theme().background)
-            .shadow_lg()
-            .child(t!("servers_in_repos", n = confirm.servers).to_string())
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("confirm-run")
-                            .cursor_pointer()
-                            .primary()
-                            .label(t!("continue").to_string())
-                            .on_click(cx.listener(|this, _, _, cx| this.confirmed(cx))),
-                    )
-                    .child(
-                        Button::new("confirm-cancel")
-                            .cursor_pointer()
-                            .label(t!("cancel").to_string())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.confirm = None;
-                                cx.notify();
-                            })),
-                    ),
-            );
-        Some(overlay(panel, cx))
+    pub(super) fn confirm_dialog(&self, dialog: Dialog, cx: &mut Context<Self>) -> Dialog {
+        let Some(confirm) = &self.confirm else {
+            return dialog;
+        };
+        let text = t!("servers_in_repos", n = confirm.servers).to_string();
+        let leave = |this: &mut Self, cx: &mut Context<Self>| {
+            this.confirm = None;
+            cx.notify();
+        };
+        let actions = vec![
+            action(
+                Button::new("confirm-cancel").label(t!("cancel").to_string()),
+                false,
+                move |this, _, cx| leave(this, cx),
+                cx,
+            ),
+            action(
+                Button::new("confirm-run")
+                    .primary()
+                    .label(t!("continue").to_string()),
+                false,
+                |this: &mut Self, _, cx| this.confirmed(cx),
+                cx,
+            ),
+        ];
+        frame(
+            dialog,
+            t!("servers_running_title").into(),
+            text,
+            actions,
+            leave,
+            cx,
+        )
+        .w(px(440.))
     }
 }
