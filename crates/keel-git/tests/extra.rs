@@ -183,3 +183,36 @@ fn lists_the_files_of_the_working_tree() {
     let has = |name: &str| files.iter().any(|path| path.as_os_str() == name);
     assert!(has("new") && has(".gitignore") && !has("skipped"));
 }
+
+#[test]
+fn caches_a_remote_as_a_bare_clone_without_blobs() {
+    let f = Fixture::new("barecache");
+    let (origin, _) = f.origin_and_clone();
+    f.git(&origin, &["config", "uploadpack.allowFilter", "true"]);
+    let git = f.runner();
+    let url = format!("file://{}", origin.display());
+    let cache = f.root.join("cache").join("remote");
+    git.clone_bare_cache(&url, &cache).unwrap();
+    assert_eq!(
+        f.git(&cache, &["rev-parse", "--is-bare-repository"]),
+        "true"
+    );
+    assert_eq!(
+        f.git(&cache, &["config", "remote.origin.partialclonefilter"]),
+        "blob:none"
+    );
+    assert_eq!(f.git(&cache, &["log", "--format=%s", "-1"]), "one");
+    assert!(
+        git.clone_bare_cache(&url, &cache).is_err(),
+        "existing target"
+    );
+    assert!(
+        git.clone_bare_cache("--upload-pack=x", &f.root.join("x"))
+            .is_err()
+    );
+    assert!(
+        git.clone_bare_cache("file:///nowhere", &f.root.join("bad"))
+            .is_err()
+    );
+    assert!(!f.root.join("bad").exists());
+}

@@ -365,6 +365,37 @@ impl crate::Git {
         }
         result.map(|_| crate::normalize(&target))
     }
+
+    /// A bare clone without file contents (`--filter=blob:none`) into `target`,
+    /// which must not exist yet: the read-only cache behind a remote repository.
+    /// Blobs are fetched on demand when a diff or file is opened.
+    pub fn clone_bare_cache(&self, url: &str, target: &Path) -> Result<PathBuf> {
+        if url.is_empty() || url.starts_with('-') {
+            return Err("an address is needed".into());
+        }
+        if target.exists() {
+            return Err(format!("{} already exists", target.display()));
+        }
+        let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
+            return Err("no folder to clone into".into());
+        };
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        let name = name.to_string_lossy();
+        let result = self
+            .remote_with(
+                parent,
+                &["clone", "--bare", "--filter=blob:none", "--", url, &name],
+                None,
+                &[],
+                LONG_TIMEOUT,
+            )
+            .map_err(|error| error.to_string())
+            .and_then(said);
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(target);
+        }
+        result.map(|_| crate::normalize(target))
+    }
 }
 
 #[cfg(test)]
