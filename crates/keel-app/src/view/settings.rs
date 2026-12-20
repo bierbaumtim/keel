@@ -462,6 +462,7 @@ impl Keel {
                 page(t!("scans").into(), scans.into()),
                 page(t!("servers").into(), servers.into()),
                 SettingPage::new(t!("secrets").to_string()).group(secrets),
+                self.plugin_settings(cx),
             ]))
             .into_any_element()
     }

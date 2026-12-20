@@ -1,0 +1,9 @@
+[package]
+name = "keel-plugin-sdk"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+keel-plugin-protocol = { path = "../keel-plugin-protocol" }
+serde_json = "1"

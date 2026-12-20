@@ -1280,3 +1280,66 @@ redact_keyed:
 redact_whole:
   en: 'Built in, hidden completely: %{patterns}'
   de: 'Eingebaut, vollständig verborgen: %{patterns}'
+plugins:
+  en: "Plugins"
+  de: "Plugins"
+add_plugin:
+  en: "Add plugin…"
+  de: "Plugin hinzufügen…"
+restart_plugin:
+  en: "Restart"
+  de: "Neu starten"
+plugin_trust:
+  en: "A plugin runs with all your rights. Add only programs you trust."
+  de: "Ein Plugin läuft mit all deinen Rechten. Füge nur Programme hinzu, denen du vertraust."
+plugin_running:
+  en: "Running as %{name}"
+  de: "Läuft als %{name}"
+plugin_starting:
+  en: "Starting…"
+  de: "Startet…"
+plugin_stopped:
+  en: "Not running"
+  de: "Läuft nicht"
+plugin_off:
+  en: "This plugin is not running."
+  de: "Dieses Plugin läuft nicht."
+plugin_start_failed:
+  en: "Could not start: %{error}"
+  de: "Start fehlgeschlagen: %{error}"
+plugin_no_answer:
+  en: "No answer within 10 seconds; it was stopped."
+  de: "Keine Antwort innerhalb von 10 Sekunden; das Plugin wurde beendet."
+plugin_exited:
+  en: "The plugin ended. %{output}"
+  de: "Das Plugin wurde beendet. %{output}"
+plugin_version:
+  en: "The plugin speaks protocol %{theirs}, this Keel %{ours}."
+  de: "Das Plugin spricht Protokoll %{theirs}, dieses Keel %{ours}."
+plugin_stuck:
+  en: "The plugin does not read what Keel sends it, and was stopped."
+  de: "Das Plugin liest nicht, was Keel ihm sendet, und wurde gestoppt."
+plugin_unreadable:
+  en: "The plugin sent a line that is no message."
+  de: "Das Plugin hat eine Zeile gesendet, die keine Nachricht ist."
+plugin_bad_patch:
+  en: "The plugin's changes do not fit what is shown. Restart it."
+  de: "Die Änderungen des Plugins passen nicht zur Anzeige. Starte es neu."
+plugin_data_failed:
+  en: "Its data could not be read, so it was not started: %{error}"
+  de: "Seine Daten sind nicht lesbar, deshalb wurde es nicht gestartet: %{error}"
+plugin_save_failed:
+  en: "Its data was not saved: %{error}"
+  de: "Seine Daten wurden nicht gespeichert: %{error}"
+plugin_no_config:
+  en: "the settings cannot be written"
+  de: "die Einstellungen können nicht geschrieben werden"
+plugin_unknown_component:
+  en: "This Keel cannot show a \"%{kind}\"."
+  de: "Dieses Keel kann \"%{kind}\" nicht anzeigen."
+quit:
+  en: "Quit Keel"
+  de: "Keel beenden"
+plugin_shortcut:
+  en: "The keys %{keys} are taken or need Cmd or Ctrl."
+  de: "Die Tasten %{keys} sind belegt oder brauchen Cmd oder Strg."

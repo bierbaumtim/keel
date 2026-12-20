@@ -68,6 +68,15 @@ pub struct ServerGroup {
     pub servers: Vec<PathBuf>,
 }
 
+/// A program that adds to Keel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginEntry {
+    /// Names it in tabs and in the file of its data.
+    pub id: String,
+    pub program: PathBuf,
+    pub enabled: bool,
+}
+
 /// A page open in the window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tab {
@@ -78,6 +87,11 @@ pub enum Tab {
     Server(PathBuf),
     /// A group of servers, by name.
     Group(String),
+    /// A page of a plugin.
+    Plugin {
+        plugin: String,
+        page: String,
+    },
     /// Text in the files of all repositories.
     Search,
     /// Recent commits of all repositories.
@@ -111,6 +125,9 @@ pub struct Config {
     pub server_roots: Vec<PathBuf>,
     pub servers: Vec<ServerEntry>,
     pub groups: Vec<ServerGroup>,
+    /// Programs the user added as plugins.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub plugins: Vec<PluginEntry>,
     /// The `dotnet` to use instead of the one on the `PATH`.
     pub dotnet: Option<String>,
     /// The sizes dragged dividers were left at, the same for every repository.
@@ -169,6 +186,7 @@ impl Default for Config {
             server_roots: Vec::new(),
             servers: Vec::new(),
             groups: Vec::new(),
+            plugins: Vec::new(),
             dotnet: None,
             panes: BTreeMap::new(),
             scan_depth: None,
@@ -241,7 +259,7 @@ impl Config {
 }
 
 /// Written beside the file and moved over it: never a half written file.
-fn write(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write(path: &Path, text: &str) -> Result<(), String> {
     let temporary = path.with_extension("toml.tmp");
     path.parent()
         .map_or(Ok(()), fs::create_dir_all)
@@ -333,7 +351,19 @@ mod tests {
         let config = Config {
             prune: false,
             pull: "rebase".into(),
-            tabs: vec![Tab::Overview, Tab::Repo("/a b/ü".into())],
+            tabs: vec![
+                Tab::Overview,
+                Tab::Repo("/a b/ü".into()),
+                Tab::Plugin {
+                    plugin: "demo".into(),
+                    page: "notes".into(),
+                },
+            ],
+            plugins: vec![PluginEntry {
+                id: "demo".into(),
+                program: "/p/demo".into(),
+                enabled: true,
+            }],
             active_tab: 1,
             sidebar_hidden: true,
             scan_depth: Some(3),

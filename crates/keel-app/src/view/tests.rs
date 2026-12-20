@@ -39,7 +39,7 @@ pub(super) fn git(dir: &Path, args: &[&str]) {
 }
 
 /// Waits for work that runs on the app's own threads.
-fn wait(cx: &mut TestAppContext, view: &Entity<Keel>, done: impl Fn(&Keel) -> bool) {
+pub(super) fn wait(cx: &mut TestAppContext, view: &Entity<Keel>, done: impl Fn(&Keel) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         cx.run_until_parked();

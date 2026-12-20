@@ -1,0 +1,10 @@
+[package]
+name = "keel-ui-codegen"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+syn = { version = "3", features = ["full"] }
+quote = "1"
+serde_json = "1"

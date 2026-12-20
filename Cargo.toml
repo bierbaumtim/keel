@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/keel-process", "crates/keel-dotnet", "crates/keel-git", "crates/keel-app"]
+members = ["crates/keel-plugin-protocol", "crates/keel-plugin-sdk", "crates/keel-ui-codegen", "crates/keel-process", "crates/keel-dotnet", "crates/keel-git", "crates/keel-app"]
 
 [workspace.package]
 version = "0.1.0"

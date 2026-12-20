@@ -1,6 +1,6 @@
-# Keel – Plugin-System (Entwurf)
+# Keel – Plugin-System
 
-Stand: 2026-12-20. Entwurf, nichts davon ist umgesetzt. Die Codebeispiele sind Skizzen und nicht kompiliert.
+Stand: 2026-12-20. Umgesetzt; Abweichungen und Offenes stehen in Abschnitt 9. Ein lauffähiges Beispiel ist `crates/keel-plugin-sdk/examples/demo.rs`.
 
 ## 1. Ziel
 
@@ -12,7 +12,7 @@ Stand: 2026-12-20. Entwurf, nichts davon ist umgesetzt. Die Codebeispiele sind S
 
 ## 2. Architektur
 
-Ein Plugin ist ein **eigener Prozess**. Keel und Plugin tauschen JSON-Nachrichten über stdin/stdout aus, **eine Nachricht je Zeile**. Logs eines Plugins gehen nach stderr. Innerhalb jedes Prozesses reicht ein Lese-Thread die Nachrichten über einen Channel weiter (`keel-app`: `async-channel`, SDK: `std::sync::mpsc`).
+Ein Plugin ist ein **eigener Prozess**. Keel und Plugin tauschen JSON-Nachrichten über stdin/stdout aus, **eine Nachricht je Zeile**. Logs eines Plugins gehen nach stderr. Innerhalb jedes Prozesses reicht ein Lese-Thread die Nachrichten über einen Channel weiter (`keel-app`: `async-channel`, SDK: `std::sync::mpsc`). Eine Zeile ist höchstens 8 MiB lang.
 
 ```
 Plugin (privates Repo)                  Keel (öffentliches Repo)
@@ -33,18 +33,18 @@ Nur `keel-app` hängt weiterhin von UI-Crates ab. Das private Repo hängt vom SD
 
 - Keel startet nur Programme, die der Nutzer selbst in den Einstellungen eingetragen hat. **Nie** etwas, das in einem gescannten Repository liegt.
 - Prozessbäume verwaltet `keel-process`.
-- Ein Plugin, das hängt, abstürzt oder ungültige Nachrichten sendet, darf Keel weder blockieren noch beenden. Keel zeigt den Fehler und bietet einen Neustart an.
+- Ein Plugin, das hängt, abstürzt oder ungültige Nachrichten sendet, darf Keel weder blockieren noch beenden. Keel zeigt den Fehler und bietet einen Neustart an. Ein Test zeichnet dazu jede Komponente mit extremen Werten; Anzahlen begrenzt Keel auf 10.000. Beliebige Kombinationen sind damit nicht geprüft.
 - Ein Plugin läuft mit allen Rechten des Nutzers. Es gibt keine Sandbox.
 
 ## 3. Handshake und Kompatibilität
 
-Die Protokollversion ist unabhängig von der Version von `gpui-kit`.
+Die Protokollversion ist unabhängig von der Version von `gpui-kit`. Keel beginnt, das Plugin meldet sich mit dem, was es beiträgt, und Keel übergibt die gespeicherten Daten. Meldet sich ein Plugin nicht binnen 10 Sekunden, wird es beendet.
 
 ```json
-{"plugin": "mein-plugin", "protocol": "1.3"}
+{"type":"hello","protocol":"1.1","language":"de"}
+{"type":"register","protocol":"1.1","name":"Demo","commands":[],"pages":[{"id":"notes","title":"Notes"}]}
+{"type":"ready","data":null}
 ```
-
-Keel antwortet mit seiner Protokollversion und der eingestellten Sprache. Das Plugin meldet, was es beiträgt.
 
 | Fall | Verhalten |
 |---|---|
@@ -57,7 +57,7 @@ Regeln:
 1. Innerhalb einer Hauptversion kommen nur optionale Felder hinzu. Unbekannte Werte haben einen Rückfallwert.
 2. Der Generator vergleicht sein Ergebnis mit dem eingecheckten Stand und bricht ab, wenn eine Eigenschaft fehlt oder ihren Typ ändert.
 3. Dann wird entschieden: die alte Eigenschaft in Keel auf die neue Methode abbilden, oder die Hauptversion erhöhen.
-4. Tests spielen gespeicherte Nachrichten älterer Versionen gegen das aktuelle Keel ab.
+4. Tests spielen gespeicherte Nachrichten älterer Versionen gegen das aktuelle Keel ab und prüfen, dass es jede genannte Komponente und Eigenschaft noch gibt.
 
 ### Datenablage
 
@@ -80,21 +80,11 @@ v_flex()
 
 ### Makro
 
-Die Komponentenliste steht einmal im Protokoll-Crate. Daraus entstehen Knotentyp und Builder (ohne GPUI) und in `keel-app` die Übersetzung nach GPUI.
-
-```rust
-ui_component! {
-    Button => gpui_component::button::Button {
-        props:  { label: String, tooltip: String, loading: bool },
-        flags:  { outline, compact },
-        events: { on_click },
-    }
-}
-```
+Die Komponentenliste steht einmal im Protokoll-Crate (`components.rs`, Makro `for_each_component!`). Daraus entstehen die Builder im SDK (ohne GPUI) und in `keel-app` die Übersetzung nach GPUI. Ein Knoten ist für alle Komponenten gleich aufgebaut: ID, Art, Eigenschaften, Stile, Ereignisse, Kinder.
 
 ### Generator
 
-Ein Makro sieht fremde Crates nicht. `keel-ui-codegen` findet den Quelltext von `gpui-component` (Stand des Entwurfs: 1.0.0) über `cargo metadata`, liest ihn mit `syn` und schreibt die `ui_component!`-Blöcke in eine eingecheckte Datei.
+Ein Makro sieht fremde Crates nicht. `keel-ui-codegen` findet den Quelltext von `gpui-component` (Stand des Entwurfs: 1.0.0) über `cargo metadata`, liest ihn mit `syn` und schreibt die Komponentenliste, alle Eigenschaften (`protocol.txt`) und das Ausgelassene (`report.txt`) in eingecheckte Dateien. Fehlt eine stabile Eigenschaft, bricht er ab (`--accept-breaking` schreibt trotzdem).
 
 ```bash
 cargo run -p keel-ui-codegen
@@ -104,7 +94,7 @@ Er läuft von Hand nach einem Update von `gpui-kit`, nicht in `build.rs`, damit 
 
 - Er nimmt **alle** Komponenten. Ausnahmen stehen in einer Liste.
 - Er meldet, was er ausgelassen hat und warum.
-- Komponenten sind als **stabil** (Kompatibilitätszusage) oder **experimentell** markiert.
+- Komponenten sind als **stabil** (Kompatibilitätszusage) oder **experimentell** markiert. Stabil sind derzeit nur `button` und `checkbox`.
 
 | Gefunden | Ergebnis |
 |---|---|
@@ -126,18 +116,18 @@ Regeln für Traits:
 
 **Alles**, was `Styled` kann, gehört ins Protokoll, auch die Stile für Hover und Active. Farben werden als **Werte** übertragen, nicht als Theme-Namen. Eigene Farben eines Plugins folgen deshalb nicht dem Wechsel zwischen Hell und Dunkel.
 
-GPUI leitet für `StyleRefinement` bereits `Serialize` und `Deserialize` ab. Der Generator spiegelt diese Typen in das Protokoll-Crate, damit das SDK ohne GPUI bleibt, und prüft sie wie jede Komponente auf Änderungen. Ob ältere JSON-Stände mit fehlenden Feldern gelesen werden, muss ein Test zeigen.
+GPUI leitet für `StyleRefinement` bereits `Serialize` und `Deserialize` ab. Das SDK schreibt dieses JSON selbst, um ohne GPUI zu bleiben; ein Test in `keel-app` vergleicht beides. Die Builder decken die gängigen Methoden ab, `style(Pfad, Wert)` erreicht den Rest. Ein unlesbarer Wert entfällt, die übrigen Stile gelten.
 
 ### Ereignisse
 
-Das Plugin hängt eine Nachricht an ein Element. Keel schickt sie zurück, wenn das Ereignis eintritt. Der Generator braucht je Datentyp eine Regel:
+Das Plugin hängt eine Nachricht an ein Element. Die Nachricht bleibt im Plugin: Keel meldet nur ID, Ereignisname und Wert. Der Generator braucht je Datentyp eine Regel:
 
 | Handler erhält | Gesendet wird |
 |---|---|
-| `&ClickEvent` | Klick mit Zusatztasten und Klickzahl |
-| `&bool`, `&usize`, `&str` | der Wert |
+| `&ClickEvent` | der Ereignisname |
+| `&bool`, `&usize`, `&SharedString` | der Wert |
 | nichts außer Window und App | der Ereignisname |
-| eigener Typ (z. B. `DiffLineRange`) | einmal von Hand festgelegte Felder |
+| alles andere, auch Handler mit Rückgabewert | ausgelassen und im Bericht genannt |
 
 ### Handler mit Rückgabewert `bool`
 
@@ -146,7 +136,7 @@ Bei `on_ok` und `on_cancel` eines Dialogs heißt `true`: schließen. GPUI brauch
 - **OK:** Keel gibt immer `false` zurück, sendet das Ereignis und zeigt einen Spinner. Das Plugin prüft und antwortet mit `close_dialog` oder einer Fehlermeldung.
 - **Abbrechen und Escape:** schließen immer sofort in Keel, auch wenn das Plugin hängt.
 
-Andere Handler mit `bool` (z. B. Zwischenablage) bekommen beim Aufnehmen der Komponente eine eigene Festlegung.
+Andere Handler mit Rückgabewert lässt der Generator aus.
 
 ### Von Hand geschriebene Adapter
 
@@ -177,7 +167,7 @@ Code-Editor oder Commit-Graph eines Plugins sind damit nicht sinnvoll umsetzbar.
 - Keel speichert keine Zugangsdaten. Braucht ein Plugin Zugangsdaten, nutzt es vorhandene Anmeldungen oder den Schlüsselbund des Systems. Das ist die einzige Ausnahme von der Ablage an einem Ort. Passwortfelder sind maskiert, ihr Inhalt wird nie protokolliert.
 - Texte aus Plugins stehen nicht in `app.yml`. Keels eigene neue Texte (Platzhalter, Ablehnungsgrund) stehen dort mit `en` und `de`.
 
-## 8. Phasen (Vorschlag)
+## 8. Phasen
 
 | Phase | Inhalt | Fertig, wenn |
 |---|---|---|
@@ -185,6 +175,36 @@ Code-Editor oder Commit-Graph eines Plugins sind damit nicht sinnvoll umsetzbar.
 | 2 | Makro, erste zustandslose Komponenten, Ereignisse, Plugin-Seiten | ein Plugin zeigt eine Seite mit Knöpfen |
 | 3 | Adapter für Tabelle, Eingabe, Auswahl, Dialog | ein Plugin kann Daten in Tabellen zeigen, in Dialogen erfassen und speichern |
 | 4 | Generator, Kompatibilitätstests | alle Komponenten erzeugt oder begründet ausgelassen |
+
+## 9. Stand der Umsetzung
+
+Protokollversion 1.1. Die Ergänzungen gegenüber 1.0 sind nur optionale Felder.
+
+### Menüs, Tasten, Ziehen
+
+| Funktion | Plugin | Verhalten in Keel |
+|---|---|---|
+| Menüleiste | ergibt sich aus Seiten und Befehlen | Menü „Plugins“ mit einem Untermenü je Plugin; unter Windows in der Titelleiste |
+| Tastenkürzel | `Item::new(..).shortcut("secondary-shift-u")` | gilt in Keels Fenster; braucht Cmd oder Strg; was Keel oder ein Eingabefeld schon belegt, wird nicht vergeben und beim Anmelden gemeldet |
+| Kontextmenü | `.menu(Einträge, Msg)` an Box, Text, Tabelle | bei Tabellen mit dem Schlüssel der Zeile |
+| Ziehen und Ablegen | `.draggable(Schlüssel)`, `.on_drop(Msg)` | nur innerhalb desselben Plugins |
+| Dateien von außen | `.on_drop_files(Msg)` | Keel fügt sie dann nicht als Repository hinzu |
+| Tasten an einer Box | `.on_key(Msg)` | solange die Box den Fokus hat |
+
+### Komponenten
+
+- Erzeugt: alles, was sich aus dem Quelltext ergibt, auch Komponenten mit eigenen Kindtypen (`radio_group`, `tab_bar`, `stepper`, `accordion`, Teile der Tabelle und weitere).
+- Von Hand: `table`, `input`, `select`, `number_input`, `textarea`, `editor`, `slider`, `color_picker`, `color_select`, `date_picker`, `calendar`, `time_field`, `otp_input`, `combobox`, `list`, `tree`, `diff`, `carousel`, `dropdown_button`, `popover`, `description_list`, `kbd`, `message_scroller`, `questionnaire`.
+- Ausgelassen (Gründe in `keel-ui-codegen/report.txt`): `Command` (Befehle gehen in Keels Kommandozentrale), Spracheingabe (braucht das Mikrofon), Zubehör des Editors, `Sheet` und `AlertDialog` (dafür gibt es den Dialog), Teile von Keels Fenster (Titelleiste, Sidebar, Einstellungen) und Zeichenbausteine.
+
+Die von Hand geschriebenen Komponenten gelten als experimentell: Der Generator prüft ihre Eigenschaften nicht.
+
+### Abweichungen vom Entwurf
+
+- Grenzen gegen ein Plugin, das überschwemmt: Gespeicherte Daten werden höchstens einmal pro Sekunde geschrieben (beim Beenden, Entfernen und Neustart sofort), höchstens 5 Hinweise je 10 Sekunden, und ein Plugin, das seine Eingabe nicht liest (1024 Nachrichten warten), wird gestoppt.
+- Tastenkürzel, die Keel oder ein Eingabefeld schon belegt, werden bei jeder Anmeldung entfernt und einmal gemeldet.
+- Ereignisse tragen ID und Name statt der Nachricht; Zusatztasten und Klickzahl werden nicht übertragen.
+- Ein Programm, das erneut hinzugefügt wird, bekommt seine alte ID und damit seine Daten. Entfernen löscht weder Programm noch Daten.
 
 ## Verworfen
 

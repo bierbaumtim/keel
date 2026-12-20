@@ -11,6 +11,9 @@ path = "src/main.rs"
 [dependencies]
 keel-git = { path = "../keel-git" }
 keel-dotnet = { path = "../keel-dotnet" }
+keel-plugin-protocol = { path = "../keel-plugin-protocol" }
+keel-process = { path = "../keel-process" }
+jiff = "1"
 gpui-kit = { version = "=1.0.0", features = ["tree-sitter-languages"] }
 lsp-types = "0.97"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
@@ -29,4 +32,5 @@ toml = "1"
 embed-resource = "3"
 
 [dev-dependencies]
+keel-plugin-sdk = { path = "../keel-plugin-sdk" }
 gpui-kit = { version = "=1.0.0", features = ["test-support"] }

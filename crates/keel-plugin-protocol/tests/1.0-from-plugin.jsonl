@@ -1,0 +1,9 @@
+{"type":"register","protocol":"1.0","name":"Demo","commands":[{"id":"count","title":"Count"}],"pages":[{"id":"notes","title":"Notes"}]}
+{"type":"view","surface":"notes","tree":{"id":"~","kind":"v_flex","style":{"gap":{"width":"8px","height":"8px"}},"children":[{"id":"add","kind":"button","props":{"label":"Add","variant":"primary"},"events":["on_click"]}]}}
+{"type":"view","surface":"dialog","title":"New","ok":"Save","tree":{"id":"name","kind":"input","props":{"value":""},"events":["on_change"]}}
+{"type":"patch","surface":"notes","patches":[{"op":"update","node":{"id":"add","kind":"button","props":{"label":"Add one"}}},{"op":"replace","id":"add","node":{"id":"add","kind":"spinner"}}]}
+{"type":"close_dialog"}
+{"type":"save","data":[["milk","red"]]}
+{"type":"notify","level":"error","text":"no"}
+{"type":"open_page","page":"notes"}
+{"type":"open_repo","path":"/r"}

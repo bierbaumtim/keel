@@ -1,0 +1,739 @@
+//! The plugins the user added: starting them, what they add to the window, and
+//! their page in the settings.
+
+#[cfg(test)]
+#[path = "../../../keel-plugin-sdk/examples/demo.rs"]
+mod demo;
+pub(super) mod menus;
+mod surface;
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use gpui_kit::component::button::Button;
+use gpui_kit::component::dialog::Dialog;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::setting::{SettingField, SettingGroup, SettingItem, SettingPage};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::*;
+use keel_plugin_protocol::{DIALOG, FromPlugin, Item, Level, ToPlugin, VERSION, compatible};
+use rust_i18n::t;
+use serde_json::Value;
+
+use self::surface::{Surface, SurfaceEvent, dialog_button};
+use super::Keel;
+use super::modal::{action, frame};
+use super::style::{Lucide, nothing, waiting};
+use crate::config::{PluginEntry, Tab};
+use crate::plugin::{self, Output, Process};
+
+/// How long a plugin has to say who it is.
+const HELLO: Duration = Duration::from_secs(10);
+
+/// A plugin that saves often is written to disk this seldom.
+const SAVE_EVERY: Duration = Duration::from_secs(1);
+
+/// How many toasts a plugin may show in `TOAST_SPAN`.
+const TOASTS: usize = 5;
+const TOAST_SPAN: Duration = Duration::from_secs(10);
+
+type Shown = (Entity<Surface>, Subscription);
+
+struct PluginDialog {
+    title: String,
+    ok: Option<String>,
+    surface: Shown,
+    /// OK was pressed and the plugin has not answered.
+    waiting: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Loaded {
+    /// Empty until it has said who it is.
+    name: String,
+    commands: Vec<Item>,
+    pages: Vec<Item>,
+    process: Option<Process>,
+    surfaces: HashMap<String, Shown>,
+    dialog: Option<PluginDialog>,
+    error: Option<String>,
+    /// Reads what it says; dropped with the run it belongs to.
+    reading: Option<Task<()>>,
+    /// Gives up if it does not say who it is; dropped with its run too.
+    hello: Option<Task<()>>,
+    /// The newest data it asked to save, until it is written.
+    pending_save: Option<Value>,
+    saver: Option<Task<()>>,
+    /// The start of the span its toasts are counted in, and how many it had.
+    toasted: Option<(Instant, usize)>,
+    /// Shortcuts already reported as unusable, so that each is said once.
+    refused: Vec<String>,
+}
+
+impl Loaded {
+    fn may_toast(&mut self) -> bool {
+        let now = Instant::now();
+        match &mut self.toasted {
+            Some((since, count)) if now.duration_since(*since) < TOAST_SPAN => {
+                *count += 1;
+                *count <= TOASTS
+            }
+            _ => {
+                self.toasted = Some((now, 1));
+                true
+            }
+        }
+    }
+}
+
+impl Keel {
+    pub(super) fn start_plugins(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self
+            .config
+            .plugins
+            .iter()
+            .filter(|entry| entry.enabled)
+            .map(|entry| entry.id.clone())
+            .collect();
+        for id in ids {
+            self.start_plugin(&id, cx);
+        }
+    }
+
+    fn start_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
+        // What the run before asked to save is not lost to this one.
+        self.flush_save(id);
+        let Some(entry) = self.config.plugins.iter().find(|entry| entry.id == id) else {
+            return;
+        };
+        let Some(setup) = &self.setup else { return };
+        let mut command = Command::new(&entry.program);
+        if let Some(folder) = entry.program.parent() {
+            command.current_dir(folder);
+        }
+        let mut loaded = Loaded::default();
+        match Process::start(command, &setup.env) {
+            Err(error) => {
+                loaded.error = Some(t!("plugin_start_failed", error = error).into());
+            }
+            Ok((process, outputs)) => {
+                process.send(ToPlugin::Hello {
+                    protocol: VERSION.into(),
+                    language: rust_i18n::locale().to_string(),
+                });
+                loaded.process = Some(process);
+                let id = id.to_owned();
+                loaded.reading = Some(cx.spawn(async move |this, cx| {
+                    while let Ok(output) = outputs.recv().await {
+                        let taken = this.update(cx, |this, cx| this.plugin_output(&id, output, cx));
+                        if taken.is_err() {
+                            break;
+                        }
+                    }
+                }));
+            }
+        }
+        let waited = id.to_owned();
+        loaded.hello = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(HELLO).await;
+            this.update(cx, |this, cx| {
+                if let Some(loaded) = this.plugins.get_mut(&waited)
+                    && loaded.name.is_empty()
+                    && loaded.process.is_some()
+                {
+                    loaded.process = None;
+                    loaded.reading = None;
+                    loaded.error = Some(t!("plugin_no_answer").into());
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+        self.plugins.insert(id.to_owned(), loaded);
+        cx.notify();
+    }
+
+    fn stop_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.flush_save(id);
+        self.plugins.remove(id);
+        self.set_menus(cx);
+        cx.notify();
+    }
+
+    /// Also waits for them to be gone, for quitting.
+    pub(super) fn stop_plugins_now(&mut self) {
+        let ids: Vec<String> = self.plugins.keys().cloned().collect();
+        for id in ids {
+            self.flush_save(&id);
+        }
+        for loaded in self.plugins.values_mut() {
+            if let Some(process) = &mut loaded.process {
+                process.stop_now();
+            }
+        }
+    }
+
+    /// Writes what the plugin asked to save and has not been written yet.
+    fn flush_save(&mut self, id: &str) {
+        let Some(loaded) = self.plugins.get_mut(id) else {
+            return;
+        };
+        loaded.saver = None;
+        let Some(data) = loaded.pending_save.take() else {
+            return;
+        };
+        let saved = match &self.config_path {
+            Some(config) => plugin::save_data(config, id, &data),
+            None => Err(t!("plugin_no_config").into()),
+        };
+        if let Err(error) = saved {
+            self.plugin_error(id, t!("plugin_save_failed", error = error).into());
+        }
+    }
+
+    fn plugin_name(&self, id: &str) -> String {
+        match self.plugins.get(id) {
+            Some(loaded) if !loaded.name.is_empty() => loaded.name.clone(),
+            _ => id.to_owned(),
+        }
+    }
+
+    fn plugin_error(&mut self, id: &str, text: String) {
+        let name = self.plugin_name(id);
+        self.toasts.push(Notification::error(text).title(name));
+    }
+
+    fn plugin_output(&mut self, id: &str, output: Output, cx: &mut Context<Self>) {
+        let Some(loaded) = self.plugins.get_mut(id) else {
+            return;
+        };
+        // Stopped by Keel, which has said why.
+        if loaded.process.is_none() {
+            return;
+        }
+        match output {
+            Output::Unreadable => {
+                loaded.error = Some(t!("plugin_unreadable").into());
+            }
+            Output::Exited(complaints) => {
+                self.flush_save(id);
+                let Some(loaded) = self.plugins.get_mut(id) else {
+                    return;
+                };
+                loaded.process = None;
+                loaded.surfaces.clear();
+                loaded.dialog = None;
+                let text: String = t!("plugin_exited", output = complaints).into();
+                loaded.error = Some(text.clone());
+                self.plugin_error(id, text);
+                self.set_menus(cx);
+            }
+            Output::Message(message) => {
+                // One bad line does not stay on a plugin that goes on working.
+                if loaded.error.as_deref() == Some(&*t!("plugin_unreadable")) {
+                    loaded.error = None;
+                }
+                // Anything it says answers the OK button.
+                if let Some(dialog) = &mut loaded.dialog {
+                    dialog.waiting = false;
+                }
+                self.plugin_message(id, message, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn plugin_message(&mut self, id: &str, message: FromPlugin, cx: &mut Context<Self>) {
+        let Some(loaded) = self.plugins.get_mut(id) else {
+            return;
+        };
+        let registered = matches!(message, FromPlugin::Register { .. });
+        let mut unusable = Vec::new();
+        match message {
+            FromPlugin::Register {
+                protocol,
+                name,
+                commands,
+                pages,
+            } => {
+                let first = loaded.name.is_empty();
+                let mut commands = commands;
+                // Keys Keel or a text field uses are not given away, on any
+                // registration; each is reported once.
+                for item in &mut commands {
+                    let Some(keys) = item.shortcut.clone() else {
+                        continue;
+                    };
+                    if let Some(text) = menus::unusable(&keys, cx) {
+                        item.shortcut = None;
+                        if loaded.refused.len() < 64 && !loaded.refused.contains(&keys) {
+                            loaded.refused.push(keys);
+                            unusable.push(text);
+                        }
+                    }
+                }
+                if !compatible(&protocol) {
+                    loaded.process = None;
+                    loaded.reading = None;
+                    let text: String =
+                        t!("plugin_version", theirs = protocol, ours = VERSION).into();
+                    loaded.error = Some(text.clone());
+                    self.plugin_error(id, text);
+                    return;
+                }
+                loaded.name = if name.is_empty() { id.to_owned() } else { name };
+                loaded.commands = commands;
+                loaded.pages = pages;
+                if first {
+                    let data = match &self.config_path {
+                        Some(config) => plugin::load_data(config, id),
+                        None => Ok(Value::Null),
+                    };
+                    match data {
+                        Ok(data) => {
+                            if let Some(process) = &loaded.process {
+                                process.send(ToPlugin::Ready { data });
+                            }
+                        }
+                        // Going on would replace the data with none.
+                        Err(error) => {
+                            loaded.process = None;
+                            loaded.reading = None;
+                            let text: String = t!("plugin_data_failed", error = error).into();
+                            loaded.error = Some(text.clone());
+                            self.plugin_error(id, text);
+                        }
+                    }
+                }
+            }
+            FromPlugin::View {
+                surface,
+                title,
+                ok,
+                tree,
+            } => {
+                if surface == DIALOG {
+                    let shown = match loaded.dialog.take() {
+                        Some(dialog) => dialog.surface,
+                        None => Self::new_surface(id, DIALOG, cx),
+                    };
+                    shown.0.update(cx, |surface, cx| surface.set_tree(tree, cx));
+                    if let Some(loaded) = self.plugins.get_mut(id) {
+                        loaded.dialog = Some(PluginDialog {
+                            title,
+                            ok,
+                            surface: shown,
+                            waiting: false,
+                        });
+                    }
+                } else if let Some((shown, _)) = loaded.surfaces.get(&surface) {
+                    shown.update(cx, |surface, cx| surface.set_tree(tree, cx));
+                }
+            }
+            FromPlugin::Patch { surface, patches } => {
+                let shown = if surface == DIALOG {
+                    loaded.dialog.as_ref().map(|dialog| &dialog.surface)
+                } else {
+                    loaded.surfaces.get(&surface)
+                };
+                // A dialog the user closed, or a tab never shown: nothing to do.
+                if let Some((shown, _)) = shown
+                    && !shown.update(cx, |surface, cx| surface.patch(patches, cx))
+                {
+                    loaded.error = Some(t!("plugin_bad_patch").into());
+                }
+            }
+            FromPlugin::CloseDialog => loaded.dialog = None,
+            FromPlugin::Save { data } => {
+                // Only the newest is written, when the pause is over.
+                loaded.pending_save = Some(data);
+                if loaded.saver.is_none() {
+                    let id = id.to_owned();
+                    loaded.saver = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(SAVE_EVERY).await;
+                        this.update(cx, |this, _| this.flush_save(&id)).ok();
+                    }));
+                }
+            }
+            FromPlugin::Notify { level, text } => {
+                if !loaded.may_toast() {
+                    return;
+                }
+                let toast = match level {
+                    Level::Success => Notification::success(text),
+                    Level::Error => Notification::error(text),
+                    Level::Info => Notification::info(text),
+                };
+                let name = self.plugin_name(id);
+                self.toasts.push(toast.title(name));
+            }
+            FromPlugin::OpenPage { page } => {
+                if loaded.pages.iter().any(|item| item.id == page) {
+                    self.plugin_opens.push(Tab::Plugin {
+                        plugin: id.to_owned(),
+                        page,
+                    });
+                }
+            }
+            FromPlugin::OpenRepo { path } => {
+                let path = PathBuf::from(path);
+                if self.rows.iter().any(|row| row.entry.path == path) {
+                    self.plugin_opens.push(Tab::Repo(path));
+                }
+            }
+            FromPlugin::Unknown => {}
+        }
+        for text in unusable {
+            self.plugin_error(id, text);
+        }
+        if registered {
+            self.set_menus(cx);
+        }
+    }
+
+    fn new_surface(id: &str, name: &str, cx: &mut Context<Self>) -> Shown {
+        let surface = cx.new(|_| Surface::new(id.to_owned()));
+        let (id, name) = (id.to_owned(), name.to_owned());
+        let events = cx.subscribe(&surface, move |this, _, event: &SurfaceEvent, cx| {
+            this.plugin_send(
+                &id,
+                ToPlugin::Event {
+                    surface: name.clone(),
+                    node: event.node.clone(),
+                    name: event.name.into(),
+                    value: event.value.clone(),
+                },
+                cx,
+            );
+        });
+        (surface, events)
+    }
+
+    /// A plugin that does not read what is sent is stopped, not waited for.
+    fn plugin_send(&mut self, id: &str, message: ToPlugin, cx: &mut Context<Self>) {
+        let Some(loaded) = self.plugins.get_mut(id) else {
+            return;
+        };
+        let Some(process) = &loaded.process else {
+            return;
+        };
+        process.send(message);
+        if process.is_stuck() {
+            loaded.process = None;
+            loaded.reading = None;
+            let text: String = t!("plugin_stuck").into();
+            loaded.error = Some(text.clone());
+            self.plugin_error(id, text);
+            self.set_menus(cx);
+            cx.notify();
+        }
+    }
+
+    /// The content of a plugin's tab.
+    pub(super) fn plugin_page(
+        &mut self,
+        id: &str,
+        page: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(loaded) = self.plugins.get_mut(id) else {
+            return match self.setup {
+                Some(_) => nothing(Lucide::Plug, t!("plugin_off")).into_any_element(),
+                None => waiting(t!("loading_env"), cx).into_any_element(),
+            };
+        };
+        if loaded.process.is_none() {
+            let error = loaded.error.clone().unwrap_or_default();
+            let id = id.to_owned();
+            return v_flex()
+                .size_full()
+                .gap_2()
+                .items_center()
+                .justify_center()
+                .child(error)
+                .child(
+                    Button::new("restart-plugin")
+                        .label(t!("restart_plugin").to_string())
+                        .on_click(cx.listener(move |this, _, _, cx| this.start_plugin(&id, cx))),
+                )
+                .into_any_element();
+        }
+        if !loaded.pages.iter().any(|item| item.id == page) {
+            return waiting(t!("plugin_starting"), cx).into_any_element();
+        }
+        if !loaded.surfaces.contains_key(page) {
+            let shown = Self::new_surface(id, page, cx);
+            if let Some(loaded) = self.plugins.get_mut(id) {
+                loaded.surfaces.insert(page.to_owned(), shown);
+            }
+            self.plugin_send(id, ToPlugin::Show { page: page.into() }, cx);
+        }
+        let surface = self.plugins[id].surfaces[page].0.clone();
+        div()
+            .id("plugin-page")
+            .size_full()
+            .overflow_y_scroll()
+            .p_2()
+            .child(surface)
+            .into_any_element()
+    }
+
+    pub(super) fn plugin_title(&self, id: &str, page: &str) -> String {
+        self.plugins
+            .get(id)
+            .and_then(|loaded| loaded.pages.iter().find(|item| item.id == page))
+            .map_or_else(|| page.to_owned(), |item| item.title.clone())
+    }
+
+    /// Each page of each running plugin, for the sidebar and command center.
+    pub(super) fn plugin_pages(&self) -> Vec<(String, Tab)> {
+        self.plugins
+            .iter()
+            .flat_map(|(id, loaded)| {
+                loaded.pages.iter().map(move |item| {
+                    let tab = Tab::Plugin {
+                        plugin: id.clone(),
+                        page: item.id.clone(),
+                    };
+                    (item.title.clone(), tab)
+                })
+            })
+            .collect()
+    }
+
+    /// Title, plugin and command of each command of a running plugin.
+    pub(super) fn plugin_commands(&self) -> Vec<(String, String, String)> {
+        self.plugins
+            .iter()
+            .filter(|(_, loaded)| loaded.process.is_some())
+            .flat_map(|(id, loaded)| {
+                loaded
+                    .commands
+                    .iter()
+                    .map(move |item| (item.title.clone(), id.clone(), item.id.clone()))
+            })
+            .collect()
+    }
+
+    pub(super) fn plugin_command(&mut self, id: &str, command: String, cx: &mut Context<Self>) {
+        self.plugin_send(id, ToPlugin::Command { command }, cx);
+    }
+
+    pub(super) fn plugin_dialogs(&self) -> impl Iterator<Item = &String> {
+        self.plugins
+            .iter()
+            .filter(|(_, loaded)| loaded.dialog.is_some())
+            .map(|(id, _)| id)
+    }
+
+    pub(super) fn plugin_dialog(
+        &mut self,
+        id: &str,
+        dialog: Dialog,
+        cx: &mut Context<Self>,
+    ) -> Dialog {
+        let Some(shown) = self.plugins.get(id).and_then(|l| l.dialog.as_ref()) else {
+            return dialog;
+        };
+        let (title, ok, waiting) = (shown.title.clone(), shown.ok.clone(), shown.waiting);
+        let body = shown.surface.0.clone();
+        let cancel = {
+            let id = id.to_owned();
+            move |this: &mut Self, cx: &mut Context<Self>| this.cancel_plugin_dialog(&id, cx)
+        };
+        let dismiss = cancel.clone();
+        let mut actions = vec![action(
+            dialog_button("plugin-cancel", t!("cancel").into(), false),
+            false,
+            move |this: &mut Self, _, cx| dismiss(this, cx),
+            cx,
+        )];
+        if let Some(label) = ok {
+            let id = id.to_owned();
+            actions.push(action(
+                dialog_button("plugin-ok", label, true).loading(waiting),
+                waiting,
+                move |this: &mut Self, _, cx| this.confirm_plugin_dialog(&id, cx),
+                cx,
+            ));
+        }
+        let body = div()
+            .id("plugin-dialog")
+            .max_h(px(480.))
+            .overflow_y_scroll()
+            .child(body);
+        frame(dialog, title, body, actions, cancel, cx)
+    }
+
+    /// Closed here at once, so that a plugin that hangs cannot hold it open.
+    fn cancel_plugin_dialog(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(loaded) = self.plugins.get_mut(id) {
+            loaded.dialog = None;
+        }
+        self.plugin_send(id, dialog_event("cancel"), cx);
+        cx.notify();
+    }
+
+    fn confirm_plugin_dialog(&mut self, id: &str, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.plugins.get_mut(id).and_then(|l| l.dialog.as_mut()) {
+            dialog.waiting = true;
+        }
+        self.plugin_send(id, dialog_event("ok"), cx);
+        cx.notify();
+    }
+
+    fn add_plugins(&mut self, programs: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for program in programs {
+            if self.config.plugins.iter().any(|p| p.program == program) {
+                continue;
+            }
+            // A program added again gets its old id, and with it its data.
+            let id = plugin::new_id(&program, |id| {
+                self.config.plugins.iter().any(|p| p.id == id)
+            });
+            self.config.plugins.push(PluginEntry {
+                id: id.clone(),
+                program,
+                enabled: true,
+            });
+            self.save();
+            self.start_plugin(&id, cx);
+        }
+    }
+
+    fn pick_plugin(&mut self, cx: &mut Context<Self>) {
+        let paths = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return Ok(());
+            };
+            this.update(cx, |this, cx| this.add_plugins(paths, cx))
+        })
+        .detach();
+    }
+
+    fn enable_plugin(&mut self, id: &str, enabled: bool, cx: &mut Context<Self>) {
+        if let Some(entry) = self.config.plugins.iter_mut().find(|p| p.id == id) {
+            entry.enabled = enabled;
+        }
+        self.save();
+        if enabled {
+            self.start_plugin(id, cx);
+        } else {
+            self.stop_plugin(id, cx);
+        }
+    }
+
+    /// Takes it out of the list; neither the program nor its data is deleted.
+    fn remove_plugin(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_plugin(id, cx);
+        while let Some(at) = self
+            .tabs
+            .iter()
+            .position(|tab| matches!(tab, Tab::Plugin { plugin, .. } if plugin == id))
+        {
+            self.close_tab(at, window, cx);
+        }
+        self.config.plugins.retain(|p| p.id != id);
+        self.save();
+        cx.notify();
+    }
+
+    fn plugin_item(entry: &PluginEntry, status: String, cx: &mut Context<Self>) -> SettingItem {
+        let keel = cx.weak_entity();
+        let (id, enabled) = (entry.id.clone(), entry.enabled);
+        let control = SettingField::render(move |_, _, _| {
+            let button = |name: &'static str, label: String| {
+                Button::new(SharedString::from(format!("{name} {id}")))
+                    .small()
+                    .label(label)
+            };
+            let (toggle, restart, remove) = (keel.clone(), keel.clone(), keel.clone());
+            let (of_toggle, of_restart, of_remove) = (id.clone(), id.clone(), id.clone());
+            h_flex()
+                .gap_2()
+                .child(
+                    Switch::new(SharedString::from(format!("enabled {id}")))
+                        .checked(enabled)
+                        .on_click(move |on: &bool, _, cx| {
+                            let on = *on;
+                            let _ = toggle
+                                .update(cx, |this, cx| this.enable_plugin(&of_toggle, on, cx));
+                        }),
+                )
+                .child(
+                    button("restart", t!("restart_plugin").into())
+                        .disabled(!enabled)
+                        .on_click(move |_, _, cx| {
+                            let _ =
+                                restart.update(cx, |this, cx| this.start_plugin(&of_restart, cx));
+                        }),
+                )
+                .child(
+                    button("remove", t!("remove").into()).on_click(move |_, window, cx| {
+                        let _ = remove
+                            .update(cx, |this, cx| this.remove_plugin(&of_remove, window, cx));
+                    }),
+                )
+        });
+        let title = Path::new(&entry.program)
+            .file_name()
+            .map_or_else(|| entry.id.clone(), |n| n.to_string_lossy().into_owned());
+        SettingItem::new(title, control)
+            .description(format!("{}\n{status}", entry.program.display()))
+    }
+
+    pub(super) fn plugin_settings(&self, cx: &mut Context<Self>) -> SettingPage {
+        let entries = self.config.plugins.clone();
+        let mut items: Vec<SettingItem> = entries
+            .iter()
+            .map(|entry| {
+                let status = match self.plugins.get(&entry.id) {
+                    Some(Loaded {
+                        error: Some(error), ..
+                    }) => error.clone(),
+                    Some(loaded) if !loaded.name.is_empty() => {
+                        t!("plugin_running", name = loaded.name).into()
+                    }
+                    Some(_) => t!("plugin_starting").into(),
+                    None => t!("plugin_stopped").into(),
+                };
+                Self::plugin_item(entry, status, cx)
+            })
+            .collect();
+        let keel = cx.weak_entity();
+        let add = SettingField::render(move |_, _, _| {
+            let keel = keel.clone();
+            Button::new("add-plugin")
+                .small()
+                .label(t!("add_plugin").to_string())
+                .on_click(move |_, _, cx| {
+                    let _ = keel.update(cx, |this, cx| this.pick_plugin(cx));
+                })
+        });
+        items.push(
+            SettingItem::new(t!("plugins").to_string(), add)
+                .description(t!("plugin_trust").to_string()),
+        );
+        SettingPage::new(t!("plugins").to_string()).group(SettingGroup::new().items(items))
+    }
+}
+
+fn dialog_event(name: &str) -> ToPlugin {
+    ToPlugin::Event {
+        surface: DIALOG.into(),
+        node: String::new(),
+        name: name.into(),
+        value: Value::Null,
+    }
+}

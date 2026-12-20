@@ -1,0 +1,274 @@
+//! A running plugin and its stored data. No UI here.
+
+use std::collections::VecDeque;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, BufRead, BufReader, Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use keel_plugin_protocol::{FromPlugin, MAX_LINE, ToPlugin};
+use serde_json::Value;
+
+/// How long a plugin has to leave before it is killed.
+const GRACE: Duration = Duration::from_secs(2);
+
+/// Messages waiting to be written to a plugin. A plugin that reads slower than
+/// this has stopped.
+const QUEUE: usize = 1024;
+
+/// Lines of stderr kept to explain why a plugin ended.
+const COMPLAINTS: usize = 20;
+
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // Few at a time, and moved at once.
+pub enum Output {
+    Message(FromPlugin),
+    /// A line that is no message.
+    Unreadable,
+    /// It ended; with what it wrote to stderr last.
+    Exited(String),
+}
+
+pub struct Process {
+    child: Option<Child>,
+    input: SyncSender<ToPlugin>,
+    /// The queue to it ran full.
+    stuck: Arc<AtomicBool>,
+}
+
+impl Process {
+    /// Starts the program. Nothing here blocks on it: what is sent is written,
+    /// and what it says is read, by threads.
+    pub fn start(
+        mut command: Command,
+        env: &[(OsString, OsString)],
+    ) -> io::Result<(Self, async_channel::Receiver<Output>)> {
+        command.stdin(Stdio::piped());
+        command.stdout(Stdio::piped());
+        command.stderr(Stdio::piped());
+        command.envs(env.iter().map(|(key, value)| (key, value)));
+        keel_process::isolate(&mut command);
+        let mut child = command.spawn()?;
+        let (mut stdin, stdout, stderr) =
+            match (child.stdin.take(), child.stdout.take(), child.stderr.take()) {
+                (Some(i), Some(o), Some(e)) => (i, o, e),
+                _ => return Err(io::Error::other("no pipes")),
+            };
+
+        let (input, messages) = mpsc::sync_channel::<ToPlugin>(QUEUE);
+        thread::spawn(move || {
+            for message in messages {
+                let Ok(mut line) = serde_json::to_vec(&message) else {
+                    continue;
+                };
+                line.push(b'\n');
+                if stdin.write_all(&line).and_then(|()| stdin.flush()).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let complaints = Arc::new(Mutex::new(VecDeque::new()));
+        let kept = complaints.clone();
+        let errors = thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut line = Vec::new();
+            // Bounded, so that a plugin cannot fill the memory with one line.
+            while matches!(reader.by_ref().take(4096).read_until(b'\n', &mut line), Ok(n) if n > 0)
+            {
+                let mut kept = kept.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                kept.push_back(String::from_utf8_lossy(&line).trim_end().to_owned());
+                if kept.len() > COMPLAINTS {
+                    kept.pop_front();
+                }
+                line.clear();
+            }
+        });
+
+        // Bounded: a plugin that floods waits for the UI.
+        let (sender, receiver) = async_channel::bounded(64);
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                let read = reader
+                    .by_ref()
+                    .take(MAX_LINE as u64)
+                    .read_until(b'\n', &mut line);
+                if !matches!(read, Ok(n) if n > 0) {
+                    break;
+                }
+                let output =
+                    serde_json::from_slice(&line).map_or(Output::Unreadable, Output::Message);
+                if sender.send_blocking(output).is_err() {
+                    return;
+                }
+            }
+            let _ = errors.join();
+            let complaints = complaints
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let text = Vec::from_iter(complaints.iter().cloned()).join("\n");
+            let _ = sender.send_blocking(Output::Exited(text));
+        });
+
+        let child = Some(child);
+        let stuck = Arc::default();
+        Ok((
+            Self {
+                child,
+                input,
+                stuck,
+            },
+            receiver,
+        ))
+    }
+
+    /// Never waits. If the plugin does not read what is sent, [`Self::is_stuck`]
+    /// says so, and the message is lost with it.
+    pub fn send(&self, message: ToPlugin) {
+        // A plugin that is gone says so through its output.
+        if let Err(TrySendError::Full(_)) = self.input.try_send(message) {
+            self.stuck.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn is_stuck(&self) -> bool {
+        self.stuck.load(Ordering::Relaxed)
+    }
+
+    /// Stops it and waits, for quitting.
+    pub fn stop_now(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = keel_process::stop(&mut child, GRACE);
+        }
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            thread::spawn(move || keel_process::stop(&mut child, GRACE));
+        }
+    }
+}
+
+/// An id is part of a file name, so only these are taken.
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+/// The id for a plugin added now: its file name, apart from those in use.
+pub fn new_id(program: &Path, taken: impl Fn(&str) -> bool) -> String {
+    let stem = program.file_stem().unwrap_or_default().to_string_lossy();
+    let mut base: String = stem
+        .to_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(48)
+        .collect();
+    if !base.chars().any(|c| c.is_ascii_alphanumeric()) {
+        base = "plugin".into();
+    }
+    let mut id = base.clone();
+    let mut number = 2;
+    while taken(&id) {
+        id = format!("{base}-{number}");
+        number += 1;
+    }
+    id
+}
+
+fn data_file(config: &Path, id: &str) -> Result<PathBuf, String> {
+    if !valid_id(id) {
+        return Err(format!("invalid plugin id: {id}"));
+    }
+    Ok(config.with_file_name("plugins").join(format!("{id}.json")))
+}
+
+/// What the plugin saved; `Null` if it never did. A file that cannot be read is
+/// put aside, so that the next save does not remove it.
+pub fn load_data(config: &Path, id: &str) -> Result<Value, String> {
+    let path = data_file(config, id)?;
+    let error = match fs::read(&path) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(data) => return Ok(data),
+            Err(error) => error.to_string(),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Value::Null),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let aside = path.with_extension("json.broken");
+    let kept = match fs::rename(&path, &aside) {
+        Ok(()) => aside,
+        Err(_) => path,
+    };
+    Err(format!("{}: {error}", kept.display()))
+}
+
+pub fn save_data(config: &Path, id: &str, data: &Value) -> Result<(), String> {
+    let path = data_file(config, id)?;
+    let text = serde_json::to_string_pretty(data).map_err(|error| error.to_string())?;
+    crate::config::write(&path, &text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A plugin that never reads is noticed, and nothing waits for it.
+    #[cfg(unix)]
+    #[test]
+    fn notices_a_plugin_that_does_not_read() {
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        let (mut process, _outputs) = Process::start(command, &[]).unwrap();
+        let big = "x".repeat(200_000);
+        for _ in 0..(QUEUE + 8) {
+            process.send(ToPlugin::Command {
+                command: big.clone(),
+            });
+        }
+        assert!(process.is_stuck());
+        process.stop_now();
+    }
+
+    #[test]
+    fn keeps_the_data_of_each_plugin_apart() {
+        let dir = std::env::temp_dir().join(format!("keel plugin data {}", std::process::id()));
+        let config = dir.join("config.toml");
+        assert_eq!(load_data(&config, "a").unwrap(), Value::Null);
+        save_data(&config, "a", &json!({"n": 1})).unwrap();
+        save_data(&config, "b", &json!(2)).unwrap();
+        assert_eq!(load_data(&config, "a").unwrap(), json!({"n": 1}));
+        assert_eq!(load_data(&config, "b").unwrap(), json!(2));
+        for id in ["", "..", "a/b", "A", "a.b"] {
+            assert!(save_data(&config, id, &json!(1)).is_err(), "{id}");
+        }
+        fs::write(dir.join("plugins/a.json"), "{half").unwrap();
+        assert!(load_data(&config, "a").is_err());
+        assert!(dir.join("plugins/a.json.broken").exists());
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(new_id(Path::new("/x/My Tool.exe"), |_| false), "my-tool");
+        assert_eq!(new_id(Path::new("/x/t"), |id| id == "t"), "t-2");
+        assert_eq!(new_id(Path::new("/x/..."), |_| false), "plugin");
+    }
+}

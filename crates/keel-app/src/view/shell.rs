@@ -359,6 +359,7 @@ impl Keel {
             Tab::Search => t!("search_all_title").into(),
             Tab::Activity => t!("activity").into(),
             Tab::Group(name) => name.clone(),
+            Tab::Plugin { plugin, page } => self.plugin_title(plugin, page),
             Tab::Server(path) => self.server_name(path),
             Tab::Repo(path) => path
                 .file_name()
@@ -408,6 +409,11 @@ impl Keel {
                         this.open_palette(window, cx);
                     })),
             );
+        let menu = menu.children(
+            self.plugin_pages()
+                .into_iter()
+                .map(|(title, tab)| entry(title, IconName::LayoutDashboard, tab)),
+        );
         let collapsed = self.config.repos_collapsed;
         let header = SidebarMenuItem::new(t!("repositories").to_string())
             .cursor_pointer()
@@ -668,17 +674,24 @@ impl Keel {
                 .justify_between()
                 .pr_2()
                 .child(
-                    h_flex().gap_2().children(brand).child(
-                        div()
-                            .id("sidebar-toggle")
+                    h_flex()
+                        .gap_2()
+                        .children(brand)
+                        .children(self.menu_bar.clone().map(|bar| {
                             // Or Windows takes the press to move the window.
-                            .occlude()
-                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                this.peek
-                                    .update(cx, |peek, cx| peek.hover(*hovered && hidden, cx));
-                            }))
-                            .child(toggle),
-                    ),
+                            div().occlude().child(bar)
+                        }))
+                        .child(
+                            div()
+                                .id("sidebar-toggle")
+                                // Or Windows takes the press to move the window.
+                                .occlude()
+                                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                    this.peek
+                                        .update(cx, |peek, cx| peek.hover(*hovered && hidden, cx));
+                                }))
+                                .child(toggle),
+                        ),
                 )
                 .child(
                     h_flex()
@@ -900,6 +913,17 @@ impl Render for Keel {
         let asking = self.modals.iter().any(|(m, _)| *m == Modal::Passphrase);
         self.ensure_passphrase_field(asking, window, cx);
         self.sync_modals(window, cx);
+        if !self.plugin_opens.is_empty() {
+            let tabs = std::mem::take(&mut self.plugin_opens);
+            let keel = cx.weak_entity();
+            window.defer(cx, move |window, cx| {
+                let _ = keel.update(cx, |this, cx| {
+                    for tab in tabs {
+                        this.open_tab(tab, window, cx);
+                    }
+                });
+            });
+        }
         if !self.toasts.is_empty() {
             let toasts = std::mem::take(&mut self.toasts);
             window.defer(cx, move |window, cx| {
@@ -932,6 +956,10 @@ impl Render for Keel {
                     }
                     None => waiting(t!("loading_env"), cx).into_any_element(),
                 }
+            }
+            Some(Tab::Plugin { plugin, page }) => {
+                let (plugin, page) = (plugin.clone(), page.clone());
+                self.plugin_page(&plugin, &page, cx)
             }
             Some(Tab::Repo(path)) => {
                 let path = path.clone();

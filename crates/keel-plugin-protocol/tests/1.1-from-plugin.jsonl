@@ -1,0 +1,2 @@
+{"type":"register","protocol":"1.1","name":"Demo","commands":[{"id":"count","title":"Count","shortcut":"secondary-shift-u"}],"pages":[]}
+{"type":"view","surface":"notes","tree":{"id":"~","kind":"div","drag":"a","menu":[{"id":"x","title":"X","disabled":true},{}],"events":["on_menu","on_drop","on_drop_files","on_key"]}}

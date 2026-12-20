@@ -1,0 +1,778 @@
+//! A real plugin process, run by the app: this test binary started again, as
+//! the example plugin of the SDK.
+
+// The tests that start one need a shell script, so their helpers are unused there.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
+use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};
+use keel_git::Git;
+use keel_plugin_protocol::{DIALOG, Node};
+use serde_json::{Value, json};
+
+use super::demo;
+use super::menus::Choose;
+use super::surface::SurfaceEvent;
+use crate::config::{Config, PluginEntry, Tab};
+use crate::view::tests::{isolation, wait};
+use crate::view::{Keel, Setup};
+
+const AS_PLUGIN: &str = "view::plugins::tests::as_plugin";
+
+/// Does nothing unless the tests below start it.
+#[test]
+fn as_plugin() {
+    if std::env::var_os("KEEL_TEST_PLUGIN").is_some() {
+        // The harness's own line is not finished yet.
+        println!();
+        demo::main().unwrap();
+        std::process::exit(0);
+    }
+}
+
+#[cfg(unix)]
+fn script(path: &std::path::Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+async fn open(
+    cx: &mut TestAppContext,
+    config: std::path::PathBuf,
+) -> (AnyWindowHandle, Entity<Keel>) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            let load = || {
+                let git = Git::new(isolation(), None);
+                let version = git.version();
+                Setup {
+                    git,
+                    env_read: true,
+                    env: vec![("KEEL_TEST_PLUGIN".into(), "1".into())],
+                    version,
+                }
+            };
+            cx.new(|cx| Keel::new(Some(config), load, window, cx))
+        })
+    })
+    .await
+    .unwrap()
+}
+
+fn find<'a>(node: &'a Node, id: &str) -> Option<&'a Node> {
+    if node.id == id {
+        return Some(node);
+    }
+    node.children.iter().find_map(|child| find(child, id))
+}
+
+/// A property of an element on a page, or in the dialog.
+fn property(keel: &Keel, cx: &gpui_kit::App, surface: &str, id: &str, name: &str) -> Option<Value> {
+    let loaded = keel.plugins.get("demo")?;
+    let shown = if surface == DIALOG {
+        &loaded.dialog.as_ref()?.surface
+    } else {
+        loaded.surfaces.get(surface)?
+    };
+    find(shown.0.read(cx).tree()?, id)?.props.get(name).cloned()
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn runs_a_plugin_with_a_page_a_dialog_and_stored_data(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = std::env::temp_dir().join(format!("keel plugin ui {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let program = root.join("demo");
+    let binary = std::env::current_exe().unwrap();
+    script(
+        &program,
+        &format!(
+            "exec '{}' {AS_PLUGIN} --exact --nocapture",
+            binary.display()
+        ),
+    );
+    let config = root.join("config.toml");
+    let tab = Tab::Plugin {
+        plugin: "demo".into(),
+        page: "notes".into(),
+    };
+    let saved = Config {
+        plugins: vec![PluginEntry {
+            id: "demo".into(),
+            program,
+            enabled: true,
+        }],
+        tabs: vec![tab.clone()],
+        ..Default::default()
+    };
+    saved.save(&config).unwrap();
+    let (window, view) = open(cx, config).await;
+    let frame = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+
+    wait(cx, &view, |keel| {
+        keel.plugin_title("demo", "notes") == "Notes"
+    });
+    assert_eq!(view.read_with(cx, |keel, _| keel.tabs.clone()), [tab]);
+    frame(cx);
+    let shows = |cx: &mut TestAppContext, surface: &str, id: &str, name: &str, wanted: Value| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            cx.run_until_parked();
+            let found = cx.update(|cx| property(view.read(cx), cx, surface, id, name));
+            if found.as_ref() == Some(&wanted) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{id}.{name}: {found:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        frame(cx);
+    };
+    shows(cx, "notes", "notes", "rows", json!([]));
+
+    // What an element reports, as if it had been used.
+    let used =
+        |cx: &mut TestAppContext, surface: &str, node: &str, name: &'static str, value: Value| {
+            view.update(cx, |keel, cx| {
+                let loaded = &keel.plugins["demo"];
+                let shown = if surface == DIALOG {
+                    &loaded.dialog.as_ref().unwrap().surface
+                } else {
+                    &loaded.surfaces[surface]
+                };
+                let node = node.to_owned();
+                shown
+                    .0
+                    .update(cx, |_, cx| cx.emit(SurfaceEvent { node, name, value }));
+            });
+            cx.run_until_parked();
+        };
+    let open_dialog = |keel: &Keel| keel.plugins["demo"].dialog.is_some();
+
+    used(cx, "notes", "add", "on_click", Value::Null);
+    wait(cx, &view, open_dialog);
+    frame(cx);
+    // Confirmed without a name: it stays and says why.
+    view.update(cx, |keel, cx| keel.confirm_plugin_dialog("demo", cx));
+    wait(cx, &view, |keel| {
+        keel.plugins["demo"]
+            .dialog
+            .as_ref()
+            .is_some_and(|d| !d.waiting)
+    });
+    frame(cx);
+    used(cx, DIALOG, "name", "on_change", "milk".into());
+    used(cx, DIALOG, "color", "on_change", "red".into());
+    view.update(cx, |keel, cx| keel.confirm_plugin_dialog("demo", cx));
+    wait(cx, &view, |keel| !open_dialog(keel));
+    shows(
+        cx,
+        "notes",
+        "notes",
+        "rows",
+        json!([{"key": "milk", "cells": ["milk", "red"]}]),
+    );
+    let data = root.join("plugins/demo.json");
+    // Written a moment after it asks, so that a plugin cannot keep the disk busy.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !data.exists() {
+        assert!(std::time::Instant::now() < deadline, "not saved");
+        // The test clock only moves when told to.
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        serde_json::from_slice::<Value>(&std::fs::read(&data).unwrap()).unwrap(),
+        json!([["milk", "red"]])
+    );
+
+    // Closed here without asking the plugin, and it does not come back.
+    used(cx, "notes", "add", "on_click", Value::Null);
+    wait(cx, &view, open_dialog);
+    frame(cx);
+    view.update(cx, |keel, cx| keel.cancel_plugin_dialog("demo", cx));
+    used(cx, "notes", "notes", "on_select", json!(["milk"]));
+    shows(cx, "notes", "remove", "disabled", json!(false));
+    assert!(!view.read_with(cx, |keel, _| open_dialog(keel)));
+
+    // Progress from a thread of the plugin arrives on its own.
+    used(cx, "notes", "work", "on_click", Value::Null);
+    shows(
+        cx,
+        "notes",
+        "log",
+        "lines",
+        json!(
+            (1..=5)
+                .map(|n| format!("step {n} of 5 done"))
+                .collect::<Vec<_>>()
+        ),
+    );
+
+    let commands = view.read_with(cx, |keel, _| keel.plugin_commands());
+    assert_eq!(commands.len(), 1);
+    // Its keys, pressed in Keel's window.
+    frame(cx);
+    cx.update_window(window, |_, window, cx| {
+        window.press("secondary-shift-u", cx)
+    })
+    .unwrap();
+    let mut log: Vec<String> = (1..=5).map(|n| format!("step {n} of 5 done")).collect();
+    log.push("1 notes".into());
+    shows(cx, "notes", "log", "lines", json!(log));
+
+    // From the menu bar: the command, and the page after its tab was closed.
+    let choose = |cx: &mut TestAppContext, id: &str, page: bool| {
+        let choice = Choose {
+            plugin: "demo".into(),
+            id: id.into(),
+            page,
+        };
+        cx.update(|cx| cx.dispatch_action(&choice));
+        frame(cx);
+    };
+    // The menu bar lists the plugin with what it adds.
+    cx.update(|cx| {
+        let menus = gpui_kit::component::GlobalState::global(cx).app_menus();
+        let named: Vec<_> = menus.iter().map(|menu| menu.name.to_string()).collect();
+        assert_eq!(named, ["Keel", "Plugins"]);
+    });
+    choose(cx, "count", false);
+    log.push("1 notes".into());
+    shows(cx, "notes", "log", "lines", json!(log));
+    view.update(cx, |keel, _| keel.tabs.clear());
+    choose(cx, "notes", true);
+    wait(cx, &view, |keel| keel.tabs.len() == 1);
+
+    // Every builder of the SDK names what Keel knows.
+    choose(cx, "gallery", true);
+    wait(cx, &view, |keel| {
+        let surface = keel.plugins["demo"].surfaces.get("gallery");
+        surface.is_some()
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let gallery = loop {
+        cx.run_until_parked();
+        let tree = view.read_with(cx, |keel, cx| {
+            keel.plugins["demo"].surfaces["gallery"]
+                .0
+                .read(cx)
+                .tree()
+                .cloned()
+        });
+        if let Some(tree) = tree {
+            break tree;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    check(&gallery);
+    frame(cx);
+    frame(cx);
+    // What is chosen comes back from the plugin.
+    used(cx, "gallery", "radios", "on_click", json!(0));
+    shows(cx, "gallery", "radios", "selected_index", json!(0));
+    used(cx, "gallery", "tabs", "on_click", json!(1));
+    shows(cx, "gallery", "tabs", "selected_index", json!(1));
+    used(cx, "gallery", "accordion", "on_toggle_click", json!([0]));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        cx.run_until_parked();
+        let open = view.read_with(cx, |keel, cx| {
+            let tree = keel.plugins["demo"].surfaces["gallery"].0.read(cx).tree();
+            let item = find(tree?, "accordion")?.children.first()?;
+            item.props.get("open").cloned()
+        });
+        if open == Some(json!(true)) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "open: {open:?}");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    choose(cx, "notes", true);
+    // Started again, it has its data back.
+    view.update(cx, |keel, cx| keel.start_plugin("demo", cx));
+    wait(cx, &view, |keel| {
+        keel.plugin_title("demo", "notes") == "Notes"
+    });
+    frame(cx);
+    shows(
+        cx,
+        "notes",
+        "notes",
+        "rows",
+        json!([{"key": "milk", "cells": ["milk", "red"]}]),
+    );
+    // Files dropped on the plugin are its own: Keel adds no repository.
+    let repositories = view.read_with(cx, |keel, _| keel.config.repos.len());
+    let dropped = root.join("dropped");
+    std::fs::create_dir(&dropped).unwrap();
+    frame(cx);
+    let position = cx
+        .update_window(window, |_, window, _| {
+            window.find("trash").bounds().center()
+        })
+        .unwrap();
+    let paths = gpui_kit::ExternalPaths(vec![dropped.clone()].into());
+    let steps: [gpui_kit::PlatformInput; 4] = [
+        // After a key press gpui hovers nothing until the pointer moves.
+        gpui_kit::InputEvent::to_platform_input(gpui_kit::MouseMoveEvent {
+            position,
+            ..Default::default()
+        }),
+        gpui_kit::InputEvent::to_platform_input(gpui_kit::FileDropEvent::Entered {
+            position,
+            paths,
+        }),
+        gpui_kit::InputEvent::to_platform_input(gpui_kit::FileDropEvent::Pending { position }),
+        gpui_kit::InputEvent::to_platform_input(gpui_kit::FileDropEvent::Submit { position }),
+    ];
+    for step in steps {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.dispatch_event(step, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    shows(
+        cx,
+        "notes",
+        "log",
+        "lines",
+        json!([dropped.to_string_lossy()]),
+    );
+    assert_eq!(
+        view.read_with(cx, |keel, _| keel.config.repos.len()),
+        repositories
+    );
+    // What a text field already uses is not to be had.
+    cx.update(|cx| {
+        assert!(crate::view::plugins::menus::unusable("secondary-c", cx).is_some());
+        assert!(crate::view::plugins::menus::unusable("secondary-shift-u", cx).is_none());
+    });
+
+    view.update(cx, |keel, _| keel.stop_plugins_now());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn refuses_another_major_version_and_reports_what_is_wrong(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = std::env::temp_dir().join(format!("keel plugin bad {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let entry = |id: &str, body: &str| {
+        let program = root.join(id);
+        script(&program, body);
+        PluginEntry {
+            id: id.into(),
+            program,
+            enabled: true,
+        }
+    };
+    let saved = Config {
+        plugins: vec![
+            entry(
+                "newer",
+                r#"echo '{"type":"register","protocol":"2.0","name":"Newer"}'; exec sleep 30"#,
+            ),
+            entry("noise", "echo hello; exec sleep 30"),
+            entry("crash", "echo 'it broke' >&2; exit 3"),
+            PluginEntry {
+                id: "missing".into(),
+                program: root.join("missing"),
+                enabled: true,
+            },
+        ],
+        ..Default::default()
+    };
+    let config = root.join("config.toml");
+    saved.save(&config).unwrap();
+    let (_, view) = open(cx, config).await;
+    let error = |keel: &Keel, id: &str| {
+        let loaded = keel.plugins.get(id);
+        loaded.and_then(|l| l.error.clone()).unwrap_or_default()
+    };
+    wait(cx, &view, |keel| {
+        error(keel, "newer").contains("2.0")
+            && !error(keel, "noise").is_empty()
+            && error(keel, "crash").contains("it broke")
+            && !error(keel, "missing").is_empty()
+    });
+    view.read_with(cx, |keel, _| {
+        assert!(keel.plugins["newer"].process.is_none());
+        assert!(keel.plugin_commands().is_empty());
+    });
+    view.update(cx, |keel, _| keel.stop_plugins_now());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The SDK writes styles without GPUI, so it is held to what GPUI writes.
+#[test]
+fn the_sdk_writes_styles_as_gpui_does() {
+    use gpui_kit::{FontWeight, Refineable as _, StyleRefinement, Styled as _, div};
+    use keel_plugin_sdk as sdk;
+    use keel_plugin_sdk::Styled as _;
+
+    let mut theirs = div()
+        .flex()
+        .flex_col()
+        .flex_wrap()
+        .flex_1()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .p(gpui_kit::px(8.))
+        .m_auto()
+        .w(gpui_kit::relative(0.5))
+        .h_full()
+        .min_w_0()
+        .max_h(gpui_kit::rems(3.))
+        .bg(gpui_kit::rgb(0xff0000))
+        .text_color(gpui_kit::rgb(0x00ff00))
+        .border_1()
+        .border_color(gpui_kit::rgb(0x0000ff))
+        .rounded(gpui_kit::px(4.))
+        .text_size(gpui_kit::px(12.))
+        .font_weight(FontWeight::BOLD)
+        .opacity(0.5)
+        .cursor_pointer()
+        .truncate();
+    let ours = sdk::StyleOf::default()
+        .flex()
+        .flex_col()
+        .flex_wrap()
+        .flex_1()
+        .items_center()
+        .justify_between()
+        .gap(sdk::rems(0.5))
+        .p(sdk::px(8.))
+        .m(sdk::Length::Auto)
+        .w(sdk::relative(0.5))
+        .h_full()
+        .min_w_0()
+        .max_h(sdk::rems(3.))
+        .bg(sdk::rgb(0xff0000))
+        .text_color(sdk::rgb(0x00ff00))
+        .border(sdk::px(1.))
+        .border_color(sdk::rgb(0x0000ff))
+        .rounded(sdk::px(4.))
+        .text_size(sdk::px(12.))
+        .font_bold()
+        .opacity(0.5)
+        .cursor_pointer()
+        .truncate();
+    assert_eq!(
+        Value::Object(ours.0.clone()),
+        serde_json::to_value(theirs.style()).unwrap()
+    );
+    // And what Keel reads back is the same style.
+    let mut read = StyleRefinement::default();
+    read.refine(&super::surface::style(&ours.0));
+    assert_eq!(&read, theirs.style());
+
+    // One bad value does not lose the rest.
+    let map = json!({"opacity": 0.5, "display": "NoSuch"});
+    let style = super::surface::style(map.as_object().unwrap());
+    assert_eq!(style.opacity, Some(0.5));
+}
+
+macro_rules! names {
+    ($($function:ident: $name:ident @ $($path:ident)::+ ($ctor:ident) {
+        text: [$($text:ident)*],
+        bool: [$($bool:ident)*],
+        flag: [$($flag:ident)*],
+        float: [$($float:ident)*],
+        count: [$($count:ident)*],
+        some_count: [$($some:ident)*],
+        icon: [$($icon:ident)*],
+        takes: [$($add:ident $kind:ident $how:ident)*],
+        $($rest:tt)*
+    })*) => {
+        /// Each component with its text, on/off, decimal and whole properties.
+        const COMPONENTS: &[Component] = &[$((
+            stringify!($function),
+            &[$(stringify!($text),)* $(stringify!($icon)),*],
+            &[$(stringify!($bool),)* $(stringify!($flag)),*],
+            &[$(stringify!($float)),*],
+            &[$(stringify!($count),)* $(stringify!($some)),*],
+            &[$(stringify!($kind)),*],
+        )),*];
+    };
+}
+/// Name, text, on/off, decimal and whole properties, and the children it takes.
+type Component = (
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static [&'static str],
+);
+keel_plugin_protocol::for_each_component!(names);
+
+/// Every component the generator listed, with no child and several, and every
+/// property at odd values.
+#[gpui_kit::test]
+async fn draws_every_component(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (window, surface) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
+                cx.new(|_| super::surface::Surface::default())
+            })
+        })
+        .await
+        .unwrap();
+    let spoken = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let into = spoken.clone();
+    cx.update(|cx| {
+        cx.subscribe(&surface, move |_, event: &SurfaceEvent, _| {
+            into.borrow_mut().push(event.clone());
+        })
+        .detach();
+    });
+    let written = [
+        "number_input",
+        "textarea",
+        "editor",
+        "slider",
+        "color_picker",
+        "date_picker",
+        "calendar",
+        "otp_input",
+        "combobox",
+        "list",
+        "tree",
+        "diff",
+        "carousel",
+        "dropdown_button",
+        "popover",
+        "description_list",
+        "kbd",
+        "color_select",
+        "time_field",
+        "message_scroller",
+        "questionnaire",
+        "div",
+        "v_flex",
+        "h_flex",
+        "text",
+        "spinner",
+        "divider",
+        "log",
+        "input",
+        "select",
+        "table",
+        "unknown",
+    ];
+    let written: [Component; 32] =
+        written.map(|kind| (kind, &[][..], &[][..], &[][..], &[][..], &[][..]));
+    for &(kind, texts, switches, floats, counts, takes) in COMPONENTS.iter().chain(&written) {
+        // Shown in the test's output if a component panics.
+        println!("{kind}");
+        for (round, (children, count, float, on)) in [
+            (1, None, None, false),
+            (0, Some(0u64), Some(-1e9), true),
+            (1, Some(1), Some(0.), false),
+            (3, Some(1_000_000), Some(1e9), true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut node = Node {
+                id: format!("{kind} {round}"),
+                kind: kind.into(),
+                children: (0..children)
+                    .map(|at| Node {
+                        id: format!("leaf {at}"),
+                        kind: "text".into(),
+                        ..Node::default()
+                    })
+                    .collect(),
+                events: vec!["on_click".into()],
+                ..Node::default()
+            };
+            // Also every type of child it names.
+            if children > 0 {
+                node.children.extend(takes.iter().map(|kind| Node {
+                    id: format!("child {kind}"),
+                    kind: (*kind).into(),
+                    ..Node::default()
+                }));
+            }
+            node.props = json!({
+                "text": "a", "label": "b", "options": ["x"], "selected": "x",
+                "columns": ["c"], "rows": [{"key": "k", "cells": ["v", "more"]}],
+                "selectable": on, "lines": ["l"], "value": "v",
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            let props = &mut node.props;
+            let odd = json!({
+                "items": [{"key": "k", "title": "t", "label": "l", "value": "v",
+                    "expanded": on, "children": [{"key": "c"}]}],
+                "patch": if on { "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n" } else { "no patch" },
+                "keys": "cmd-k", "language": "rust", "searchable": on,
+                "questions": [{"key": "q", "title": "t", "required": on, "multiple": on,
+                    "text": on, "choices": [{"key": "a", "title": "A"}]},
+                    {"key": if on { "q" } else { "r" }, "title": "t"}],
+            });
+            props.extend(odd.as_object().unwrap().clone());
+            if let Some(float) = float {
+                // Also a lower bound above the upper one, and no step.
+                props.insert("min".into(), float.into());
+                props.insert("max".into(), (-float).into());
+                props.insert("step".into(), 0.into());
+            }
+            if let Some(count) = count {
+                props.insert("length".into(), count.into());
+                if kind == "textarea" {
+                    props.insert("rows".into(), count.into());
+                }
+            }
+            props.extend(texts.iter().map(|name| ((*name).into(), "".into())));
+            props.extend(switches.iter().map(|name| ((*name).into(), on.into())));
+            if let Some(float) = float {
+                props.extend(floats.iter().map(|name| ((*name).into(), float.into())));
+            }
+            if let Some(count) = count {
+                props.extend(counts.iter().map(|name| ((*name).into(), count.into())));
+            }
+            surface.update(cx, |surface, cx| surface.set_tree(node, cx));
+            cx.update_window(window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+            // Nothing was done to it, so it has nothing to say.
+            let said: Vec<_> = spoken.borrow_mut().drain(..).collect();
+            assert!(said.is_empty(), "{kind}: {said:?}");
+        }
+    }
+}
+
+/// An old plugin's properties must still mean something here, not only parse.
+#[test]
+fn old_messages_name_only_properties_that_exist() {
+    use keel_plugin_protocol::{FromPlugin, Patch};
+
+    let messages = [
+        include_str!("../../../../keel-plugin-protocol/tests/1.0-from-plugin.jsonl"),
+        include_str!("../../../../keel-plugin-protocol/tests/1.1-from-plugin.jsonl"),
+    ];
+    for line in messages.into_iter().flat_map(str::lines) {
+        match serde_json::from_str(line).expect(line) {
+            FromPlugin::View { tree, .. } => check(&tree),
+            FromPlugin::Patch { patches, .. } => patches.iter().for_each(|patch| match patch {
+                Patch::Update { node } | Patch::Replace { node, .. } => check(node),
+            }),
+            _ => {}
+        }
+    }
+}
+
+/// Fails if the tree names a component or property this Keel does not know.
+fn check(node: &Node) {
+    let known: Vec<&str> = match node.kind.as_str() {
+        "div" | "v_flex" | "h_flex" | "spinner" | "divider" => Vec::new(),
+        "text" => vec!["text"],
+        "log" => vec!["lines"],
+        "input" => vec!["value", "placeholder", "masked"],
+        "select" => vec!["options", "selected"],
+        "table" => vec!["columns", "rows", "selectable", "selected", "draggable"],
+        "number_input" => vec!["value", "placeholder", "min", "max", "step"],
+        "textarea" => vec!["value", "placeholder", "rows"],
+        "editor" => vec!["value", "language"],
+        "slider" => vec!["value", "min", "max", "step"],
+        "color_picker" | "color_select" | "date_picker" | "calendar" | "time_field" => {
+            vec!["value"]
+        }
+        "message_scroller" => Vec::new(),
+        "questionnaire" => vec!["questions"],
+        "otp_input" => vec!["value", "length", "masked"],
+        "combobox" => vec!["options", "selected"],
+        "list" => vec!["items", "searchable"],
+        "tree" => vec!["items"],
+        "diff" => vec!["patch"],
+        "carousel" => Vec::new(),
+        "dropdown_button" => vec!["label", "variant"],
+        "popover" => vec!["label"],
+        "description_list" => vec!["items", "columns"],
+        "kbd" => vec!["keys"],
+        kind => {
+            let found = COMPONENTS.iter().find(|component| component.0 == kind);
+            let (_, texts, switches, floats, counts, _) =
+                found.unwrap_or_else(|| panic!("no component `{kind}`"));
+            // What the traits add is not in the lists.
+            let traits = ["disabled", "selected", "size", "variant", "text"];
+            [*texts, *switches, *floats, *counts, &traits[..]].concat()
+        }
+    };
+    for name in node.props.keys() {
+        assert!(known.contains(&name.as_str()), "{}.{name}", node.kind);
+    }
+    node.children.iter().for_each(check);
+}
+
+#[gpui_kit::test]
+async fn limits_what_a_plugin_can_flood_or_take(cx: &mut TestAppContext) {
+    use keel_plugin_protocol::{FromPlugin, Item, Level, VERSION};
+
+    let root = std::env::temp_dir().join(format!("keel plugin flood {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let config = root.join("config.toml");
+    let (_, view) = open(cx, config.clone()).await;
+    view.update(cx, |keel, cx| {
+        keel.plugins.insert("x".into(), super::Loaded::default());
+        let register = |keys: &str| FromPlugin::Register {
+            protocol: VERSION.into(),
+            name: "X".into(),
+            commands: vec![Item::new("c", "C").shortcut(keys)],
+            pages: Vec::new(),
+        };
+        let before = keel.toasts.len();
+        // Keys of Keel's own: dropped, and said once, however often it registers.
+        keel.plugin_message("x", register("secondary-c"), cx);
+        keel.plugin_message("x", register("secondary-c"), cx);
+        assert_eq!(keel.plugins["x"].commands[0].shortcut, None);
+        assert_eq!(keel.toasts.len(), before + 1);
+        // Free keys stay.
+        keel.plugin_message("x", register("secondary-shift-u"), cx);
+        assert!(keel.plugins["x"].commands[0].shortcut.is_some());
+
+        let before = keel.toasts.len();
+        for _ in 0..20 {
+            let notify = FromPlugin::Notify {
+                level: Level::Info,
+                text: "hello".into(),
+            };
+            keel.plugin_message("x", notify, cx);
+        }
+        assert_eq!(keel.toasts.len(), before + super::TOASTS);
+
+        // Only the newest data is written, and it is not lost on quitting.
+        for n in 1..=3 {
+            keel.plugin_message("x", FromPlugin::Save { data: json!(n) }, cx);
+        }
+        assert_eq!(crate::plugin::load_data(&config, "x").unwrap(), Value::Null);
+        keel.stop_plugins_now();
+        assert_eq!(crate::plugin::load_data(&config, "x").unwrap(), json!(3));
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -22,6 +22,8 @@ pub(super) enum Modal {
     Cleanup,
     Picker,
     Repo(PathBuf, RepoModal),
+    /// The dialog of a plugin, by its id.
+    Plugin(String),
     Confirm,
     Passphrase,
     Quit,
@@ -119,6 +121,7 @@ impl Keel {
         ]
         .into_iter()
         .flatten()
+        .chain(self.plugin_dialogs().map(|id| Modal::Plugin(id.clone())))
         .collect()
     }
 
@@ -183,6 +186,7 @@ impl Keel {
                 }
                 _ => dialog,
             },
+            Modal::Plugin(id) => self.plugin_dialog(id, dialog, cx),
             Modal::Confirm => self.confirm_dialog(dialog, cx),
             Modal::Passphrase => self.passphrase_dialog(dialog, cx),
             Modal::Quit => self.quit_dialog(dialog, cx),

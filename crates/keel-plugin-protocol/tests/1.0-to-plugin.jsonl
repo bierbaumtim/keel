@@ -1,0 +1,6 @@
+{"type":"hello","protocol":"1.0","language":"de"}
+{"type":"ready","data":null}
+{"type":"command","command":"count"}
+{"type":"show","page":"notes"}
+{"type":"event","surface":"notes","node":"add","name":"on_click","value":null}
+{"type":"event","surface":"dialog","node":"","name":"ok"}

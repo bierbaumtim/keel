@@ -9,6 +9,7 @@ mod modal;
 mod outline;
 mod overview;
 mod peek;
+mod plugins;
 mod prompt;
 mod render;
 mod repo;
@@ -31,6 +32,7 @@ use std::sync::atomic::AtomicBool;
 use std::thread;
 
 use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::menu::AppMenuBar;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use keel_git::{
@@ -182,6 +184,12 @@ pub struct Keel {
     modals: modal::OpenModals,
     /// The servers being chosen for a group.
     picking: Option<group::Picking>,
+    /// The running plugins, by id.
+    plugins: BTreeMap<String, plugins::Loaded>,
+    /// Tabs a plugin asked for, opened with the next frame.
+    plugin_opens: Vec<shell::Tab>,
+    /// The menu bar drawn in the title bar, where the system has none.
+    menu_bar: Option<Entity<AppMenuBar>>,
     /// The loop that asks for ports is running.
     watching_ports: bool,
     /// A bulk action asked about because servers run.
@@ -212,6 +220,10 @@ fn restore_tabs(config: &Config, there: impl Fn(&Path) -> bool) -> (Vec<shell::T
                 !config.servers.iter().any(|server| &server.path == path) || !there(path)
             }
             shell::Tab::Group(name) => !config.groups.iter().any(|group| &group.name == name),
+            shell::Tab::Plugin { plugin, .. } => !config
+                .plugins
+                .iter()
+                .any(|entry| entry.enabled && &entry.id == plugin),
             _ => false,
         };
         if !gone && !tabs.contains(tab) {
@@ -301,6 +313,7 @@ impl Keel {
                 this.keep_drafts(cx);
                 // Also when quit from the Dock, which asks nobody.
                 this.stop_servers_now(cx);
+                this.stop_plugins_now();
                 async {}
             }),
         ];
@@ -313,6 +326,7 @@ impl Keel {
                 setup.git.set_network_timeout(this.config.network_seconds());
                 this.setup = Some(setup);
                 this.refresh_all(cx);
+                this.start_plugins(cx);
                 cx.notify();
             })
         })
@@ -368,6 +382,9 @@ impl Keel {
             renaming: None,
             modals: Vec::new(),
             picking: None,
+            plugins: Default::default(),
+            plugin_opens: Vec::new(),
+            menu_bar: (!cfg!(target_os = "macos")).then(|| AppMenuBar::new(cx)),
             watching_ports: false,
             confirm: None,
             code_font: None,
@@ -382,6 +399,8 @@ impl Keel {
         this.arrange(cx);
         this.apply_theme(window, cx);
         this.focus.focus(window, cx);
+        plugins::menus::bind(cx);
+        this.set_menus(cx);
         // A closed dialog takes the focus with it; shortcuts must go on working.
         cx.on_focus_lost(window, |this, window, cx| this.focus.focus(window, cx))
             .detach();

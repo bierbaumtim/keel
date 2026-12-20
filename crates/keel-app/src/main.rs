@@ -7,6 +7,7 @@ use gpui_kit::{AppContext as _, TaskExt as _, WindowBounds, WindowOptions};
 
 mod config;
 mod model;
+mod plugin;
 mod redact;
 mod view;
 

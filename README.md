@@ -31,6 +31,13 @@ Keel stores no credentials. It uses your existing credential helpers, SSH agent 
 
 The interface is available in English and German, with a light and a dark theme. `Cmd+K` (`Ctrl+K` on Windows) opens the command palette.
 
+**Plugins**, programs of your own that add pages, commands, menus, shortcuts and dialogs without rebuilding Keel:
+
+- Written in Rust with `crates/keel-plugin-sdk`; the interface is described there and drawn by Keel
+- Added under Settings → Plugins; a plugin is a program with all your rights, so add only ones you trust
+- Example with a gallery of elements: `cargo build -p keel-plugin-sdk --example demo`, then add `target/debug/examples/demo`
+- Design and protocol: `docs/PLUGINS.md` (German)
+
 ## Requirements
 
 - A current stable Rust toolchain
@@ -78,6 +85,10 @@ Building or starting a project runs code from that project. This happens only wh
 | `crates/keel-app` | GPUI interface, state, settings |
 | `crates/keel-git` | Git runner, parsers, repository scan and operations |
 | `crates/keel-dotnet` | Project scan, build and run, ports |
+| `crates/keel-process` | Process trees |
+| `crates/keel-plugin-protocol` | Messages between Keel and plugins, component list |
+| `crates/keel-plugin-sdk` | Builders and event loop for plugins |
+| `crates/keel-ui-codegen` | Writes the component list from `gpui-component`; run it after updating `gpui-kit` |
 | `crates/keel-process` | Process groups and stopping process trees |
 
 ```bash

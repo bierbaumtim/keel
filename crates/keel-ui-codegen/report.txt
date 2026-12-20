@@ -1,0 +1,218 @@
+What of gpui-component 1.0.0 a plugin cannot use.
+
+Components
+  AlertDialog: a plugin shows its own dialog
+  ButtonIcon: not exported
+  Calendar: written by hand as `calendar`
+  Caret: a drawing primitive
+  Carousel: written by hand as `carousel`
+  CarouselContent: written by hand as `carousel`
+  CarouselItem: written by hand as `carousel`
+  CarouselNext: written by hand as `carousel`
+  CarouselPaginationItem: written by hand as `carousel`
+  CarouselPrevious: written by hand as `carousel`
+  ColorPicker: written by hand as `color_picker`
+  ColorSelect: written by hand as `color_select`
+  Combobox: written by hand as `combobox`
+  Command: Keel has the command center; a plugin adds commands to it
+  CrossLine: a drawing primitive
+  DataTable: keeps state: adapter `table`
+  DatePicker: written by hand as `date_picker`
+  DescriptionList: written by hand as `description_list`
+  Dialog: a plugin shows its own dialog
+  DialogAction: Keel draws the buttons of a dialog
+  DialogClose: Keel draws the buttons of a dialog
+  Diff: written by hand as `diff`
+  Dot: a drawing primitive
+  DropdownButton: written by hand as `dropdown_button`
+  DropdownMenuPopover: part of `dropdown_button`
+  Editor: written by hand as `editor`
+  Input: keeps state: adapter `input`
+  InputToken: part of the editor's completion
+  Kbd: written by hand as `kbd`
+  List: written by hand as `list`
+  ListSeparatorItem: part of the list: see `list`
+  MessageScroller: written by hand as `message_scroller`
+  NumberInput: written by hand as `number_input`
+  OtpInput: written by hand as `otp_input`
+  Popover: written by hand as `popover`
+  Questionnaire: written by hand as `questionnaire`
+  QuestionnaireActions: written by hand as `questionnaire`
+  QuestionnaireChoice: written by hand as `questionnaire`
+  QuestionnaireChoices: written by hand as `questionnaire`
+  QuestionnaireError: written by hand as `questionnaire`
+  QuestionnaireInput: written by hand as `questionnaire`
+  QuestionnaireItem: written by hand as `questionnaire`
+  QuestionnaireProgress: written by hand as `questionnaire`
+  Scrollable: style `overflow_scroll` of a box
+  SearchableListItemElement: `new` takes (usize)
+  Select: keeps state: adapter `select`
+  Separator: no `new`
+  Settings: Keel has the settings
+  Sheet: a plugin shows its own dialog
+  Sidebar: Keel has the sidebar; a plugin adds pages to it
+  SidebarToggleButton: belongs to Keel's sidebar
+  Slider: written by hand as `slider`
+  SpeechButton: needs the microphone
+  SpeechIndicator: needs the microphone
+  SpeechWaveform: needs the microphone
+  Spinner: written by hand as `spinner`
+  Table: replaced by the adapter `table`
+  Textarea: written by hand as `textarea`
+  TimeField: written by hand as `time_field`
+  TitleBar: belongs to the window
+  Tooltip: `new` takes (Point<Pixels>, Size<Pixels>)
+  Tree: written by hand as `tree`
+  WindowBorder: belongs to the window
+
+Methods of the listed components
+  AccordionItem.title_style: takes (StyleRefinement)
+  AccordionItem.hover: the name is taken by a trait or a style
+  AccordionItem.content_style: takes (StyleRefinement)
+  Alert.with_variant: takes (AlertVariant)
+  Attachment.id: the name is taken by a trait or a style
+  Attachment.status: takes (AttachmentStatus)
+  Attachment.axis: takes (Axis)
+  Attachment.media: takes (AttachmentMedia)
+  Attachment.content: takes (AttachmentContent)
+  Attachment.actions: takes (AttachmentActions)
+  AttachmentContent.title: takes (AttachmentTitle)
+  AttachmentContent.description: takes (AttachmentDescription)
+  AttachmentDescription.status: takes (AttachmentStatus)
+  AttachmentGroup.track_scroll: takes (&ScrollHandle)
+  AttachmentGroup.with_edge_fade: takes (implInto<Hsla>)
+  AttachmentMedia.src: takes (implInto<ImageSource>)
+  AttachmentTitle.status: takes (AttachmentStatus)
+  AttachmentTitle.with_shimmer_style: takes (ShimmerStyle)
+  Avatar.src: takes (implInto<ImageSource>)
+  AvatarGroup.children: the name is taken by a trait or a style
+  Badge.color: takes (implInto<Hsla>)
+  Breadcrumb.id: the name is taken by a trait or a style
+  Breadcrumb.children: the name is taken by a trait or a style
+  Bubble.alignment: takes (MessageAlignment)
+  Bubble.with_variant: takes (BubbleVariant)
+  Bubble.content: takes (BubbleContent)
+  Bubble.reactions: takes (BubbleReactions)
+  BubbleReactions.side: takes (BubbleReactionSide)
+  BubbleReactions.alignment: takes (MessageAlignment)
+  BubbleReactions.action: takes (Button)
+  Button.role: takes (implInto<RoleOverride>)
+  Button.rounded: the name is taken by a trait or a style
+  Button.icon: takes (implInto<ButtonIcon>)
+  Button.tooltip_placement: takes (Placement)
+  Button.tooltip_show_delay: takes (Duration)
+  Button.tooltip_with_action: takes (implInto<SharedString>, &dyngpui::Action, Option<&str>)
+  Button.track_focus: takes (&FocusHandle)
+  Button.tab_index: takes (isize)
+  Button.active: the name is taken by a trait or a style
+  ButtonGroup.children: the name is taken by a trait or a style
+  ButtonGroup.layout: takes (Axis)
+  ButtonGroup.on_click: handler implFn(&Vec<usize>,&mutWindow,&mutApp)+'static
+  Checkbox.role: takes (implInto<RoleOverride>)
+  Checkbox.tooltip_show_delay: takes (Duration)
+  Checkbox.tab_index: takes (isize)
+  Clipboard.tooltip_show_delay: takes (Duration)
+  Clipboard.value_fn: takes (implFn(&mutWindow,&mutApp)->SharedString+'static)
+  Clipboard.on_copied: handler Fn(SharedString,&mutWindow,&mutApp)+'static
+  Collapsible.motion_id: takes (implInto<ElementId>)
+  Empty.header: takes (EmptyHeader)
+  Empty.content: takes (EmptyContent)
+  EmptyHeader.media: takes (EmptyMedia)
+  EmptyHeader.title: takes (EmptyTitle)
+  EmptyHeader.description: takes (EmptyDescription)
+  EmptyMedia.with_variant: takes (EmptyMediaVariant)
+  Field.label_fn: takes (Fn(&mutWindow,&mutApp)->E+'static)
+  Field.description_fn: takes (Fn(&mutWindow,&mutApp)->E+'static)
+  Field.col_span: takes (u16)
+  Field.col_start: takes (i16)
+  Field.col_end: takes (i16)
+  Form.layout: takes (Axis)
+  Form.label_layout: takes (Axis)
+  Form.label_width: takes (Pixels)
+  Form.label_text_size: takes (Rems)
+  Form.children: the name is taken by a trait or a style
+  GroupBox.id: the name is taken by a trait or a style
+  GroupBox.title_style: takes (StyleRefinement)
+  GroupBox.content_style: takes (StyleRefinement)
+  HoverCard.anchor: takes (implInto<Anchor>)
+  HoverCard.trigger: takes (IntoElement+'static)
+  HoverCard.trigger_style: takes (StyleRefinement)
+  HoverCard.content: takes (Fn(&mutHoverCardState,&mutWindow,&mutContext<HoverCardState>)->E+'static)
+  HoverCard.open_delay: takes (Duration)
+  HoverCard.close_delay: takes (Duration)
+  Icon.data: takes (&[u8])
+  Icon.transform: takes (gpui::Transformation)
+  Icon.rotate: takes (implInto<Radians>)
+  InputGroup.input: takes (implInto<InputGroupControl>)
+  InputGroup.addon: takes (InputGroupAddon)
+  InputGroupAddon.align: takes (InputGroupAddonAlignment)
+  InputGroupButton.tooltip_show_delay: takes (Duration)
+  InputGroupButton.tab_index: takes (isize)
+  Label.id: the name is taken by a trait or a style
+  Label.highlights: takes (implInto<HighlightsMatch>)
+  Link.on_click: handler implFn(&ClickEvent,&mutgpui::Window,&mutgpui::App)+'static
+  ListItem.selected: the name is taken by a trait or a style
+  ListItem.disabled: the name is taken by a trait or a style
+  ListItem.suffix: takes (Fn(&mutWindow,&mutApp)->E+'static)
+  ListItem.on_mouse_down: takes (MouseButton, implFn(&MouseDownEvent,&mutWindow,&mutApp)+'static)
+  ListItem.on_mouse_enter: handler implFn(&MouseMoveEvent,&mutWindow,&mutApp)+'static
+  Marker.id: the name is taken by a trait or a style
+  Marker.role: takes (implInto<RoleOverride>)
+  Marker.with_variant: takes (MarkerVariant)
+  Marker.alignment: takes (MarkerAlignment)
+  Marker.with_loading_style: takes (MarkerLoadingStyle)
+  Marker.with_shimmer_style: takes (ShimmerStyle)
+  Marker.separator_style: takes (StyleRefinement)
+  Marker.icon: takes (MarkerIcon)
+  Marker.content: takes (MarkerContent)
+  Message.alignment: takes (MessageAlignment)
+  Message.id: the name is taken by a trait or a style
+  Message.role: takes (implInto<RoleOverride>)
+  Message.with_stack_style: takes (StyleRefinement)
+  Message.avatar_slot: takes (MessageAvatar)
+  Message.header: takes (MessageHeader)
+  Message.content: takes (MessageContent)
+  Message.footer: takes (MessageFooter)
+  MessageContent.bubble: takes (Bubble)
+  Progress.color: takes (implInto<Hsla>)
+  ProgressCircle.color: takes (implInto<Hsla>)
+  Radio.tooltip_show_delay: takes (Duration)
+  Radio.tab_index: takes (isize)
+  RadioGroup.layout: takes (Axis)
+  RadioGroup.children: the name is taken by a trait or a style
+  Rating.with_size: takes (implInto<Size>)
+  Rating.disabled: the name is taken by a trait or a style
+  Rating.color: takes (implInto<Hsla>)
+  ShimmerText.id: the name is taken by a trait or a style
+  ShimmerText.with_shimmer_style: takes (ShimmerStyle)
+  ShimmerText.duration: takes (Duration)
+  ShimmerText.highlight_color: takes (implInto<Hsla>)
+  ShimmerText.spread: takes (implInto<ShimmerSpread>)
+  Stepper.layout: takes (Axis)
+  Stepper.items: takes (implIntoIterator<Item=StepperItem>)
+  Switch.label_side: takes (Side)
+  Switch.color: takes (implInto<Hsla>)
+  Switch.tooltip_show_delay: takes (Duration)
+  Switch.tab_index: takes (isize)
+  Tab.with_variant: takes (TabVariant)
+  TabBar.with_variant: takes (TabVariant)
+  TabBar.max_width: takes (implInto<Pixels>)
+  TabBar.track_scroll: takes (&ScrollHandle)
+  TabBar.children: the name is taken by a trait or a style
+  TabBar.context_menu: takes (Fn(usize,PopupMenu,&mutWindow,&mutContext<PopupMenu>)->PopupMenu+'static)
+  TableBody.children: the name is taken by a trait or a style
+  TableFooter.children: the name is taken by a trait or a style
+  TableHeader.children: the name is taken by a trait or a style
+  TableRow.hover: the name is taken by a trait or a style
+  TableRow.id: the name is taken by a trait or a style
+  TableRow.children: the name is taken by a trait or a style
+  Tag.with_variant: takes (TagVariant)
+  Tag.rounded: the name is taken by a trait or a style
+  Toggle.tooltip_show_delay: takes (Duration)
+  ToggleGroup.children: the name is taken by a trait or a style
+  ToggleGroup.on_click: handler implFn(&Vec<bool>,&mutWindow,&mutApp)+'static
+  Toolbar.child: the name is taken by a trait or a style
+  Toolbar.children: the name is taken by a trait or a style
+  Toolbar.contents: takes (implIntoIterator<Item=AnyElement>)
+  ToolbarGroup.child: the name is taken by a trait or a style
+  ToolbarGroup.children: the name is taken by a trait or a style

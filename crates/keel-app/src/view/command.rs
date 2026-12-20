@@ -40,6 +40,8 @@ pub(super) enum Cmd {
     Group(String, ServerAction),
     /// The overview, with the servers or the repositories.
     Side(bool),
+    /// A command of a plugin.
+    Plugin(String, String),
 }
 
 pub(super) struct Entry {
@@ -113,6 +115,12 @@ impl Keel {
         );
         add(t!("search_all_title").into(), None, Cmd::Open(Tab::Search));
         add(t!("activity").into(), None, Cmd::Open(Tab::Activity));
+        for (title, tab) in self.plugin_pages() {
+            add(title, None, Cmd::Open(tab));
+        }
+        for (title, plugin, command) in self.plugin_commands() {
+            add(title, None, Cmd::Plugin(plugin, command));
+        }
         if !self.tabs.is_empty() {
             add(t!("close_tab").into(), Some(shortcut("W")), Cmd::CloseTab);
         }
@@ -278,6 +286,7 @@ impl Keel {
                 self.show_side(servers, cx);
             }
             Cmd::Group(name, action) => self.group_action(&name, action, cx),
+            Cmd::Plugin(plugin, command) => self.plugin_command(&plugin, command, cx),
             Cmd::AddProjects => {
                 if !self.scanning && self.pending.is_none() {
                     self.open_tab(Tab::Overview, window, cx);
@@ -374,6 +383,10 @@ impl Keel {
         if let Some(command) = command {
             cx.stop_propagation();
             return self.execute(command, window, cx);
+        }
+        if let Some((plugin, command)) = self.plugin_shortcut(stroke) {
+            cx.stop_propagation();
+            return self.plugin_command(&plugin, command, cx);
         }
         if modifiers.control && key == "tab" && !self.tabs.is_empty() {
             let step = if modifiers.shift {
