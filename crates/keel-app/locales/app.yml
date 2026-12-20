@@ -836,6 +836,15 @@ copy_output:
 clear:
   en: "Clear"
   de: "Leeren"
+health_good:
+  en: "all running"
+  de: "alle laufen"
+health_warn:
+  en: "starting, stopping or with warnings"
+  de: "startet, stoppt oder mit Warnungen"
+health_bad:
+  en: "a server failed"
+  de: "ein Server ist fehlgeschlagen"
 state_stopped:
   en: "Stopped"
   de: "Gestoppt"

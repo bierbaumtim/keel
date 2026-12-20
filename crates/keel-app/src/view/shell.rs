@@ -732,22 +732,36 @@ impl Keel {
             }))
             .children(self.tabs.iter().enumerate().map(|(index, tab)| {
                 let title = self.tab_title(tab);
+                let health = self.tab_health(tab, cx);
+                // Said as well, as the colour alone does not reach everyone.
+                let spoken = match health {
+                    Some(Tone::Good) => format!("{title}, {}", t!("health_good")),
+                    Some(Tone::Warn) => format!("{title}, {}", t!("health_warn")),
+                    Some(Tone::Bad) => format!("{title}, {}", t!("health_bad")),
+                    Some(Tone::Info) | None => title.clone(),
+                };
+                let dot = health.map(|shade| div().text_color(tone(shade, cx)).child("●"));
                 TabItem::new()
                     .cursor_pointer()
-                    .aria_label(title.clone())
+                    .aria_label(spoken)
                     .child(tab_label(
                         ("tab-label", index),
                         title,
                         index == self.active,
                         Some(
-                            clickable(("close", index))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Close)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.close_tab(index, window, cx);
-                                }))
+                            h_flex()
+                                .gap_1()
+                                .children(dot)
+                                .child(
+                                    clickable(("close", index))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Close)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.close_tab(index, window, cx);
+                                        })),
+                                )
                                 .into_any_element(),
                         ),
                         cx,

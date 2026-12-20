@@ -357,8 +357,11 @@ impl Server {
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         let Some(task) = self.task.take() else {
-            // In line, or still looking for the SDK.
-            if matches!(self.state, State::Waiting | State::Building) {
+            // In line, still looking for the SDK, or a failure to put away.
+            if matches!(
+                self.state,
+                State::Waiting | State::Building | State::Failed(_)
+            ) {
                 self.generation += 1;
                 self.state = State::Stopped;
                 cx.notify();

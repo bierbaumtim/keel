@@ -15,6 +15,7 @@ use super::Keel;
 use super::modal::{action, frame};
 use super::server::{Server, State, halt};
 use super::shell::Tab;
+use super::style::Tone;
 
 /// Ports are looked for this often while one starts, and every fifth time else.
 const POLL: Duration = Duration::from_secs(1);
@@ -24,6 +25,21 @@ pub enum ServerAction {
     Start,
     Stop,
     Restart,
+}
+
+/// The colour of a tab's dot, from the state and the warnings of each of its
+/// servers. Stopped ones do not count; None if there is no other.
+fn health(servers: impl IntoIterator<Item = (State, usize)>) -> Option<Tone> {
+    servers
+        .into_iter()
+        .filter(|&(state, _)| state != State::Stopped)
+        .map(|(state, warnings)| match state {
+            State::Failed(_) => (2, Tone::Bad),
+            State::Running if warnings == 0 => (0, Tone::Good),
+            _ => (1, Tone::Warn),
+        })
+        .max_by_key(|&(rank, _)| rank)
+        .map(|(_, tone)| tone)
 }
 
 impl Keel {
@@ -100,6 +116,21 @@ impl Keel {
         self.servers
             .get(path)
             .map_or(State::Stopped, |(server, _)| server.read(cx).state())
+    }
+
+    /// The dot of a server's or a group's tab.
+    pub(super) fn tab_health(&self, tab: &Tab, cx: &App) -> Option<Tone> {
+        let paths = match tab {
+            Tab::Server(path) => std::slice::from_ref(path),
+            Tab::Group(name) => &self.group(name)?.servers,
+            _ => return None,
+        };
+        health(paths.iter().map(|path| {
+            let server = self.servers.get(path).map(|(server, _)| server.read(cx));
+            server.map_or((State::Stopped, 0), |server| {
+                (server.state(), server.issues().1)
+            })
+        }))
     }
 
     pub(super) fn running_servers(&self, cx: &App) -> usize {
@@ -246,5 +277,24 @@ impl Keel {
         frame(dialog, t!("quit_title").into(), text, actions, stay, cx)
             .w(px(440.))
             .close_button(!quitting)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: gpui's `test` would shadow the standard one.
+    use super::{State, Tone, health};
+
+    #[test]
+    fn marks_a_tab_by_its_worst_server() {
+        use State::{Building, Failed, Running, Stopped, Stopping};
+        assert_eq!(health([]), None);
+        assert_eq!(health([(Stopped, 0), (Stopped, 1)]), None);
+        assert_eq!(health([(Running, 0), (Stopped, 1)]), Some(Tone::Good));
+        assert_eq!(health([(Stopping, 0), (Stopped, 0)]), Some(Tone::Warn));
+        assert_eq!(health([(Running, 0), (Building, 0)]), Some(Tone::Warn));
+        assert_eq!(health([(Running, 0), (Running, 2)]), Some(Tone::Warn));
+        assert_eq!(health([(Building, 0), (Failed(None), 0)]), Some(Tone::Bad));
+        assert_eq!(health([(Running, 0), (Running, 0)]), Some(Tone::Good));
     }
 }
