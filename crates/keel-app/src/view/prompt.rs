@@ -1,5 +1,5 @@
-//! The dialog for SSH key passphrases. Questions from several repositories wait
-//! in line; an answer goes to ssh and is kept nowhere.
+//! The dialog for SSH and GPG key passphrases. Questions from several repositories wait
+//! in line; an answer goes to ssh or gpg and is kept nowhere.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -154,6 +154,7 @@ impl Keel {
             return dialog;
         };
         let question = ask.question.clone();
+        let text = shown(&question.prompt);
         let others = self.prompts.queue.len() - 1;
         let body = v_flex()
             .gap_3()
@@ -162,7 +163,7 @@ impl Keel {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(question.repo.display().to_string())
-                    .child(question.prompt),
+                    .child(text),
             )
             .child(Input::new(input))
             .children((others > 0).then(|| {
@@ -203,5 +204,20 @@ impl Keel {
             cx,
         )
         .w(px(560.))
+    }
+}
+
+/// ssh's prompt as it is; the one for gpg is ours, so it is translated.
+fn shown(prompt: &str) -> String {
+    let key = |start: &str| {
+        let rest = prompt.strip_prefix(start)?;
+        Some(rest.trim_end().trim_end_matches(':').to_owned())
+    };
+    if let Some(key) = key("Enter passphrase for GPG key ") {
+        t!("gpg_prompt", key = key).into()
+    } else if let Some(key) = key("Enter passphrase again for GPG key ") {
+        t!("gpg_prompt_again", key = key).into()
+    } else {
+        prompt.to_owned()
     }
 }

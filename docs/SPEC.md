@@ -12,7 +12,7 @@ Keel ist eine zentrale Desktop-App für Entwickler. Das erste Modul ist ein voll
 | --- | --- |
 | Sprache / UI | Rust und GPUI |
 | Git-Anbindung | ausschließlich die installierte `git`-CLI |
-| Zugangsdaten | vorhandene Anmeldungen werden genutzt, die App speichert nichts; nur eine SSH-Passphrase wird bei Bedarf durchgereicht (3.2) |
+| Zugangsdaten | vorhandene Anmeldungen werden genutzt, die App speichert nichts; nur eine SSH- oder GPG-Passphrase wird bei Bedarf durchgereicht (3.2) |
 | Plattformen | macOS und Windows |
 
 ### Nicht-Ziele (erste Version)
@@ -167,13 +167,14 @@ Ein zentraler Runner für alle Git-Prozesse:
 
 ### 3.2 Bestehende Anmeldungen (MUSS)
 
-Die App liest und speichert **keine** Zugangsdaten; einzige Berührung ist das Durchreichen einer SSH-Passphrase. Sie startet `git` so, dass Credential Helper, SSH-Konfiguration, SSH-Agent und Signierschlüssel wie im Terminal wirken.
+Die App liest und speichert **keine** Zugangsdaten; einzige Berührung ist das Durchreichen einer SSH- oder GPG-Passphrase. Sie startet `git` so, dass Credential Helper, SSH-Konfiguration, SSH-Agent und Signierschlüssel wie im Terminal wirken (Ausnahme: statt eines Terminal-Pinentrys fragt die App selbst, siehe unten).
 
 - **Umgebung:** Eine aus dem Finder gestartete macOS-App erbt die Shell-Umgebung nicht. Beim Start wird deshalb die Umgebung einer interaktiven Login-Shell eingelesen (`$SHELL -i -l -c`, Ausgabe von `env -0` zwischen eindeutigen Markern, Timeout von wenigen Sekunden), damit auch Exporte aus `~/.zshrc` gelten (`PATH`, `SSH_AUTH_SOCK`, …). Sonst fehlen z. B. `gh auth git-credential`, git-lfs oder ein alternativer SSH-Agent.
 - **Windows:** Git for Windows mit Git Credential Manager wird genutzt, wie es konfiguriert ist.
 - **Nicht überschreiben:** `GIT_SSH`, `GIT_SSH_COMMAND`, `credential.helper` und `core.sshCommand` bleiben unangetastet.
 - **Nie unsichtbar hängen:** `GIT_TERMINAL_PROMPT=0`, dazu `SSH_ASKPASS`/`GIT_ASKPASS` auf ein Hilfsprogramm der App (`SSH_ASKPASS_REQUIRE=force`), das jede Rückfrage an die App meldet. Ein eigenes Askpass-Programm des Nutzers bleibt in Kraft: `GIT_ASKPASS` überschreibt `core.askPass`, deshalb setzt die App die Variable nicht, wenn eines von beiden konfiguriert ist (ebenso bei `SSH_ASKPASS`). Dann greift nur das Timeout.
 - **SSH-Passphrase durchreichen:** Die App zeigt einen Dialog mit Repo und Key und gibt die Eingabe über das Hilfsprogramm an SSH weiter. Nichts wird gespeichert, zwischengespeichert oder protokolliert. Solange der Dialog offen ist, ruht das Timeout.
+- **GPG-Passphrase durchreichen:** Die App ist für git das `gpg.program`. `gpg` signiert zuerst wie eingerichtet, aber ohne Terminal: ein grafisches Pinentry (auch mit Keychain) fragt wie gewohnt. Nur wo ein Terminal-Pinentry (`curses`, `tty`) oder gar keines da ist, fragt die App selbst (bei falscher Eingabe höchstens dreimal). Ein vom Repository selbst gesetztes `gpg.program` bleibt unberührt.
   - Bei Sammelaktionen erscheinen die Dialoge nacheinander, mit „Überspringen“ und „Alle abbrechen“. Ohne SSH-Agent bedeutet das eine Eingabe je Aufruf.
 - **Andere Rückfragen** (Passwort, Host-Key) werden abgelehnt. Die App erkennt sie am Text der Rückfrage und zeigt einen Hinweis, ohne Fehlermeldungen zu parsen.
 - **Sammelaktionen:** `GCM_INTERACTIVE=never`, damit nicht für viele Repos Anmeldefenster aufgehen. Beim erneuten Versuch eines einzelnen Repos darf der Credential Manager sein eigenes Fenster öffnen.

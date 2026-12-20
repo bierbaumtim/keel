@@ -9,6 +9,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use crate::askpass::{Asker, Server};
+use crate::gpg;
 use crate::process;
 
 pub const MIN_VERSION: (u32, u32) = (2, 38);
@@ -156,7 +157,7 @@ impl Git {
         self.cancel.is_some()
     }
 
-    /// A runner that asks for SSH key passphrases instead of refusing them.
+    /// A runner that asks for SSH and GPG key passphrases instead of refusing them.
     pub fn with_asker(&self, asker: Asker) -> Self {
         Self {
             asker: Some(asker),
@@ -324,8 +325,45 @@ impl Git {
             .map_err(GitError::Start)?;
         if let Some(server) = &server {
             command.envs(server.environment());
+            self.set_gpg(command, repo, helper)?;
         }
         Ok(server)
+    }
+
+    /// Has git sign through `helper`, which asks for the passphrase. A program
+    /// named by the repository itself is left alone: it would get the secret.
+    fn set_gpg(&self, command: &mut Command, repo: &Path, helper: &Path) -> Result<(), GitError> {
+        let configured = self.exec(
+            self.command(
+                Some(repo),
+                &[
+                    "config",
+                    "-z",
+                    "--show-scope",
+                    "--type=path",
+                    "--get-regexp",
+                    r"^gpg\.(openpgp\.)?program$",
+                ],
+            ),
+            LOCAL_TIMEOUT,
+        )?;
+        // `scope NUL key LF value NUL` for each, the one that counts last.
+        let text = String::from_utf8_lossy(&configured.stdout);
+        let fields: Vec<&str> = text.split_terminator('\0').collect();
+        let last = fields.as_chunks::<2>().0.last();
+        if last.is_some_and(|entry| matches!(entry[0], "local" | "worktree")) {
+            return Ok(());
+        }
+        let program = last.and_then(|entry| entry[1].split_once('\n'));
+        command.env(gpg::PROGRAM, program.map_or("gpg", |(_, program)| program));
+        let first = self.config_count();
+        for (index, key) in ["gpg.program", "gpg.openpgp.program"].iter().enumerate() {
+            command
+                .env(format!("GIT_CONFIG_KEY_{}", first + index), key)
+                .env(format!("GIT_CONFIG_VALUE_{}", first + index), helper);
+        }
+        command.env("GIT_CONFIG_COUNT", (first + 2).to_string());
+        Ok(())
     }
 
     fn exec(&self, command: Command, timeout: Duration) -> Result<GitOutput, GitError> {

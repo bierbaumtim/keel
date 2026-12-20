@@ -14,8 +14,8 @@ rust_i18n::i18n!("locales", fallback = "en");
 fn main() {
     // Git and ssh start this same binary when they want to ask something.
     if std::env::var_os("KEEL_ASKPASS").is_some() {
-        let prompt = std::env::args().nth(1).unwrap_or_default();
-        std::process::exit(keel_git::askpass_program(&prompt));
+        let args: Vec<_> = std::env::args_os().skip(1).collect();
+        std::process::exit(keel_git::askpass_program(&args));
     }
 
     let german = sys_locale::get_locale().is_some_and(|locale| locale.starts_with("de"));

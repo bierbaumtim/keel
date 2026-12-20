@@ -201,8 +201,8 @@ git_missing:
   en: "git is not usable: %{error}"
   de: "git ist nicht nutzbar: %{error}"
 prompt_passphrase:
-  en: "SSH needs the passphrase of a key, and none was entered."
-  de: "SSH braucht die Passphrase eines Keys, und es wurde keine eingegeben."
+  en: "A key needs its passphrase, and none was entered."
+  de: "Ein Key braucht seine Passphrase, und es wurde keine eingegeben."
 prompt_host_key:
   en: "The host key is not confirmed yet. Connect once in a terminal."
   de: "Der Host-Key ist noch nicht bestätigt. Verbinde dich einmal im Terminal."
@@ -213,8 +213,14 @@ interrupted:
   en: "cancelled, changes were left behind; check the stashes too"
   de: "abgebrochen, Änderungen sind zurückgeblieben; auch die Stashes prüfen"
 passphrase_title:
-  en: "Passphrase for an SSH key"
-  de: "Passphrase für einen SSH-Key"
+  en: "Passphrase for a key"
+  de: "Passphrase für einen Key"
+gpg_prompt:
+  en: "Enter the passphrase of GPG key %{key}."
+  de: "Gib die Passphrase des GPG-Keys %{key} ein."
+gpg_prompt_again:
+  en: "That passphrase was wrong. Enter the one of GPG key %{key} again."
+  de: "Die Passphrase war falsch. Gib die des GPG-Keys %{key} erneut ein."
 passphrase_more:
   en: "%{n} more are waiting."
   de: "%{n} weitere warten."

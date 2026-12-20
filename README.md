@@ -15,7 +15,7 @@ Early stage (0.1.0), for personal use. Developed on macOS; Windows is a target b
 - Side-by-side diff with editing of the working tree, image comparison, hex view
 - Merge preview, conflict resolution, interactive rebase, cherry-pick, worktrees
 
-Keel stores no credentials. It uses your existing credential helpers, SSH agent and signing setup, and passes an SSH passphrase through when one is asked for.
+Keel stores no credentials. It uses your existing credential helpers, SSH agent and signing setup, and passes an SSH or GPG key passphrase through when one is asked for.
 
 **Servers** (ASP.NET):
 

@@ -6,6 +6,7 @@ mod conflict;
 mod env;
 mod extra;
 mod forge;
+mod gpg;
 mod guard;
 mod history;
 mod ops;

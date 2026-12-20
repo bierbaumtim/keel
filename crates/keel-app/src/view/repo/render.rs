@@ -1,10 +1,12 @@
 use crate::view::style::OffIf as _;
+use crate::view::style::Panes;
 use crate::view::style::RowHover as _;
 use crate::view::style::clickable;
 use crate::view::style::{Lucide, icon};
 use crate::view::style::{loading, nothing, toggle, waiting};
 use crate::view::style::{open_folder, split};
 use gpui_kit::component::Size;
+use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::toolbar::Toolbar;
 use std::borrow::Cow;
@@ -422,10 +424,12 @@ impl RepoView {
     fn commit_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let may_commit = self.may_commit(cx);
         v_flex()
+            .size_full()
             .gap_2()
             .child(
                 div()
-                    .h(px(90.))
+                    .flex_1()
+                    .min_h_0()
                     // Before the field turns it into a line break.
                     .capture_action(cx.listener(|this, enter: &Enter, window, cx| {
                         if enter.secondary {
@@ -1004,17 +1008,35 @@ impl RepoView {
             true => nothing(Lucide::CircleCheck, t!("no_changes")).into_any_element(),
             false => list.into_any_element(),
         };
-        let files = v_flex()
+        let changed = panel(cx)
             .size_full()
-            .gap_2()
+            .child(h_flex().justify_end().child(self.view_toggle(cx)))
+            .child(list);
+        // Like `split`, but it is the lower pane that keeps its height.
+        let height = cx
+            .try_global::<Panes>()
+            .and_then(|panes| panes.0.get("commit").copied())
+            .unwrap_or(170.);
+        let files = v_resizable("commit")
+            .child(resizable_panel().child(v_flex().size_full().pb_1().child(changed)))
             .child(
-                panel(cx)
-                    .flex_1()
-                    .min_h_0()
-                    .child(h_flex().justify_end().child(self.view_toggle(cx)))
-                    .child(list),
+                resizable_panel()
+                    .size(px(height))
+                    .size_range(px(140.)..px(600.))
+                    .fixed()
+                    .child(
+                        v_flex()
+                            .size_full()
+                            .pt_1()
+                            .child(panel(cx).size_full().child(self.commit_panel(cx))),
+                    ),
             )
-            .child(panel(cx).child(self.commit_panel(cx)));
+            .on_resize(|state, _, cx| {
+                if let Some(size) = state.read(cx).sizes().last() {
+                    let size = f32::from(*size);
+                    cx.default_global::<Panes>().0.insert("commit".into(), size);
+                }
+            });
         let detail = panel(cx)
             .size_full()
             .gap_2()

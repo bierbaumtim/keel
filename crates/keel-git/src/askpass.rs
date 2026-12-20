@@ -1,9 +1,10 @@
-//! Passing an SSH key passphrase from the app to ssh.
+//! Passing a key passphrase from the app to ssh, or to gpg (see `gpg.rs`).
 //!
 //! ssh starts the askpass program; that program asks the app over a loopback
 //! connection that exists only while one git command runs. Only passphrases are
 //! passed on. Nothing is stored or logged.
 
+use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -12,16 +13,17 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use crate::gpg;
 use crate::runner::{PROMPT_MARKER, Prompt};
 
 const ADDRESS: &str = "KEEL_ASKPASS_ADDR";
 const TOKEN: &str = "KEEL_ASKPASS_TOKEN";
 
-/// A passphrase ssh needs for a command on `repo`.
+/// A passphrase ssh or gpg needs for a command on `repo`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
     pub repo: PathBuf,
-    /// ssh's own text; it names the key.
+    /// ssh's own text, or ours for gpg; it names the key.
     pub prompt: String,
 }
 
@@ -117,15 +119,22 @@ fn ask(address: &str, token: &str, prompt: &str) -> Option<String> {
     lines.next()?.ok()
 }
 
-/// The askpass program. Prints the answer for ssh, or reports the refused
-/// prompt on stderr and fails. Returns the exit code.
-pub fn askpass_program(prompt: &str) -> i32 {
-    let prompt = prompt.replace(['\r', '\n'], " ");
-    let answer = std::env::var(ADDRESS)
-        .ok()
-        .zip(std::env::var(TOKEN).ok())
-        .and_then(|(address, token)| ask(&address, &token, &prompt));
-    match answer {
+/// What the app answers to `prompt`, when it listens.
+fn ask_app(prompt: &str) -> Option<String> {
+    let address = std::env::var(ADDRESS).ok()?;
+    ask(&address, &std::env::var(TOKEN).ok()?, prompt)
+}
+
+/// The program git and ssh start to have something asked. As askpass it prints
+/// the answer, or reports the refused prompt on stderr and fails; with gpg's
+/// arguments it signs. Returns the exit code.
+pub fn askpass_program(args: &[OsString]) -> i32 {
+    if gpg::is_call(args) {
+        return gpg::program(args, ask_app);
+    }
+    let prompt = args.first().map(|arg| arg.to_string_lossy());
+    let prompt = prompt.unwrap_or_default().replace(['\r', '\n'], " ");
+    match ask_app(&prompt) {
         Some(secret) if writeln!(io::stdout(), "{secret}").is_ok() => 0,
         _ => {
             eprintln!("{PROMPT_MARKER}{prompt}");
