@@ -1,16 +1,23 @@
 //! The settings page. An empty field, or a box left as it was, follows the
 //! built-in default.
 
-use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::IndexPath;
+use gpui_kit::component::combobox::{Combobox, ComboboxEvent, ComboboxState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::searchable_list::SearchableVec;
+use gpui_kit::component::setting::{
+    NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
+};
 use gpui_kit::*;
 use rust_i18n::t;
 
 use super::Keel;
-use super::style::{clickable, panel};
-use crate::config::{CONSOLE_LINES, JOBS};
+use crate::config::{CONSOLE_LINES, Config, JOBS};
+
+pub(super) type Choice = ComboboxState<SearchableVec<SharedString>>;
+
+/// What `Config::pull` can be, in the order the list shows them.
+const PULL_MODES: [&str; 3] = ["ff-only", "merge", "rebase"];
 
 /// A setting typed as text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -122,190 +129,350 @@ impl Keel {
         cx.notify();
     }
 
-    /// The input of a field, created when it is first shown, and its row.
-    fn field_row(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let input = match self.fields.get(&field) {
-            Some((input, _)) => input.clone(),
-            None => {
-                let (value, placeholder) = (self.setting(field), field.default_text());
-                let input = cx.new(|cx| {
-                    InputState::new(window, cx)
-                        .placeholder(placeholder)
-                        .default_value(value)
-                });
-                let changed = cx.subscribe_in(
-                    &input,
-                    window,
-                    move |this, input, event: &InputEvent, window, cx| {
-                        if matches!(event, InputEvent::Change) {
-                            let value = input.read(cx).value();
-                            this.set_setting(field, &value, window, cx);
-                        }
+    /// The input of a text field, created when it is first shown. Not the
+    /// component's own: that one writes the stored value back while typing.
+    fn field_input(
+        &mut self,
+        field: Field,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        if let Some((input, _)) = self.fields.get(&field) {
+            return input.clone();
+        }
+        let (value, placeholder) = (self.setting(field), field.default_text());
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .default_value(value)
+        });
+        let changed = cx.subscribe_in(
+            &input,
+            window,
+            move |this, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let value = input.read(cx).value();
+                    this.set_setting(field, &value, window, cx);
+                }
+            },
+        );
+        self.fields.insert(field, (input.clone(), changed));
+        input
+    }
+
+    fn text_item(
+        &mut self,
+        field: Field,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> SettingItem {
+        let input = self.field_input(field, window, cx);
+        let shown = input.clone();
+        let (read, keel) = (cx.entity(), cx.entity());
+        let control =
+            SettingField::render(move |_, _, _| div().w(px(260.)).child(Input::new(&shown)))
+                .on_reset(
+                    move |cx| !read.read(cx).setting(field).is_empty(),
+                    move |window, cx| {
+                        input.update(cx, |input, cx| input.set_value("", window, cx));
+                        keel.update(cx, |keel, cx| keel.set_setting(field, "", window, cx));
                     },
                 );
-                self.fields.insert(field, (input.clone(), changed));
-                input
-            }
-        };
-        let reset = (!self.setting(field).is_empty()).then(|| {
-            let input = input.clone();
-            clickable(field.key())
-                .ghost()
-                .label(t!("reset").to_string())
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    input.update(cx, |input, cx| input.set_value("", window, cx));
-                    this.set_setting(field, "", window, cx);
-                }))
+        SettingItem::new(field.label(), control)
+    }
+
+    /// A list to pick one of `items` from, created when it is first shown.
+    #[allow(clippy::too_many_arguments)]
+    fn choice(
+        &mut self,
+        id: &'static str,
+        items: impl FnOnce(&App) -> Vec<SharedString>,
+        chosen: fn(&Self, &[SharedString]) -> usize,
+        store: fn(&mut Self, usize, &SharedString, &mut Window, &mut Context<Self>),
+        searchable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Choice> {
+        if let Some((state, _)) = self.choices.get(id) {
+            return state.clone();
+        }
+        let items = items(cx);
+        let selected = vec![IndexPath::default().row(chosen(self, &items))];
+        let all = items.clone();
+        let state = cx.new(|cx| {
+            ComboboxState::new(SearchableVec::new(items), selected, window, cx)
+                .searchable(searchable)
         });
-        h_flex()
-            .gap_2()
-            .child(div().w(px(320.)).child(field.label()))
-            .child(div().w(px(260.)).child(Input::new(&input)))
-            .children(reset)
+        let picked = cx.subscribe_in(
+            &state,
+            window,
+            move |this, _, event: &ComboboxEvent<SearchableVec<SharedString>>, window, cx| {
+                let ComboboxEvent::Change(values) = event else {
+                    return;
+                };
+                if let Some(value) = values.first()
+                    && let Some(at) = all.iter().position(|item| item == value)
+                {
+                    store(this, at, value, window, cx);
+                }
+            },
+        );
+        self.choices.insert(id, (state.clone(), picked));
+        state
+    }
+
+    /// The installed fonts, after the entry for the theme's own.
+    fn font_item(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingItem {
+        let state = self.choice(
+            "code_font",
+            |cx| {
+                let fonts = cx.text_system().all_font_names();
+                // Names with a leading dot are the system's private fonts.
+                let fonts = fonts.into_iter().filter(|name| !name.starts_with('.'));
+                std::iter::once(SharedString::from(t!("theme_default").to_string()))
+                    .chain(fonts.map(SharedString::from))
+                    .collect()
+            },
+            |this, items| {
+                let font = this.config.code_font.as_deref();
+                font.and_then(|font| items.iter().position(|item| item == font))
+                    .unwrap_or_default()
+            },
+            |this, at, font, window, cx| {
+                let font = if at == 0 { "" } else { font.as_ref() };
+                this.set_setting(Field::CodeFont, font, window, cx);
+            },
+            true,
+            window,
+            cx,
+        );
+        let shown = state.clone();
+        let (read, keel) = (cx.entity(), cx.entity());
+        let control =
+            SettingField::render(move |_, _, _| div().w(px(260.)).child(Combobox::new(&shown)))
+                .on_reset(
+                    move |cx| read.read(cx).config.code_font.is_some(),
+                    move |window, cx| {
+                        state.update(cx, |state, cx| {
+                            state.set_selected_indices([IndexPath::default()], window, cx)
+                        });
+                        keel.update(cx, |keel, cx| {
+                            keel.set_setting(Field::CodeFont, "", window, cx)
+                        });
+                    },
+                );
+        SettingItem::new(Field::CodeFont.label(), control)
+    }
+
+    fn pull_item(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingItem {
+        let state = self.choice(
+            "default_pull",
+            |_| {
+                [t!("pull_ff_only"), t!("pull_merge"), t!("pull_rebase")]
+                    .map(|label| SharedString::from(label.to_string()))
+                    .to_vec()
+            },
+            |this, _| {
+                let chosen = PULL_MODES.iter().position(|mode| *mode == this.config.pull);
+                chosen.unwrap_or_default()
+            },
+            |this, at, _, _, cx| {
+                if let Some(mode) = PULL_MODES.get(at) {
+                    this.config.pull = (*mode).into();
+                    this.save();
+                    cx.notify();
+                }
+            },
+            false,
+            window,
+            cx,
+        );
+        let control =
+            SettingField::render(move |_, _, _| div().w(px(260.)).child(Combobox::new(&state)));
+        SettingItem::new(t!("default_pull").to_string(), control)
+    }
+
+    /// A number; only one other than `default` is stored.
+    fn number_item(
+        field: Field,
+        default: f64,
+        (min, max): (f64, f64),
+        cx: &mut Context<Self>,
+    ) -> SettingItem {
+        let (read, keel) = (cx.entity(), cx.entity());
+        let options = NumberFieldOptions { min, max, step: 1. };
+        let control = SettingField::number_input(
+            options,
+            move |cx| read.read(cx).setting(field).parse().unwrap_or(default),
+            move |value: f64, cx| {
+                let value = value.round();
+                let text = if value == default {
+                    String::new()
+                } else {
+                    value.to_string()
+                };
+                later(&keel, cx, move |keel, window, cx| {
+                    keel.set_setting(field, &text, window, cx)
+                });
+            },
+        )
+        .default_value(default);
+        SettingItem::new(field.label(), control)
     }
 
     /// A yes or no; only a choice other than `default` is stored.
-    fn flag(
-        &self,
+    fn flag_item(
         id: &'static str,
-        value: Option<bool>,
         default: bool,
-        store: fn(&mut Self, Option<bool>),
+        value: fn(&Config) -> bool,
+        store: fn(&mut Config, Option<bool>),
         cx: &mut Context<Self>,
-    ) -> Checkbox {
-        Checkbox::new(id)
-            .cursor_pointer()
-            .label(t!(id).to_string())
-            .checked(value.unwrap_or(default))
-            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                store(this, (*checked != default).then_some(*checked));
-                this.save();
-                cx.notify();
-            }))
+    ) -> SettingItem {
+        let (read, keel) = (cx.entity(), cx.entity());
+        let control = SettingField::checkbox(
+            move |cx| value(&read.read(cx).config),
+            move |checked, cx| {
+                later(&keel, cx, move |keel, _, cx| {
+                    store(&mut keel.config, (checked != default).then_some(checked));
+                    keel.save();
+                    cx.notify();
+                })
+            },
+        )
+        .default_value(default);
+        SettingItem::new(t!(id).to_string(), control)
+    }
+
+    fn theme_item(cx: &mut Context<Self>) -> SettingItem {
+        let (read, keel) = (cx.entity(), cx.entity());
+        let options = vec![
+            option("system", t!("theme_system")),
+            option("light", t!("theme_light")),
+            option("dark", t!("theme_dark")),
+        ];
+        let control = SettingField::dropdown(
+            options,
+            move |cx| read.read(cx).config.theme.clone().into(),
+            move |value: SharedString, cx| {
+                later(&keel, cx, move |keel, window, cx| {
+                    keel.set_theme(&value, window, cx)
+                })
+            },
+        )
+        .default_value("system");
+        SettingItem::new(t!("theme_label").to_string(), control)
+    }
+
+    fn language_item(cx: &mut Context<Self>) -> SettingItem {
+        let keel = cx.entity();
+        let options = vec![
+            option("de", "Deutsch".into()),
+            option("en", "English".into()),
+        ];
+        let control = SettingField::dropdown(
+            options,
+            |_| rust_i18n::locale().to_string().into(),
+            move |value: SharedString, cx| {
+                later(&keel, cx, move |keel, _, cx| {
+                    rust_i18n::set_locale(&value);
+                    keel.config.language = Some(value.to_string());
+                    // Their texts are in the language left.
+                    keel.fields.clear();
+                    keel.choices.clear();
+                    keel.save();
+                    cx.notify();
+                })
+            },
+        );
+        SettingItem::new(t!("language_label").to_string(), control)
     }
 
     pub(super) fn settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let [font, size, timeout, jobs, depth, skip, dotnet, lines, grace] = [
-            Field::CodeFont,
-            Field::CodeSize,
-            Field::Timeout,
-            Field::Jobs,
-            Field::Depth,
-            Field::Skip,
-            Field::Dotnet,
-            Field::Lines,
-            Field::Grace,
-        ]
-        .map(|field| self.field_row(field, window, cx));
-        let wrap = self.flag(
-            "wrap_files",
-            self.config.wrap_files,
-            false,
-            |this, value| this.config.wrap_files = value,
-            cx,
-        );
-        let prune = self.flag(
-            "fetch_prune",
-            Some(self.config.prune),
-            true,
-            |this, value| this.config.prune = value.unwrap_or(true),
-            cx,
-        );
-        let signoff = self.flag(
-            "signoff_default",
-            self.config.signoff,
-            false,
-            |this, value| this.config.signoff = value,
-            cx,
-        );
-        let focus = self.flag(
-            "refresh_on_focus",
-            self.config.refresh_on_focus,
-            true,
-            |this, value| this.config.refresh_on_focus = value,
-            cx,
-        );
-        let choice = |id: &'static str, label: String, chosen: bool| {
-            let button = clickable(id).label(label);
-            if chosen { button.primary() } else { button }
+        let appearance = [
+            Self::theme_item(cx),
+            Self::language_item(cx),
+            self.font_item(window, cx),
+            Self::number_item(Field::CodeSize, 13., (8., 32.), cx),
+            Self::flag_item(
+                "wrap_files",
+                false,
+                |config| config.wrap_files.unwrap_or(false),
+                |config, value| config.wrap_files = value,
+                cx,
+            ),
+        ];
+        let timeout = keel_git::NETWORK_TIMEOUT.as_secs() as f64;
+        let git = [
+            self.pull_item(window, cx),
+            Self::flag_item(
+                "fetch_prune",
+                true,
+                |config| config.prune,
+                |config, value| config.prune = value.unwrap_or(true),
+                cx,
+            ),
+            Self::flag_item(
+                "signoff_default",
+                false,
+                |config| config.signoff.unwrap_or(false),
+                |config, value| config.signoff = value,
+                cx,
+            ),
+            Self::flag_item(
+                "refresh_on_focus",
+                true,
+                |config| config.refresh_on_focus.unwrap_or(true),
+                |config, value| config.refresh_on_focus = value,
+                cx,
+            ),
+            Self::number_item(Field::Timeout, timeout, (10., 3600.), cx),
+            Self::number_item(Field::Jobs, JOBS as f64, (1., 64.), cx),
+        ];
+        let depth = keel_git::MAX_DEPTH as f64;
+        let scans = [
+            Self::number_item(Field::Depth, depth, (1., 32.), cx),
+            self.text_item(Field::Skip, window, cx),
+        ];
+        let grace = keel_dotnet::GRACE.as_secs() as f64;
+        let lines = CONSOLE_LINES as f64;
+        let servers = [
+            self.text_item(Field::Dotnet, window, cx),
+            Self::number_item(Field::Lines, lines, (100., 1_000_000.), cx),
+            Self::number_item(Field::Grace, grace, (0., 60.), cx),
+        ];
+        let page = |title: String, items: Vec<SettingItem>| {
+            SettingPage::new(title).group(SettingGroup::new().items(items))
         };
-        let theme = |id: &'static str, value: &'static str, label: String| {
-            choice(id, label, self.config.theme == value)
-                .on_click(cx.listener(move |this, _, window, cx| this.set_theme(value, window, cx)))
-        };
-        let language = |id: &'static str, value: &'static str, label: &str| {
-            choice(id, label.into(), &*rust_i18n::locale() == value).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    rust_i18n::set_locale(value);
-                    this.config.language = Some(value.into());
-                    this.save();
-                    cx.notify();
-                },
-            ))
-        };
-        let pull = |id: &'static str, value: &'static str, label: String| {
-            choice(id, label, self.config.pull == value).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.config.pull = value.into();
-                    this.save();
-                    cx.notify();
-                },
-            ))
-        };
-        let section = |title: String, cx: &App| panel(cx).gap_2().child(title);
-        let appearance = section(t!("appearance").into(), cx)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(theme("theme-system", "system", t!("theme_system").into()))
-                    .child(theme("theme-light", "light", t!("theme_light").into()))
-                    .child(theme("theme-dark", "dark", t!("theme_dark").into())),
-            )
-            .child(t!("language_label").to_string())
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(language("language-de", "de", "Deutsch"))
-                    .child(language("language-en", "en", "English")),
-            )
-            .child(font)
-            .child(size)
-            .child(wrap);
-        let git = section(t!("git").into(), cx)
-            .child(t!("default_pull").to_string())
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(pull(
-                        "default-ff-only",
-                        "ff-only",
-                        t!("pull_ff_only").into(),
-                    ))
-                    .child(pull("default-merge", "merge", t!("pull_merge").into()))
-                    .child(pull("default-rebase", "rebase", t!("pull_rebase").into())),
-            )
-            .child(prune)
-            .child(signoff)
-            .child(focus)
-            .child(timeout)
-            .child(jobs);
-        let scans = section(t!("scans").into(), cx).child(depth).child(skip);
-        let servers = section(t!("servers").into(), cx)
-            .child(dotnet)
-            .child(lines)
-            .child(grace);
         div()
-            .id("settings")
             .size_full()
-            .overflow_y_scroll()
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(appearance)
-                    .child(git)
-                    .child(scans)
-                    .child(servers),
-            )
+            .child(Settings::new("settings").pages([
+                page(t!("appearance").into(), appearance.into()),
+                page(t!("git").into(), git.into()),
+                page(t!("scans").into(), scans.into()),
+                page(t!("servers").into(), servers.into()),
+            ]))
             .into_any_element()
     }
+}
+
+fn option(value: &'static str, label: std::borrow::Cow<str>) -> (SharedString, SharedString) {
+    (value.into(), label.to_string().into())
+}
+
+/// Runs `change` once the field that calls this is done: its callback has no
+/// window.
+fn later(
+    keel: &Entity<Keel>,
+    cx: &mut App,
+    change: impl FnOnce(&mut Keel, &mut Window, &mut Context<Keel>) + 'static,
+) {
+    let window = cx.active_window().or_else(|| cx.windows().first().copied());
+    let keel = keel.clone();
+    cx.defer(move |cx| {
+        if let Some(window) = window {
+            let _ = window.update(cx, |_, window, cx| {
+                keel.update(cx, |keel, cx| change(keel, window, cx))
+            });
+        }
+    });
 }

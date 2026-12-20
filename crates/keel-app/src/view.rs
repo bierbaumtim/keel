@@ -180,6 +180,8 @@ pub struct Keel {
     code_font: Option<(SharedString, Pixels)>,
     /// The text fields of the settings, once they are shown.
     fields: std::collections::HashMap<settings::Field, (Entity<InputState>, Subscription)>,
+    /// The settings' lists to pick from.
+    choices: std::collections::HashMap<&'static str, (Entity<settings::Choice>, Subscription)>,
     /// Asked whether to stop the servers and quit.
     quit_asked: bool,
     /// Quits once no server is left.
@@ -350,6 +352,7 @@ impl Keel {
             confirm: None,
             code_font: None,
             fields: Default::default(),
+            choices: Default::default(),
             quit_asked: false,
             quitting: false,
             filter,

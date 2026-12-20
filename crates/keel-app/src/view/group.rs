@@ -1,5 +1,6 @@
 //! Server groups: a saved list of servers shown as one grid of consoles.
 
+use super::style::nothing;
 use crate::view::style::clickable;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -451,13 +452,7 @@ impl Keel {
             tiles.push(tile);
         }
         let body = if tiles.is_empty() {
-            v_flex()
-                .size_full()
-                .items_center()
-                .justify_center()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("empty_group").to_string())
-                .into_any_element()
+            nothing(Lucide::LayoutDashboard, t!("empty_group")).into_any_element()
         } else {
             let across = columns(tiles.len());
             let mut tiles = tiles.into_iter().peekable();

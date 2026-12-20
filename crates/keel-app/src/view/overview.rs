@@ -1,7 +1,11 @@
 //! The overview page: a switch between the repositories and the servers, and
 //! the table of the servers with what can be done to several of them.
 
+use super::style::nothing;
 use crate::view::style::clickable;
+use gpui_kit::component::Size;
+use gpui_kit::component::separator::Separator;
+use gpui_kit::component::toolbar::Toolbar;
 use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -191,8 +195,11 @@ impl Keel {
         } else {
             t!("scope_shown", n = self.config.servers.len())
         };
-        let toolbar = h_flex()
-            .gap_2()
+        let toolbar = Toolbar::new("server-actions")
+            .with_size(Size::Medium)
+            .p_0()
+            .min_h_8()
+            .flex_wrap()
             .child(
                 button(
                     "add-projects",
@@ -206,59 +213,62 @@ impl Keel {
                 ),
             )
             .child(
-                button("rescan-projects", Lucide::FolderSync, t!("rescan").into())
+                Button::new("rescan-projects")
+                    .icon(icon(Lucide::FolderSync))
+                    .tooltip(t!("rescan").to_string())
+                    .accessibility_label(t!("rescan").to_string())
                     .ghost()
                     .off_if(busy || self.config.server_roots.is_empty())
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.execute(Cmd::RescanProjects, window, cx)
                     })),
-            );
-        let bulk =
-            h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .min_w(px(130.))
-                        .text_color(cx.theme().muted_foreground)
-                        .child(scope.to_string()),
-                )
-                .child(
-                    button("bulk-start", Lucide::Play, t!("start").into())
-                        .off_if(none)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.act_on_servers(ServerAction::Start, cx)
-                        })),
-                )
-                .child(
-                    button("bulk-stop", Lucide::Square, t!("stop").into())
-                        .off_if(none)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.act_on_servers(ServerAction::Stop, cx)
-                        })),
-                )
-                .child(
-                    button("bulk-restart", Lucide::RotateCw, t!("restart").into())
-                        .off_if(none)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.act_on_servers(ServerAction::Restart, cx)
-                        })),
-                )
-                .child(
-                    button(
-                        "bulk-group",
-                        Lucide::LayoutDashboard,
-                        t!("open_as_group").into(),
-                    )
+            )
+            .content(Separator::vertical().h_4())
+            .content(
+                div()
+                    .min_w(px(130.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(scope.to_string()),
+            )
+            .child(
+                button("bulk-start", Lucide::Play, t!("start").into())
                     .off_if(none)
-                    .on_click(cx.listener(|this, _, window, cx| this.group_servers(window, cx))),
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.act_on_servers(ServerAction::Start, cx)),
+                    ),
+            )
+            .child(
+                button("bulk-stop", Lucide::Square, t!("stop").into())
+                    .off_if(none)
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.act_on_servers(ServerAction::Stop, cx)),
+                    ),
+            )
+            .child(
+                button("bulk-restart", Lucide::RotateCw, t!("restart").into())
+                    .off_if(none)
+                    .on_click(
+                        cx.listener(|this, _, _, cx| {
+                            this.act_on_servers(ServerAction::Restart, cx)
+                        }),
+                    ),
+            )
+            .child(
+                button(
+                    "bulk-group",
+                    Lucide::LayoutDashboard,
+                    t!("open_as_group").into(),
                 )
-                .children((checked > 0).then(|| {
-                    button("bulk-remove", Lucide::Trash, t!("remove").into())
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.remove_checked_servers(window, cx)
-                        }))
-                }));
+                .off_if(none)
+                .on_click(cx.listener(|this, _, window, cx| this.group_servers(window, cx))),
+            )
+            .children((checked > 0).then(|| {
+                button("bulk-remove", Lucide::Trash, t!("remove").into())
+                    .cursor_pointer()
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.remove_checked_servers(window, cx)),
+                    )
+            }));
 
         let figure = |label: String, count: usize, shade: Tone| {
             v_flex()
@@ -297,13 +307,7 @@ impl Keel {
         let body = if scanned {
             self.selection(cx).into_any_element()
         } else if none {
-            v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("no_servers").to_string())
-                .into_any_element()
+            nothing(Lucide::Server, t!("no_servers")).into_any_element()
         } else {
             let column = |width: f32, label: String| div().w(px(width)).child(label);
             v_flex()
@@ -342,7 +346,7 @@ impl Keel {
         v_flex()
             .size_full()
             .gap_2()
-            .child(panel(cx).gap_2().child(toolbar).child(bulk))
+            .child(panel(cx).child(toolbar))
             .child(panel(cx).child(figures))
             .child(panel(cx).flex_1().min_h_0().child(body))
             .into_any_element()

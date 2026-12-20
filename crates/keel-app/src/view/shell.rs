@@ -1,6 +1,7 @@
 //! The frame of the window: sidebar, tabs, and what a tab shows.
 
 use super::DRAFTS;
+use super::style::nothing;
 use crate::config::save_drafts;
 use crate::view::style::clickable;
 use std::path::{Path, PathBuf};
@@ -872,10 +873,7 @@ impl Render for Keel {
             });
         }
         let content = match self.tabs.get(self.active) {
-            None => div()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("no_tab").to_string())
-                .into_any_element(),
+            None => nothing(Lucide::PanelLeft, t!("no_tab")).into_any_element(),
             Some(Tab::Overview) => self.overview(cx),
             Some(Tab::Settings) => self.settings(window, cx),
             Some(Tab::Group(name)) => {

@@ -3,6 +3,8 @@
 use super::*;
 use crate::view::style::clickable;
 use crate::view::style::{loading, nothing, waiting};
+use gpui_kit::component::Size;
+use gpui_kit::component::toolbar::Toolbar;
 
 /// What is loaded for the selected tag.
 #[derive(Default)]
@@ -180,67 +182,76 @@ impl RepoView {
         release: &Release,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
         let commits = match &release.commits {
             None => return waiting(t!("loading_release_commits"), cx).into_any_element(),
             Some(Err(error)) => return self.note(error.clone(), cx).into_any_element(),
             Some(Ok(commits)) => commits,
         };
-        let rows = commits.iter().map(|commit| {
-            let (oid, title) = (commit.oid.clone(), commit.subject.clone());
-            let open = self
-                .history
-                .opened
-                .as_ref()
-                .is_some_and(|opened| opened.oid == commit.oid);
-            h_flex()
-                .id(SharedString::from(commit.oid.clone()))
-                .cursor_pointer()
-                .hoverable_tooltip(self.commit_tip(commit))
-                .flex_shrink_0()
-                .h(px(ROW_HEIGHT))
-                .gap_3()
-                .px_1()
-                .rounded_md()
-                .when(open, |row| row.bg(cx.theme().accent))
-                .row_hover(open, cx)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(commit.subject.clone()),
-                )
-                .child(div().text_color(muted).child(commit.author.clone()))
-                .child(
-                    div()
-                        .w(px(90.))
-                        .text_right()
-                        .text_color(muted)
-                        .child(age(commit.time)),
-                )
-                .child(
-                    div()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_color(muted)
-                        .child(commit.oid.chars().take(8).collect::<String>()),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.toggle_commit(oid.clone(), title.clone(), cx);
-                }))
-        });
         if commits.is_empty() {
             let text = t!("no_release_commits");
             return nothing(Lucide::GitCommitHorizontal, text).into_any_element();
         }
-        v_flex()
-            .id(SharedString::from(format!("commits-{tag}")))
-            .size_full()
-            .overflow_y_scroll()
-            .children(rows)
-            .into_any_element()
+        uniform_list(
+            SharedString::from(format!("commits-{tag}")),
+            commits.len(),
+            cx.processor(|this, range: Range<usize>, _, cx| {
+                range
+                    .filter_map(|index| this.release_row(index, cx))
+                    .collect()
+            }),
+        )
+        .size_full()
+        .into_any_element()
+    }
+
+    fn release_row(&self, index: usize, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let (_, release) = self.history.tag.as_ref()?;
+        let commit = release.commits.as_ref()?.as_ref().ok()?.get(index)?;
+        let muted = cx.theme().muted_foreground;
+        let (oid, title) = (commit.oid.clone(), commit.subject.clone());
+        let open = self
+            .history
+            .opened
+            .as_ref()
+            .is_some_and(|opened| opened.oid == commit.oid);
+        let row = h_flex()
+            .id(SharedString::from(commit.oid.clone()))
+            .cursor_pointer()
+            .hoverable_tooltip(self.commit_tip(commit))
+            .w_full()
+            .h(px(ROW_HEIGHT))
+            .gap_3()
+            .px_1()
+            .rounded_md()
+            .when(open, |row| row.bg(cx.theme().accent))
+            .row_hover(open, cx)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(commit.subject.clone()),
+            )
+            .child(div().text_color(muted).child(commit.author.clone()))
+            .child(
+                div()
+                    .w(px(90.))
+                    .text_right()
+                    .text_color(muted)
+                    .child(age(commit.time)),
+            )
+            .child(
+                div()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_color(muted)
+                    .child(commit.oid.chars().take(8).collect::<String>()),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle_commit(oid.clone(), title.clone(), cx);
+            }));
+        Some(row)
     }
 
     pub(super) fn tag_row(
@@ -321,7 +332,9 @@ impl RepoView {
             Some((tag, release)) => self.release(tag, release, cx),
             // The list already says that there are none.
             None if tags.is_empty() => div(),
-            None => div().child(self.note(t!("select_tag").into(), cx)),
+            None => div()
+                .size_full()
+                .child(nothing(Lucide::Tag, t!("select_tag"))),
         };
         let order = self.tag_order();
         let rows = uniform_list(
@@ -348,8 +361,10 @@ impl RepoView {
             _ => None,
         };
         let asking = self.history.hosted.is_none();
-        let bar = h_flex()
-            .gap_2()
+        let bar = Toolbar::new("tag-actions")
+            .with_size(Size::XSmall)
+            .p_0()
+            .min_h_7()
             .child(
                 self.xsmall("new-tag", t!("new_tag").into())
                     .icon(icon(Lucide::TagPlus))
@@ -364,8 +379,8 @@ impl RepoView {
                     .label(t!("reload_releases").to_string())
                     .on_click(cx.listener(|this, _, _, cx| this.load_releases(cx))),
             )
-            .children(asking.then(|| loading(t!("loading_releases")).text_sm()))
-            .child(
+            .contents(asking.then(|| loading(t!("loading_releases")).text_sm().into_any_element()))
+            .content(
                 div()
                     .flex_1()
                     .min_w_0()

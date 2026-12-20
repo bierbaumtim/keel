@@ -74,6 +74,7 @@ impl RepoView {
                         } else {
                             this.history.shown.remove(&full);
                         }
+                        this.history.first_page();
                         cx.notify();
                     })),
             )

@@ -86,7 +86,7 @@ impl RepoView {
             None if self.stash_list().is_empty() => panel(cx).size_full(),
             None => panel(cx)
                 .size_full()
-                .child(self.note(t!("select_stash").into(), cx)),
+                .child(nothing(Lucide::Archive, t!("select_stash"))),
         };
         let list = panel(cx)
             .size_full()

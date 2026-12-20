@@ -16,6 +16,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::pagination::Pagination;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -44,8 +45,16 @@ pub(super) use tip::CommitTip;
 
 const ROW_HEIGHT: f32 = 24.;
 const LANE: f32 = 14.;
-/// Commits loaded at once.
-const PAGE: usize = 500;
+/// Commits on one page of the history.
+pub(super) const PAGE: usize = 500;
+
+/// How many pages `total` commits fill, where the one chosen starts, and how
+/// many of its commits are among the `loaded` ones.
+fn commit_pages(total: usize, loaded: usize, chosen: usize) -> (usize, usize, usize) {
+    let pages = total.div_ceil(PAGE).max(1);
+    let start = chosen.min(pages - 1) * PAGE;
+    (pages, start, loaded.saturating_sub(start).min(PAGE))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Page {
@@ -134,6 +143,8 @@ pub struct History {
     /// Refs shown in the graph; all if empty.
     shown: BTreeSet<String>,
     limit: usize,
+    /// The page of the history on display, from 0.
+    commit_page: usize,
     pub opened: Option<Opened>,
     /// The list above an opened commit is folded away.
     folded: bool,
@@ -154,7 +165,7 @@ impl History {
         let search = cx.new(|cx| InputState::new(window, cx));
         let events = cx.subscribe(&search, |this: &mut RepoView, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
-                this.history.limit = PAGE;
+                this.history.first_page();
                 this.refresh(cx);
             }
         });
@@ -164,7 +175,8 @@ impl History {
             search,
             field: Field::default(),
             shown: BTreeSet::new(),
-            limit: PAGE,
+            limit: PAGE + 1,
+            commit_page: 0,
             opened: None,
             folded: false,
             show_message: false,
@@ -174,6 +186,12 @@ impl History {
             ask: None,
             _search_events: events,
         }
+    }
+
+    /// For another search, which starts at the newest commit again.
+    fn first_page(&mut self) {
+        self.commit_page = 0;
+        self.limit = PAGE + 1;
     }
 
     fn search(&self, cx: &App) -> Search {
@@ -322,6 +340,24 @@ impl RepoView {
             Some(Ok((commits, ..))) => commits,
             _ => &[],
         }
+    }
+
+    /// Loads up to a page of the history, counted from 0, and shows its top.
+    pub(super) fn show_commits(&mut self, page: usize, cx: &mut Context<Self>) {
+        if page == self.history.commit_page {
+            return;
+        }
+        self.history.commit_page = page;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        // Up to here, for the graph, and one more for the arrow keys to go on
+        // to. Later refreshes read no further than this.
+        // shortcut: a far page reads every commit before it for the graph; page
+        // with --skip once that is too slow.
+        self.history.limit = (page + 1) * PAGE + 1;
+        if self.history.limit > self.commits().len() {
+            self.refresh(cx);
+        }
+        cx.notify();
     }
 
     pub(super) fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -609,7 +645,7 @@ impl RepoView {
     }
 
     fn commit_row(&self, index: usize, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(Ok((commits, rows, _))) = self.state.as_ref()?.commits.as_ref() else {
+        let Some(Ok((commits, rows, ..))) = self.state.as_ref()?.commits.as_ref() else {
             return None;
         };
         let commit = commits.get(index)?.clone();
@@ -906,6 +942,7 @@ impl RepoView {
             };
             button.on_click(cx.listener(move |this, _, _, cx| {
                 this.history.field = value;
+                this.history.first_page();
                 this.refresh(cx);
                 cx.notify();
             }))
@@ -932,20 +969,13 @@ impl RepoView {
                     .label(t!("show_all_refs", n = self.history.shown.len()).to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.history.shown.clear();
-                        this.refresh(cx);
-                    }))
-            }))
-            .children((self.commits().len() >= self.history.limit).then(|| {
-                clickable("more")
-                    .icon(icon(Lucide::ChevronsDown))
-                    .label(t!("load_more").to_string())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.history.limit += PAGE;
+                        this.history.first_page();
                         this.refresh(cx);
                     }))
             }))
             .children(fold);
 
+        let mut pager = None;
         let commits = self.state.as_ref().and_then(|state| state.commits.as_ref());
         let list = match commits {
             None => waiting(t!("loading_history"), cx).into_any_element(),
@@ -953,26 +983,43 @@ impl RepoView {
             Some(Ok((commits, ..))) if commits.is_empty() => {
                 nothing(Lucide::GitCommitHorizontal, t!("no_commits")).into_any_element()
             }
-            Some(Ok((commits, _, lanes))) => {
+            Some(Ok((commits, _, lanes, total))) => {
                 // A very wide history must not push the text out of view.
                 let width = LANE * (*lanes).min(16) as f32;
-                uniform_list(
-                    "commits",
-                    commits.len(),
-                    cx.processor(move |this, range: Range<usize>, _, cx| {
-                        range
-                            .filter_map(|index| this.commit_row(index, width, cx))
-                            .collect()
-                    }),
-                )
-                .track_scroll(&self.scroll)
-                .size_full()
-                .into_any_element()
+                let (pages, start, shown) =
+                    commit_pages(*total, commits.len(), self.history.commit_page);
+                let view = cx.entity();
+                pager = (pages > 1).then(|| {
+                    Pagination::new("commit-pages")
+                        .total_pages(pages)
+                        .current_page(start / PAGE + 1)
+                        .on_click(move |page, _, cx| {
+                            view.update(cx, |this, cx| this.show_commits(page - 1, cx))
+                        })
+                });
+                if shown == 0 {
+                    // Still being read, after a jump ahead.
+                    waiting(t!("loading_history"), cx).into_any_element()
+                } else {
+                    uniform_list(
+                        "commits",
+                        shown,
+                        cx.processor(move |this, range: Range<usize>, _, cx| {
+                            range
+                                .filter_map(|index| this.commit_row(start + index, width, cx))
+                                .collect()
+                        }),
+                    )
+                    .track_scroll(&self.scroll)
+                    .size_full()
+                    .into_any_element()
+                }
             }
         };
         let list = panel(cx)
             .size_full()
-            .child(div().flex_1().min_h_0().overflow_hidden().child(list));
+            .child(div().flex_1().min_h_0().overflow_hidden().child(list))
+            .children(pager.map(|pager| h_flex().justify_center().pt_1().child(pager)));
         let body = self.above_opened("history-height", list.into_any_element(), cx);
         v_flex()
             .size_full()
@@ -1013,6 +1060,18 @@ impl RepoView {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pages_the_commits_it_has() {
+        use super::{PAGE, commit_pages};
+        assert_eq!(commit_pages(0, 0, 0), (1, 0, 0));
+        assert_eq!(commit_pages(PAGE, PAGE, 0), (1, 0, PAGE));
+        assert_eq!(commit_pages(3 * PAGE + 2, PAGE + 1, 0), (4, 0, PAGE));
+        // Jumped ahead of what is loaded.
+        assert_eq!(commit_pages(3 * PAGE + 2, PAGE + 1, 3), (4, 3 * PAGE, 0));
+        // A page that is gone shows the last one.
+        assert_eq!(commit_pages(3, 3, 4), (1, 0, 3));
+    }
+
     #[test]
     fn formats_dates() {
         assert_eq!(super::date(0), "1970-01-01");

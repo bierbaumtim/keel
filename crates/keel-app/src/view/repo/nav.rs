@@ -4,6 +4,7 @@ use gpui_kit::component::dialog::Dialog;
 use gpui_kit::*;
 use keel_git::{Action, Area, Kind, RefKind};
 
+use super::history::PAGE;
 use super::history::{PAGES, Page};
 use super::render::Entry;
 use super::tree::Node;
@@ -163,7 +164,9 @@ impl RepoView {
                 {
                     let commit = &self.commits()[next];
                     let (oid, subject) = (commit.oid.clone(), commit.subject.clone());
-                    self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+                    self.show_commits(next / PAGE, cx);
+                    self.scroll
+                        .scroll_to_item(next % PAGE, ScrollStrategy::Nearest);
                     self.open_commit(oid, subject, cx);
                 }
             }

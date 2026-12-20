@@ -7,10 +7,10 @@ use gpui_kit::component::Icon;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle};
-use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::resizable::{
     ResizablePanelGroup, h_resizable, resizable_panel, v_resizable,
 };
+use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::theme::Theme;
 use gpui_kit::component::{ActiveTheme as _, Disableable, Sizable as _, h_flex, v_flex};
@@ -258,23 +258,18 @@ pub fn loading(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// A progress circle in the middle of the space that what is waited for will fill.
+/// Placeholder lines where what is waited for will appear, under its name.
 pub fn waiting(text: impl Into<SharedString>, cx: &App) -> Div {
-    let text = text.into();
+    let line = |width: f32| Skeleton::new().h(px(14.)).w(relative(width));
     v_flex()
         .size_full()
+        .overflow_hidden()
         .p_3()
         .gap_2()
-        .items_center()
-        .justify_center()
         .text_sm()
         .text_color(cx.theme().muted_foreground)
-        .child(
-            ProgressCircle::new(text.clone())
-                .loading(true)
-                .accessibility_label(text.clone()),
-        )
-        .child(text)
+        .child(text.into())
+        .children([0.9, 0.7, 0.8, 0.5, 0.75, 0.6].map(line))
 }
 
 /// Says that there is nothing to show, where it would have been.

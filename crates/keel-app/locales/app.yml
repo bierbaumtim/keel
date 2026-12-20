@@ -260,6 +260,9 @@ theme_light:
 theme_dark:
   en: "Dark"
   de: "Dunkel"
+theme_label:
+  en: "Theme"
+  de: "Erscheinungsbild"
 language_label:
   en: "Language"
   de: "Sprache"
@@ -392,9 +395,6 @@ search_path:
 show_all_refs:
   en: 'Show all refs (%{n} chosen)'
   de: 'Alle Refs zeigen (%{n} gewählt)'
-load_more:
-  en: 'Load more'
-  de: 'Mehr laden'
 no_commits:
   en: 'No commits found.'
   de: 'Keine Commits gefunden.'
@@ -1127,9 +1127,6 @@ console_lines:
 stop_grace:
   en: "Seconds a server gets to stop (at most 60)"
   de: "Sekunden, die ein Server zum Beenden bekommt (höchstens 60)"
-reset:
-  en: "Reset"
-  de: "Zurücksetzen"
 git:
   en: "Git"
   de: "Git"

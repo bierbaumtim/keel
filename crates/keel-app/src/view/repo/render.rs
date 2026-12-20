@@ -4,6 +4,9 @@ use crate::view::style::clickable;
 use crate::view::style::{Lucide, icon};
 use crate::view::style::{loading, nothing, toggle, waiting};
 use crate::view::style::{open_folder, split};
+use gpui_kit::component::Size;
+use gpui_kit::component::skeleton::Skeleton;
+use gpui_kit::component::toolbar::Toolbar;
 use std::borrow::Cow;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -191,28 +194,38 @@ impl RepoView {
         let branch = self.status_line().branch;
         let branch = match branch {
             Some(name) => div().font_weight(FontWeight::BOLD).child(name),
-            None => loading(t!("loading_branch")),
+            // Named for screen readers, as the placeholder says nothing.
+            None => div().child(
+                div()
+                    .id("branch-loading")
+                    .aria_label(t!("loading_branch").to_string())
+                    .child(Skeleton::new().w(px(120.)).h(px(14.))),
+            ),
         };
         let (ahead, behind) = status
             .and_then(|status| status.ahead_behind)
             .unwrap_or_default();
         let button =
             |id: &'static str, label: String| clickable(id).small().label(label).off_if(self.busy);
-        h_flex()
-            .gap_2()
-            .child(branch)
-            .children((ahead > 0).then(|| {
+        Toolbar::new("repo-bar")
+            .with_size(Size::Small)
+            .p_0()
+            .min_h_8()
+            .content(branch)
+            .contents((ahead > 0).then(|| {
                 div()
                     .text_color(tone(Tone::Good, cx))
                     .child(format!("↑{ahead}"))
+                    .into_any_element()
             }))
-            .children((behind > 0).then(|| {
+            .contents((behind > 0).then(|| {
                 div()
                     .text_color(tone(Tone::Bad, cx))
                     .child(format!("↓{behind}"))
+                    .into_any_element()
             }))
-            .child(div().flex_1())
-            .children(self.busy.then(|| loading(t!("running"))))
+            .content(div().flex_1())
+            .contents(self.busy.then(|| loading(t!("running")).into_any_element()))
             .child(
                 button("repo-fetch", t!("fetch").into())
                     .icon(icon(Lucide::CloudDownload))
@@ -221,12 +234,12 @@ impl RepoView {
                         this.run(Action::Fetch { prune }, cx)
                     })),
             )
-            .child(
+            .content(
                 Badge::new()
                     .count(behind as usize)
                     .child(self.pull_button(cx)),
             )
-            .child(
+            .content(
                 Badge::new().count(ahead as usize).child(
                     button("repo-push", t!("push").into())
                         .icon(icon(Lucide::ArrowUpFromLine))
@@ -702,7 +715,7 @@ impl RepoView {
 
     fn diff(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(text) = &self.text else {
-            return self.note(t!("no_difference").into(), cx);
+            return nothing(Lucide::Equal, t!("no_difference")).into_any_element();
         };
         let area = self
             .selected
@@ -909,7 +922,7 @@ impl RepoView {
             {
                 waiting(t!("loading_file"), cx).into_any_element()
             }
-            None => self.note(t!("pick_file").into(), cx),
+            None => nothing(Lucide::FileDiff, t!("pick_file")).into_any_element(),
             Some(Content::Message(message)) => self.note(message.clone(), cx),
             Some(Content::Pictures { .. }) if self.svg_as_text => self.diff(cx),
             Some(Content::Pictures { old, new, .. }) => {

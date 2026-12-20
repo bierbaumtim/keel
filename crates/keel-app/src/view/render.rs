@@ -1,6 +1,10 @@
 use super::style::OffIf as _;
+use super::style::nothing;
 use crate::view::style::clickable;
 use crate::view::style::{Lucide, icon};
+use gpui_kit::component::Size;
+use gpui_kit::component::separator::Separator;
+use gpui_kit::component::toolbar::Toolbar;
 use std::ops::Range;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -145,68 +149,75 @@ fn changes(row: &Row) -> Vec<(String, Tone)> {
 }
 
 impl Keel {
-    fn toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        h_flex()
-            .gap_2()
-            .child(
-                clickable("add")
-                    .icon(icon(Lucide::FolderPlus))
-                    .primary()
-                    .label(t!("add_folders").to_string())
-                    .off_if(self.scanning || self.pending.is_some())
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_folders(cx))),
-            )
-            .child(
-                clickable("clone")
-                    .icon(icon(Lucide::Download))
-                    .label(t!("clone_action").to_string())
-                    .off_if(self.git().is_none())
-                    .on_click(cx.listener(|this, _, window, cx| this.open_clone(window, cx))),
-            )
-            .child(
-                clickable("init")
-                    .icon(icon(Lucide::FolderGit2))
-                    .label(t!("init_action").to_string())
-                    .off_if(self.git().is_none())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.pick_init_folder(window, cx);
-                    })),
-            )
-            .child(
-                clickable("rescan")
-                    .ghost()
-                    .icon(icon(Lucide::FolderSync))
-                    .label(t!("rescan").to_string())
-                    .off_if(
-                        self.scanning
-                            || self.pending.is_some()
-                            || self.config.scan_roots.is_empty(),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
-            )
-            .child(
-                clickable("refresh")
-                    .ghost()
-                    .icon(icon(Lucide::RefreshCw))
-                    .label(t!("refresh").to_string())
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx))),
-            )
-            .child(div().flex_1())
-            .child(div().child(t!("filter").to_string()))
-            .child(div().w(px(220.)).child(Input::new(&self.filter)))
-            .child(
-                Checkbox::new("group")
-                    .cursor_pointer()
-                    .label(t!("group_by_folder").to_string())
-                    .checked(self.grouped)
-                    .on_click(cx.listener(|this, checked, _, cx| {
-                        this.grouped = *checked;
-                        this.arrange(cx);
-                    })),
-            )
+    /// What brings repositories in, and how they are shown.
+    fn toolbar(&self, bar: Toolbar, cx: &mut Context<Self>) -> Toolbar {
+        bar.child(
+            clickable("add")
+                .icon(icon(Lucide::FolderPlus))
+                .primary()
+                .tooltip(t!("add_folders").to_string())
+                .accessibility_label(t!("add_folders").to_string())
+                .off_if(self.scanning || self.pending.is_some())
+                .on_click(cx.listener(|this, _, _, cx| this.pick_folders(cx))),
+        )
+        .child(
+            clickable("clone")
+                .icon(icon(Lucide::Download))
+                .tooltip(t!("clone_action").to_string())
+                .accessibility_label(t!("clone_action").to_string())
+                .off_if(self.git().is_none())
+                .on_click(cx.listener(|this, _, window, cx| this.open_clone(window, cx))),
+        )
+        .child(
+            clickable("init")
+                .icon(icon(Lucide::FolderGit2))
+                .tooltip(t!("init_action").to_string())
+                .accessibility_label(t!("init_action").to_string())
+                .off_if(self.git().is_none())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.pick_init_folder(window, cx);
+                })),
+        )
+        .child(
+            clickable("rescan")
+                .ghost()
+                .icon(icon(Lucide::FolderSync))
+                .tooltip(t!("rescan").to_string())
+                .accessibility_label(t!("rescan").to_string())
+                .off_if(
+                    self.scanning || self.pending.is_some() || self.config.scan_roots.is_empty(),
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.rescan(cx))),
+        )
+        .child(
+            clickable("refresh")
+                .ghost()
+                .icon(icon(Lucide::RefreshCw))
+                .tooltip(t!("refresh").to_string())
+                .accessibility_label(t!("refresh").to_string())
+                .on_click(cx.listener(|this, _, _, cx| this.refresh_all(cx))),
+        )
+        .content(
+            div().w(px(180.)).child(
+                Input::new(&self.filter)
+                    .prefix(icon(Lucide::Search))
+                    .aria_label(t!("filter").to_string()),
+            ),
+        )
+        .content(
+            Checkbox::new("group")
+                .cursor_pointer()
+                .label(t!("group_by_folder").to_string())
+                .checked(self.grouped)
+                .on_click(cx.listener(|this, checked, _, cx| {
+                    this.grouped = *checked;
+                    this.arrange(cx);
+                })),
+        )
     }
 
-    fn bulk_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// What is done to the checked repositories.
+    fn bulk_bar(&self, bar: Toolbar, cx: &mut Context<Self>) -> Toolbar {
         let count = self.targets().len();
         let checked = self.rows.iter().filter(|row| row.checked).count();
         let scope = if checked > 0 {
@@ -221,100 +232,105 @@ impl Keel {
             PullMode::Merge => t!("pull_merge"),
             PullMode::Rebase => t!("pull_rebase"),
         };
-        h_flex()
-            .gap_2()
-            .child(
-                div()
-                    .min_w(px(130.))
-                    .flex_shrink_0()
-                    .whitespace_nowrap()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(scope.to_string()),
-            )
-            .child(
-                clickable("fetch")
-                    .icon(icon(Lucide::CloudDownload))
-                    .label(t!("fetch").to_string())
-                    .off_if(!idle)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let prune = this.config.prune;
-                        this.run(Action::Fetch { prune }, this.targets(), true, cx);
-                    })),
-            )
-            .child(
-                Checkbox::new("prune")
-                    .cursor_pointer()
-                    .label("--prune")
-                    .checked(self.config.prune)
-                    .on_click(cx.listener(|this, checked, _, cx| {
-                        this.config.prune = *checked;
-                        this.save();
-                        cx.notify();
-                    })),
-            )
-            .child(
-                clickable("pull")
-                    .icon(icon(Lucide::ArrowDownToLine))
-                    .label(t!("pull").to_string())
-                    .off_if(!idle)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let mode = this.config.pull_mode();
-                        this.run_checked(Action::Pull(mode), this.targets(), cx);
-                    })),
-            )
-            .child(
-                clickable("pull-mode")
-                    .ghost()
-                    .label(mode.to_string())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.config.pull = match this.config.pull_mode() {
-                            PullMode::FfOnly => "merge",
-                            PullMode::Merge => "rebase",
-                            PullMode::Rebase => "ff-only",
-                        }
-                        .into();
-                        this.save();
-                        cx.notify();
-                    })),
-            )
-            .child(div().w(px(220.)).child(Input::new(&self.branch)))
-            .child(
-                clickable("switch")
-                    .icon(icon(Lucide::GitBranch))
-                    .label(t!("switch").to_string())
-                    .off_if(!idle || branch.is_empty())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let branch = this.branch.read(cx).value().trim().to_owned();
-                        this.run_checked(Action::Switch(branch), this.targets(), cx);
-                    })),
-            )
-            .child(
-                clickable("submodules")
-                    .icon(icon(Lucide::Package))
-                    .label(t!("update_submodules").to_string())
-                    .off_if(!idle)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.run(Action::UpdateSubmodules, this.targets(), true, cx);
-                    })),
-            )
-            .children((checked > 0).then(|| {
-                clickable("remove")
-                    .icon(icon(Lucide::Trash))
-                    .label(t!("remove").to_string())
-                    .off_if(self.running.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.remove_checked(window, cx)))
-            }))
-            .children(self.running.as_ref().map(|running| {
-                h_flex()
-                    .gap_2()
-                    .child(format!("{}/{}", running.done, running.total))
-                    .child(
-                        clickable("cancel")
-                            .icon(icon(Lucide::X))
-                            .label(t!("cancel").to_string())
-                            .on_click(cx.listener(|this, _, _, _| this.cancel())),
-                    )
-            }))
+        bar.content(
+            div()
+                .min_w(px(130.))
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_color(cx.theme().muted_foreground)
+                .child(scope.to_string()),
+        )
+        .child(
+            clickable("fetch")
+                .icon(icon(Lucide::CloudDownload))
+                .tooltip(t!("fetch").to_string())
+                .accessibility_label(t!("fetch").to_string())
+                .off_if(!idle)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let prune = this.config.prune;
+                    this.run(Action::Fetch { prune }, this.targets(), true, cx);
+                })),
+        )
+        .content(
+            Checkbox::new("prune")
+                .cursor_pointer()
+                .label("--prune")
+                .checked(self.config.prune)
+                .on_click(cx.listener(|this, checked, _, cx| {
+                    this.config.prune = *checked;
+                    this.save();
+                    cx.notify();
+                })),
+        )
+        .child(
+            clickable("pull")
+                .icon(icon(Lucide::ArrowDownToLine))
+                .tooltip(t!("pull").to_string())
+                .accessibility_label(t!("pull").to_string())
+                .off_if(!idle)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mode = this.config.pull_mode();
+                    this.run_checked(Action::Pull(mode), this.targets(), cx);
+                })),
+        )
+        .child(
+            clickable("pull-mode")
+                .ghost()
+                .label(mode.to_string())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.config.pull = match this.config.pull_mode() {
+                        PullMode::FfOnly => "merge",
+                        PullMode::Merge => "rebase",
+                        PullMode::Rebase => "ff-only",
+                    }
+                    .into();
+                    this.save();
+                    cx.notify();
+                })),
+        )
+        .content(div().w(px(160.)).child(Input::new(&self.branch)))
+        .child(
+            clickable("switch")
+                .icon(icon(Lucide::GitBranch))
+                .tooltip(t!("switch").to_string())
+                .accessibility_label(t!("switch").to_string())
+                .off_if(!idle || branch.is_empty())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let branch = this.branch.read(cx).value().trim().to_owned();
+                    this.run_checked(Action::Switch(branch), this.targets(), cx);
+                })),
+        )
+        .child(
+            clickable("submodules")
+                .icon(icon(Lucide::Package))
+                .tooltip(t!("update_submodules").to_string())
+                .accessibility_label(t!("update_submodules").to_string())
+                .off_if(!idle)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.run(Action::UpdateSubmodules, this.targets(), true, cx);
+                })),
+        )
+        .children((checked > 0).then(|| {
+            clickable("remove")
+                .icon(icon(Lucide::Trash))
+                .tooltip(t!("remove").to_string())
+                .accessibility_label(t!("remove").to_string())
+                .off_if(self.running.is_some())
+                .on_click(cx.listener(|this, _, window, cx| this.remove_checked(window, cx)))
+        }))
+        .contents(self.running.as_ref().map(|running| {
+            h_flex()
+                .gap_2()
+                .child(format!("{}/{}", running.done, running.total))
+                .child(
+                    clickable("cancel")
+                        .icon(icon(Lucide::X))
+                        .tooltip(t!("cancel").to_string())
+                        .accessibility_label(t!("cancel").to_string())
+                        .on_click(cx.listener(|this, _, _, _| this.cancel())),
+                )
+                .into_any_element()
+        }))
     }
 
     /// Branches of any repository that match what is typed.
@@ -899,13 +915,7 @@ impl Keel {
         } else if self.rows.is_empty() && self.scanning {
             waiting(t!("scanning"), cx).into_any_element()
         } else if self.rows.is_empty() {
-            v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .text_color(cx.theme().muted_foreground)
-                .child(t!("empty").to_string())
-                .into_any_element()
+            nothing(Lucide::FolderGit2, t!("empty")).into_any_element()
         } else {
             v_flex()
                 .flex_1()
@@ -961,8 +971,17 @@ impl Keel {
             .child(
                 panel(cx)
                     .gap_2()
-                    .child(self.toolbar(cx))
-                    .child(self.bulk_bar(cx))
+                    .child({
+                        // Wraps where the window is too narrow for one line.
+                        let bar = Toolbar::new("repo-actions")
+                            .with_size(Size::Medium)
+                            .p_0()
+                            .min_h_8()
+                            .flex_wrap();
+                        let bar = self.toolbar(bar, cx);
+                        let bar = bar.content(Separator::vertical().h_4());
+                        self.bulk_bar(bar, cx)
+                    })
                     .children(self.suggestions(cx)),
             )
             .child(div().flex_1().min_h_0().child(below))

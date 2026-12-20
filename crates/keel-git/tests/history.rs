@@ -24,6 +24,17 @@ fn reads_history_with_merges_searches_and_commit_contents() {
     assert_eq!(find(Search::Path("other".into())), 1);
     assert_eq!(find(Search::Hash(log[0].oid[..8].into())), 1);
     assert_eq!(find(Search::Hash("zzzz".into())), 0);
+    for search in [
+        Search::None,
+        Search::Message("SIDE".into()),
+        Search::Author("nobody".into()),
+        Search::Path("other".into()),
+        Search::Hash(log[0].oid[..8].into()),
+        Search::Hash("zzzz".into()),
+    ] {
+        let listed = git.log(&repo, &[], &search, 100).unwrap().len();
+        assert_eq!(git.count_commits(&repo, &[], &search).unwrap(), listed);
+    }
     assert_eq!(
         git.log(&repo, &["refs/heads/side".into()], &Search::None, 100)
             .unwrap()

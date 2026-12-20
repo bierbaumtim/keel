@@ -220,7 +220,7 @@ impl RepoView {
                 .gap_2()
                 .child(self.file_bar(path, cx))
                 .child(div().flex_1().min_h_0().child(self.viewer(cx))),
-            None => panel(cx).child(self.note(t!("pick_file").into(), cx)),
+            None => panel(cx).child(nothing(Lucide::FileText, t!("pick_file"))),
         };
         let tree = panel(cx)
             .size_full()

@@ -14,6 +14,7 @@ mod render;
 #[cfg(test)]
 mod tests;
 mod tree;
+mod words;
 mod xsd_tree;
 
 pub(super) use align::MAX_EDIT;
@@ -98,8 +99,9 @@ impl EventEmitter<Finished> for RepoView {}
 pub struct Changed;
 
 /// Commits with their places in the graph.
-/// Commits, their graph, and how many lanes it is wide.
-type Graphed = (Vec<Commit>, Vec<graph::Row>, usize);
+/// Commits, their graph, how many lanes it is wide, and how many commits
+/// there are in all.
+type Graphed = (Vec<Commit>, Vec<graph::Row>, usize, usize);
 
 #[derive(Debug)]
 struct State {
@@ -378,7 +380,13 @@ impl RepoView {
                             .max()
                             .unwrap_or_default()
                             + 1;
-                        Ok((commits, rows, lanes))
+                        // Fewer than asked for are all of them.
+                        let total = if commits.len() < query.limit {
+                            commits.len()
+                        } else {
+                            git.count_commits(&path, &query.refs, &query.search)?
+                        };
+                        Ok((commits, rows, lanes, total))
                     }),
                 }
             },

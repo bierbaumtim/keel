@@ -18,6 +18,7 @@ use rust_i18n::t;
 
 use super::super::viewer::Versions;
 use super::align::{Document, Side, align};
+use super::words::Words;
 use super::{Changed, Confirm, RepoView};
 use crate::config::Draft;
 
@@ -195,10 +196,12 @@ impl RepoView {
         let mut create = |text: String, cx: &mut Context<Self>| {
             let language = language.clone();
             cx.new(|cx| {
-                EditorState::new(window, cx)
+                let mut state = EditorState::new(window, cx)
                     .language(language)
                     .soft_wrap(false)
-                    .default_value(text)
+                    .default_value(text);
+                state.lsp_mut().completion_provider = Some(Rc::new(Words));
+                state
             })
         };
         let base_editor = create(base_text, cx);

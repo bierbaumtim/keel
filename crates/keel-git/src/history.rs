@@ -131,6 +131,44 @@ impl crate::Git {
             "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%s",
         ]);
         command.push(format!("--max-count={limit}").into());
+        if !self.select_commits(repo, refs, search, &mut command)? {
+            return Ok(Vec::new());
+        }
+        let output = self.checked(repo, &command)?;
+        Ok(fields(&output.stdout)
+            .map(|[oid, parents, author, email, time, subject]| Commit {
+                oid,
+                parents: words(&parents),
+                author,
+                email,
+                time: time.parse().unwrap_or_default(),
+                subject,
+            })
+            .collect())
+    }
+
+    /// How many commits [`Git::log`] would list without a limit.
+    pub fn count_commits(&self, repo: &Path, refs: &[String], search: &Search) -> Result<usize> {
+        let mut command = args(&["--literal-pathspecs", "rev-list", "--count"]);
+        if !self.select_commits(repo, refs, search, &mut command)? {
+            return Ok(0);
+        }
+        let output = self.checked(repo, &command)?;
+        let count = String::from_utf8_lossy(&output.stdout);
+        count
+            .trim()
+            .parse()
+            .map_err(|_| "git counted no commits".into())
+    }
+
+    /// Adds which commits are meant; `false` if there can be none.
+    fn select_commits(
+        &self,
+        repo: &Path,
+        refs: &[String],
+        search: &Search,
+        command: &mut Vec<OsString>,
+    ) -> Result<bool> {
         let born = self.resolve(repo, "HEAD")?.is_some();
         let mut revisions: Vec<OsString> = refs.iter().map(Into::into).collect();
         let mut path = None;
@@ -147,7 +185,7 @@ impl crate::Git {
             Search::Path(text) => path = Some(text),
             Search::Hash(text) => {
                 let Some(oid) = self.resolve(repo, text)? else {
-                    return Ok(Vec::new());
+                    return Ok(false);
                 };
                 command.push("--no-walk".into());
                 revisions = vec![oid.into()];
@@ -163,17 +201,7 @@ impl crate::Git {
         command.extend(revisions);
         command.push("--".into());
         command.extend(path.map(OsString::from));
-        let output = self.checked(repo, &command)?;
-        Ok(fields(&output.stdout)
-            .map(|[oid, parents, author, email, time, subject]| Commit {
-                oid,
-                parents: words(&parents),
-                author,
-                email,
-                time: time.parse().unwrap_or_default(),
-                subject,
-            })
-            .collect())
+        Ok(true)
     }
 
     /// The commit `revision` names, if any.
