@@ -18,6 +18,10 @@ use serde_json::Value;
 /// How long a plugin has to leave before it is killed.
 const GRACE: Duration = Duration::from_secs(2);
 
+/// How long a plugin that keeps things running has to stop them once its input
+/// is closed. A server may take 10 seconds to shut down, and there are several.
+const BUSY_GRACE: Duration = Duration::from_secs(30);
+
 /// Messages waiting to be written to a plugin. A plugin that reads slower than
 /// this has stopped.
 const QUEUE: usize = 1024;
@@ -37,7 +41,9 @@ pub enum Output {
 
 pub struct Process {
     child: Option<Child>,
-    input: SyncSender<ToPlugin>,
+    /// Closed to ask the plugin to end.
+    input: Option<SyncSender<ToPlugin>>,
+    busy: bool,
     /// The queue to it ran full.
     stuck: Arc<AtomicBool>,
 }
@@ -124,7 +130,8 @@ impl Process {
         Ok((
             Self {
                 child,
-                input,
+                input: Some(input),
+                busy: false,
                 stuck,
             },
             receiver,
@@ -135,7 +142,8 @@ impl Process {
     /// says so, and the message is lost with it.
     pub fn send(&self, message: ToPlugin) {
         // A plugin that is gone says so through its output.
-        if let Err(TrySendError::Full(_)) = self.input.try_send(message) {
+        let Some(input) = &self.input else { return };
+        if let Err(TrySendError::Full(_)) = input.try_send(message) {
             self.stuck.store(true, Ordering::Relaxed);
         }
     }
@@ -144,18 +152,36 @@ impl Process {
         self.stuck.load(Ordering::Relaxed)
     }
 
+    /// Whether it keeps things running that it must be given time to stop.
+    pub fn set_busy(&mut self, busy: bool) {
+        self.busy = busy;
+    }
+
     /// Stops it and waits, for quitting.
     pub fn stop_now(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = keel_process::stop(&mut child, GRACE);
+        if let Some(child) = self.child.take() {
+            end(child, self.input.take(), self.busy);
         }
     }
 }
 
+/// Closing its input asks it to end by itself, which a plugin with servers
+/// needs: a signal would leave them behind, as they are not in its process group.
+fn end(mut child: Child, input: Option<SyncSender<ToPlugin>>, busy: bool) {
+    drop(input);
+    let limit = if busy { BUSY_GRACE } else { Duration::ZERO };
+    let deadline = std::time::Instant::now() + limit;
+    while matches!(child.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let _ = keel_process::stop(&mut child, GRACE);
+}
+
 impl Drop for Process {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            thread::spawn(move || keel_process::stop(&mut child, GRACE));
+        if let Some(child) = self.child.take() {
+            let (input, busy) = (self.input.take(), self.busy);
+            thread::spawn(move || end(child, input, busy));
         }
     }
 }

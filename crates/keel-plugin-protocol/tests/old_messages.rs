@@ -8,6 +8,7 @@ fn earlier_versions_are_still_read() {
     let from_plugins = [
         include_str!("1.0-from-plugin.jsonl"),
         include_str!("1.1-from-plugin.jsonl"),
+        include_str!("1.2-from-plugin.jsonl"),
     ];
     for line in from_plugins.into_iter().flat_map(str::lines) {
         let message: FromPlugin = serde_json::from_str(line).expect(line);

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// The version of this protocol, independent of Keel's and of `gpui-kit`'s.
-pub const VERSION: &str = "1.1";
+pub const VERSION: &str = "1.2";
 
 /// The surface of the one dialog; every other surface is a page.
 pub const DIALOG: &str = "dialog";
@@ -152,6 +152,12 @@ pub enum FromPlugin {
     },
     OpenPage {
         page: String,
+    },
+    /// How many things the plugin keeps running that must be stopped in an
+    /// orderly way, such as servers. Keel asks before quitting while it is not 0,
+    /// and gives the plugin time to stop them. Since 1.2.
+    Busy {
+        count: u32,
     },
     /// Opens the tab of a repository Keel lists.
     OpenRepo {

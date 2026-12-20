@@ -33,6 +33,10 @@ pub trait Plugin {
 
     fn command(&mut self, _command: &str, _cx: &mut Context<Self::Msg>) {}
 
+    /// Keel closed the input: stop what runs, then return. Keel waits for this
+    /// as long as the last [`Context::busy`] said it must.
+    fn closed(&mut self) {}
+
     fn update(&mut self, msg: Self::Msg, cx: &mut Context<Self::Msg>);
 
     fn view(&self, page: &str) -> Element<Self::Msg>;
@@ -108,6 +112,12 @@ impl<M> Context<M> {
     pub fn notify(&mut self, level: Level, text: impl Into<String>) {
         let text = text.into();
         self.out.push(FromPlugin::Notify { level, text });
+    }
+
+    /// Tells Keel how many things run that must be stopped in order, such as
+    /// servers. Keel asks before quitting while it is not 0.
+    pub fn busy(&mut self, count: u32) {
+        self.out.push(FromPlugin::Busy { count });
     }
 
     pub fn open_page(&mut self, page: impl Into<String>) {
@@ -203,7 +213,10 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
         for incoming in receiver {
             let mut confirmed = false;
             match incoming {
-                Incoming::Closed => break,
+                Incoming::Closed => {
+                    self.plugin.closed();
+                    break;
+                }
                 Incoming::Own(msg) => self.plugin.update(msg, &mut self.context),
                 Incoming::Keel(ToPlugin::Hello { language, .. }) => {
                     self.context.language = language;

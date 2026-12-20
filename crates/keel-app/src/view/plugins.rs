@@ -73,6 +73,8 @@ pub(super) struct Loaded {
     toasted: Option<(Instant, usize)>,
     /// Shortcuts already reported as unusable, so that each is said once.
     refused: Vec<String>,
+    /// What it keeps running, as it said last.
+    busy: u32,
 }
 
 impl Loaded {
@@ -163,6 +165,11 @@ impl Keel {
         self.plugins.remove(id);
         self.set_menus(cx);
         cx.notify();
+    }
+
+    /// How many things plugins keep running, which quitting has to stop first.
+    pub(super) fn busy_plugins(&self) -> usize {
+        self.plugins.values().map(|loaded| loaded.busy as usize).sum()
     }
 
     /// Also waits for them to be gone, for quitting.
@@ -379,6 +386,13 @@ impl Keel {
                         page,
                     });
                 }
+            }
+            FromPlugin::Busy { count } => {
+                loaded.busy = count;
+                if let Some(process) = &mut loaded.process {
+                    process.set_busy(count > 0);
+                }
+                cx.notify();
             }
             FromPlugin::OpenRepo { path } => {
                 let path = PathBuf::from(path);

@@ -250,7 +250,7 @@ impl Keel {
         let text = if quitting {
             t!("stopping_servers").to_string()
         } else {
-            t!("quit_servers", n = self.running_servers(cx)).to_string()
+            t!("quit_servers", n = self.running_servers(cx) + self.busy_plugins()).to_string()
         };
         let stay = |this: &mut Self, cx: &mut Context<Self>| {
             if !this.quitting {

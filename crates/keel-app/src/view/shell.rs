@@ -163,7 +163,7 @@ impl Keel {
             view.read(cx).unsaved().map(|_| (index, view.clone()))
         });
         let Some((index, view)) = unsaved else {
-            if self.running_servers(cx) == 0 {
+            if self.running_servers(cx) + self.busy_plugins() == 0 {
                 return true;
             }
             self.quit_asked = true;
