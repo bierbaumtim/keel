@@ -30,6 +30,7 @@ use rust_i18n::t;
 use super::render::{LIST_WIDTH, indent, letter};
 use super::tree::{List, Node};
 use super::{Confirm, Content, RepoView, Source, TextDiff, Versions, background, viewer};
+use crate::redact::Rule;
 use crate::view::style::{Tone, kind_color, nothing, panel, split, tab_label, tone, waiting};
 
 mod ask;
@@ -121,7 +122,7 @@ pub(super) struct Kept {
     opened: Option<Opened>,
     selected: Option<(PathBuf, Area)>,
     file: Option<PathBuf>,
-    file_view: Option<Entity<EditorState>>,
+    file_view: Option<(Option<Rule>, Entity<EditorState>)>,
     content: Option<Content>,
     versions: Option<(PathBuf, Versions)>,
     text: Option<TextDiff>,

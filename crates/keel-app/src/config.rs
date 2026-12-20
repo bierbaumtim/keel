@@ -122,6 +122,9 @@ pub struct Config {
     /// Folder names both scans leave out besides the built-in ones.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub scan_skip: Vec<String>,
+    /// Names of files whose values are hidden besides the built-in ones.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub redact_patterns: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refresh_on_focus: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -170,6 +173,7 @@ impl Default for Config {
             panes: BTreeMap::new(),
             scan_depth: None,
             scan_skip: Vec::new(),
+            redact_patterns: Vec::new(),
             refresh_on_focus: None,
             signoff: None,
             network_timeout: None,
@@ -334,6 +338,7 @@ mod tests {
             sidebar_hidden: true,
             scan_depth: Some(3),
             scan_skip: vec!["dist".into()],
+            redact_patterns: vec!["*.local.yml".into()],
             signoff: Some(true),
             code_size: Some(15.),
             panes: [("sidebar".into(), 312.5)].into(),

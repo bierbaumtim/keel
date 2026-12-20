@@ -8,11 +8,13 @@ use gpui_kit::component::searchable_list::SearchableVec;
 use gpui_kit::component::setting::{
     NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings,
 };
+use gpui_kit::component::v_flex;
 use gpui_kit::*;
 use rust_i18n::t;
 
 use super::Keel;
 use crate::config::{CONSOLE_LINES, Config, JOBS};
+use crate::redact;
 
 pub(super) type Choice = ComboboxState<SearchableVec<SharedString>>;
 
@@ -28,6 +30,7 @@ pub(super) enum Field {
     Jobs,
     Depth,
     Skip,
+    Redact,
     Dotnet,
     Lines,
     Grace,
@@ -42,6 +45,7 @@ impl Field {
             Field::Jobs => "git_jobs",
             Field::Depth => "scan_depth",
             Field::Skip => "scan_skip",
+            Field::Redact => "redact_patterns",
             Field::Dotnet => "dotnet_path",
             Field::Lines => "console_lines",
             Field::Grace => "stop_grace",
@@ -61,6 +65,7 @@ impl Field {
             Field::Jobs => JOBS.to_string(),
             Field::Depth => keel_git::MAX_DEPTH.to_string(),
             Field::Skip => t!("scan_skip_example").into(),
+            Field::Redact => t!("redact_patterns_example").into(),
             Field::Dotnet => "dotnet".into(),
             Field::Lines => CONSOLE_LINES.to_string(),
             Field::Grace => keel_dotnet::GRACE.as_secs().to_string(),
@@ -79,6 +84,7 @@ impl Keel {
             Field::Jobs => number(config.git_jobs.map(|v| v as u64)),
             Field::Depth => number(config.scan_depth.map(|v| v as u64)),
             Field::Skip => Some(config.scan_skip.join(", ")),
+            Field::Redact => Some(config.redact_patterns.join(", ")),
             Field::Dotnet => config.dotnet.clone(),
             Field::Lines => number(config.console_lines.map(|v| v as u64)),
             Field::Grace => number(config.stop_grace),
@@ -103,14 +109,8 @@ impl Keel {
             Field::Timeout => config.network_timeout = text.parse().ok(),
             Field::Jobs => config.git_jobs = text.parse().ok(),
             Field::Depth => config.scan_depth = text.parse().ok(),
-            Field::Skip => {
-                config.scan_skip = text
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_owned)
-                    .collect()
-            }
+            Field::Skip => config.scan_skip = list(text),
+            Field::Redact => config.redact_patterns = list(text),
             Field::Dotnet => config.dotnet = word,
             Field::Lines => config.console_lines = text.parse().ok(),
             Field::Grace => config.stop_grace = text.parse().ok(),
@@ -124,7 +124,7 @@ impl Keel {
                 }
             }
             Field::Dotnet | Field::Lines | Field::Grace => self.configure_servers(cx),
-            Field::Jobs | Field::Depth | Field::Skip => {}
+            Field::Jobs | Field::Depth | Field::Skip | Field::Redact => {}
         }
         cx.notify();
     }
@@ -440,6 +440,17 @@ impl Keel {
             Self::number_item(Field::Lines, lines, (100., 1_000_000.), cx),
             Self::number_item(Field::Grace, grace, (0., 60.), cx),
         ];
+        let secrets = SettingGroup::new()
+            .items([self.text_item(Field::Redact, window, cx)])
+            .footer(|_, _| {
+                let built_in = [redact::VALUES, redact::KEYED, redact::WHOLE];
+                let [values, keyed, whole] = built_in.map(|patterns| patterns.join(", "));
+                v_flex()
+                    .gap_1()
+                    .child(t!("redact_values", patterns = values).to_string())
+                    .child(t!("redact_keyed", patterns = keyed).to_string())
+                    .child(t!("redact_whole", patterns = whole).to_string())
+            });
         let page = |title: String, items: Vec<SettingItem>| {
             SettingPage::new(title).group(SettingGroup::new().items(items))
         };
@@ -450,9 +461,19 @@ impl Keel {
                 page(t!("git").into(), git.into()),
                 page(t!("scans").into(), scans.into()),
                 page(t!("servers").into(), servers.into()),
+                SettingPage::new(t!("secrets").to_string()).group(secrets),
             ]))
             .into_any_element()
     }
+}
+
+/// The entries of a comma separated field.
+fn list(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn option(value: &'static str, label: std::borrow::Cow<str>) -> (SharedString, SharedString) {

@@ -11,6 +11,7 @@ mod merge;
 mod nav;
 mod preview;
 mod render;
+mod reveal;
 mod sparse;
 #[cfg(test)]
 mod tests;
@@ -28,7 +29,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use gpui_kit::component::diff::{DiffEvent, DiffFile, DiffMode, DiffSide, DiffState};
+use gpui_kit::component::diff::{DiffEvent, DiffMode, DiffSide, DiffState};
 use gpui_kit::component::input::{EditorState, InputEvent, TextareaState};
 use gpui_kit::*;
 use keel_git::{
@@ -37,6 +38,8 @@ use keel_git::{
     lines_between,
 };
 use rust_i18n::t;
+
+use crate::redact::Rule;
 
 use super::render::{action_name, outcome_detail, outcome_name};
 use super::viewer::{self, Content, Rendered, Source, Versions};
@@ -137,6 +140,8 @@ struct TextDiff {
     hunks: Rc<[Hunk]>,
     /// The lines last selected, by the two ends of the selection.
     selection: RefCell<Option<(Line, Line, Vec<Line>)>>,
+    /// How `state` was last filled; `patch` is always the real one.
+    masked: Option<Rule>,
     /// The path the diff component knows the file by.
     file: SharedString,
     _events: Subscription,
@@ -179,6 +184,10 @@ pub struct RepoView {
     pub signoff_default: bool,
     pub prune: bool,
     pub wrap: bool,
+    /// More file name patterns whose values are hidden, from the settings.
+    pub redact: Vec<String>,
+    /// The file whose hidden values are shown.
+    revealed: Option<PathBuf>,
     /// The stashes there were before a pull that set changes aside; a new one
     /// left behind could not be restored cleanly.
     stashed_before: Option<Vec<String>>,
@@ -226,7 +235,8 @@ pub struct RepoView {
     inspect: Option<extra::Inspect>,
     /// The file chosen in the explorer, and the editor showing it.
     file: Option<PathBuf>,
-    file_view: Option<Entity<EditorState>>,
+    /// With how it was masked when it was made.
+    file_view: Option<(Option<Rule>, Entity<EditorState>)>,
     /// Rows of the changed files, rebuilt only when they or the view change.
     /// Of the list of the page, so that the keyboard can scroll it.
     scroll: UniformListScrollHandle,
@@ -279,6 +289,8 @@ impl RepoView {
             signoff_default: false,
             prune: true,
             wrap: false,
+            redact: Vec::new(),
+            revealed: None,
             stashed_before: None,
             git,
             path,
@@ -568,7 +580,8 @@ impl RepoView {
         if !same {
             self.text = None;
             if let Some(patch) = patch.filter(|patch| !patch.is_empty()) {
-                match DiffFile::parse(&String::from_utf8_lossy(&patch)) {
+                let masked = self.masked(Some(&patch));
+                match reveal::diff_files(&patch, masked) {
                     Ok(files) => {
                         let Some(file) = files.first().map(|file| file.path().clone()) else {
                             return cx.notify();
@@ -577,15 +590,11 @@ impl RepoView {
                         let state = cx.new(|cx| DiffState::new(files, cx).with_mode(mode));
                         // The line actions follow the selection.
                         let events = cx.subscribe(&state, |_, _, _: &DiffEvent, cx| cx.notify());
-                        let preview = match &self.content {
-                            Some(Content::Text(_, Some(Rendered::Markdown(sides)))) => {
-                                Some(preview::Preview::new(sides, cx))
-                            }
-                            _ => None,
-                        };
+                        let preview = self.preview(masked, cx);
                         self.text = Some(TextDiff {
                             preview,
                             state,
+                            masked,
                             hunks: hunks(&patch).into(),
                             selection: RefCell::default(),
                             patch,
@@ -593,7 +602,7 @@ impl RepoView {
                             _events: events,
                         });
                     }
-                    Err(error) => self.content = Some(Content::Message(error.to_string())),
+                    Err(error) => self.content = Some(Content::Message(error)),
                 }
             }
         }

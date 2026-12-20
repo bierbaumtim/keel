@@ -1,5 +1,6 @@
 //! Merging, rebasing, cherry-picking and their conflicts.
 
+use crate::redact;
 use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
 use crate::view::style::clickable;
@@ -283,6 +284,13 @@ impl RepoView {
             },
         );
         cx.notify();
+    }
+
+    /// The file whose diff the merge dialog shows.
+    pub(super) fn merge_path(&self) -> Option<PathBuf> {
+        let dialog = self.merge.as_ref()?;
+        let preview = dialog.preview.as_ref()?.as_ref().ok()?;
+        Some(preview.files.get(dialog.file?)?.path.clone())
     }
 
     /// Shows what the merge brings to one file.
@@ -677,12 +685,20 @@ impl RepoView {
         let Some(conflict) = &self.conflict else {
             return div().into_any_element();
         };
+        let hidden = self.hidden();
         let muted = cx.theme().muted_foreground;
         let code = |lines: &[SharedString]| {
             v_flex().children(
                 lines
                     .iter()
-                    .map(|line| div().whitespace_nowrap().child(line.clone()))
+                    .map(|line| {
+                        let shown = match hidden {
+                            // The dots stand for lines left out.
+                            Some(rule) if line.as_ref() != "..." => redact::line(rule, line).into(),
+                            _ => line.clone(),
+                        };
+                        div().whitespace_nowrap().child(shown)
+                    })
                     .collect::<Vec<_>>(),
             )
         };
@@ -961,6 +977,7 @@ impl RepoView {
                     .whitespace_nowrap()
                     .child(path.display().to_string()),
             )
+            .children(self.reveal_toggle(cx))
             .children(svg.then(|| {
                 toggle(
                     "merge-svg-text",

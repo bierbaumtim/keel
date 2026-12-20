@@ -16,6 +16,7 @@ use rust_i18n::t;
 use super::render::LIST_WIDTH;
 use super::tree::{List, Node};
 use super::{Content, Rendered, RepoView, background, viewer};
+use crate::redact;
 use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
 use crate::view::style::toggle;
@@ -77,23 +78,28 @@ impl RepoView {
     /// The read-only editor showing a text file. Needs the window, so it is
     /// made while drawing.
     pub(super) fn ensure_file_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_view.is_some() {
-            return;
-        }
         let (Some(path), Some(Content::Source(text, _))) = (&self.file, &self.content) else {
             return;
         };
+        let masked = self.hidden_file(path);
+        if matches!(&self.file_view, Some((made, _)) if *made == masked) {
+            return;
+        }
         let language = path
             .extension()
             .map_or_else(String::new, |e| e.to_string_lossy().into_owned());
-        let text = text.clone();
+        let text = match masked {
+            Some(rule) => redact::text(rule, text).into(),
+            None => text.clone(),
+        };
         let wrap = self.wrap;
-        self.file_view = Some(cx.new(|cx| {
+        let state = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language)
                 .soft_wrap(wrap)
                 .default_value(text)
-        }));
+        });
+        self.file_view = Some((masked, state));
     }
 
     /// Name of the chosen file, and the way into its past.
@@ -106,7 +112,9 @@ impl RepoView {
                     .any(|kind| matches!(kind, Some(Kind::Untracked | Kind::Added | Kind::Renamed)))
         });
         let (history, blame) = (path.to_path_buf(), path.to_path_buf());
-        let outlined = !self.raw_markdown
+        let hidden = self.hidden().is_some();
+        let outlined = !hidden
+            && !self.raw_markdown
             && matches!(
                 self.content,
                 Some(Content::Source(_, Some(Rendered::Markdown(_))))
@@ -122,8 +130,9 @@ impl RepoView {
                     .whitespace_nowrap()
                     .child(path.display().to_string()),
             )
+            .children(self.reveal_toggle(cx))
             .children(
-                matches!(self.content, Some(Content::Source(_, Some(_)))).then(|| {
+                (!hidden && matches!(self.content, Some(Content::Source(_, Some(_))))).then(|| {
                     toggle(
                         "raw-markdown",
                         Lucide::Code,

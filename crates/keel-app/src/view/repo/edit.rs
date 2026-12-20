@@ -350,6 +350,10 @@ impl RepoView {
     /// Both versions, scrolled together.
     pub(super) fn editor_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let path = self.editing()?.0.clone();
+        // The masked diff stands in; the editors keep what was typed.
+        if self.hidden().is_some() {
+            return None;
+        }
         let base = if self.conflicted(&path) {
             t!("version_current")
         } else {

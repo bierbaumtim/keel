@@ -1247,3 +1247,30 @@ collapse_all:
 expand_all:
   en: 'Expand all'
   de: 'Alle ausklappen'
+reveal_values:
+  en: 'Show hidden values'
+  de: 'Verborgene Werte anzeigen'
+unsaved_hidden:
+  en: 'Unsaved changes are hidden'
+  de: 'Ungespeicherte Änderungen sind verborgen'
+hidden_content:
+  en: 'The content is hidden.'
+  de: 'Der Inhalt ist verborgen.'
+secrets:
+  en: 'Secrets'
+  de: 'Geheimnisse'
+redact_patterns:
+  en: 'More file names with hidden values, comma separated'
+  de: 'Weitere Dateinamen mit verborgenen Werten, durch Komma getrennt'
+redact_patterns_example:
+  en: 'e.g. *.local.yml'
+  de: 'z. B. *.local.yml'
+redact_values:
+  en: 'Built in, all values hidden: %{patterns}'
+  de: 'Eingebaut, alle Werte verborgen: %{patterns}'
+redact_keyed:
+  en: 'Built in, secret-looking values hidden: %{patterns}'
+  de: 'Eingebaut, geheim wirkende Werte verborgen: %{patterns}'
+redact_whole:
+  en: 'Built in, hidden completely: %{patterns}'
+  de: 'Eingebaut, vollständig verborgen: %{patterns}'

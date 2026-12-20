@@ -1,5 +1,6 @@
 //! Worktrees, submodules, and what one file went through: history and blame.
 
+use crate::redact;
 use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
 use crate::view::style::clickable;
@@ -230,9 +231,11 @@ impl RepoView {
                     .text_color(cx.theme().muted_foreground)
                     .child(t!("blame_ignoring", file = keel_git::IGNORED_REVS).to_string())
             }))
+            .children(self.reveal_toggle(cx))
             .children(
-                matches!(self.content, Some(Content::Text(_, Some(_))))
-                    .then(|| self.preview_toggle(cx).small()),
+                (self.hidden().is_none()
+                    && matches!(self.content, Some(Content::Text(_, Some(_)))))
+                .then(|| self.preview_toggle(cx).small()),
             )
             .child(
                 clickable("close-inspect")
@@ -333,6 +336,7 @@ impl RepoView {
 
     fn blame_list(&self, lines: Rc<Vec<BlameLine>>, cx: &mut Context<Self>) -> AnyElement {
         let count = lines.len();
+        let hidden = self.hidden();
         uniform_list(
             "blame",
             count,
@@ -376,7 +380,10 @@ impl RepoView {
                                     .text_color(cx.theme().muted_foreground)
                                     .child(format!("{}", index + 1)),
                             )
-                            .child(line.text.clone())
+                            .child(match hidden {
+                                Some(rule) => redact::line(rule, &line.text),
+                                None => line.text.clone(),
+                            })
                             .when(line.oid.is_none(), |row| {
                                 row.text_color(tone(Tone::Good, cx))
                             })

@@ -20,7 +20,8 @@ use super::Keel;
 use super::cleanup::folder;
 use super::repo::Reveal;
 use super::shell::Tab;
-use super::style::{Lucide, RowHover as _, clickable, icon, loading, nothing, panel};
+use super::style::{Lucide, RowHover as _, clickable, icon, loading, nothing, panel, toggle};
+use crate::redact;
 
 const ROW: f32 = 24.;
 const PERIODS: [u32; 3] = [1, 7, 30];
@@ -43,6 +44,8 @@ pub(super) struct Across {
     search_left: usize,
     search_cancel: Arc<AtomicBool>,
     search_generation: u64,
+    /// The hidden values among the matches are shown.
+    revealed: bool,
     /// Which of [`PERIODS`].
     period: usize,
     pub(super) commits: Option<PerRepo<Commit>>,
@@ -64,6 +67,7 @@ impl Across {
             search_left: 0,
             search_cancel: Default::default(),
             search_generation: 0,
+            revealed: false,
             period: 1,
             commits: None,
             commits_left: 0,
@@ -212,6 +216,7 @@ impl Keel {
         let paths = self.all_repos();
         self.across.search_left = paths.len();
         self.across.hits.clear();
+        self.across.revealed = false;
         self.across.searched = Some(text.clone());
         self.gather(
             paths,
@@ -283,6 +288,10 @@ impl Keel {
         };
         let hit = hits.as_ref().ok()?.get(at)?;
         let (repo, file) = (path.clone(), hit.path.clone());
+        let text = match redact::rule(&hit.path, &self.config.redact_patterns) {
+            Some(rule) if !self.across.revealed => redact::line(rule, &hit.text),
+            _ => hit.text.clone(),
+        };
         Some(
             line(("hit", position))
                 .cursor_pointer()
@@ -302,7 +311,7 @@ impl Keel {
                         .overflow_hidden()
                         .font_family(cx.theme().mono_font_family.clone())
                         .text_sm()
-                        .child(hit.text.clone()),
+                        .child(text),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.reveal(repo.clone(), Reveal::File(file.clone()), window, cx);
@@ -332,6 +341,12 @@ impl Keel {
             .size_full()
             .into_any_element()
         };
+        let secret = self.across.hits.iter().any(|(_, hits)| {
+            hits.iter()
+                .flatten()
+                .any(|hit| redact::rule(&hit.path, &self.config.redact_patterns).is_some())
+        });
+        let revealed = self.across.revealed;
         let bar = h_flex()
             .gap_2()
             .child(div().w(px(360.)).child(Input::new(&self.across.query)))
@@ -341,6 +356,15 @@ impl Keel {
                     .label(t!("search_all").to_string())
                     .on_click(cx.listener(|this, _, _, cx| this.search_all(cx))),
             )
+            .children(secret.then(|| {
+                let label = t!("reveal_values").into();
+                toggle("reveal-hits", Lucide::Eye, label, revealed).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.across.revealed = !this.across.revealed;
+                        cx.notify();
+                    },
+                ))
+            }))
             .children(
                 (self.across.search_left > 0)
                     .then(|| loading(t!("repos_left", n = self.across.search_left).to_string())),

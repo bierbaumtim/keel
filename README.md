@@ -13,6 +13,7 @@ Early stage (0.1.0), for personal use. Developed on macOS; Windows is a target b
 - Staging by file, hunk and line, commit, push
 - History graph, branches, tags, stashes, remotes, blame and file history
 - Side-by-side diff with editing of the working tree, image comparison, hex view
+- Values in `.env`, `appsettings*.json`, key files and other secret files are hidden, in file views, diffs, blame and search, until you reveal them
 - Merge preview, conflict resolution, interactive rebase, cherry-pick, worktrees
 - Reflog, to get back what a reset, rebase or deleted branch left behind
 - Sparse checkout of chosen folders and files; blame skips the commits in `.git-blame-ignore-revs`
@@ -65,6 +66,8 @@ Installs for the current user with a Start menu entry:
 ## Settings
 
 Repositories, projects, groups and preferences are kept in `keel/config.toml` in the platform's configuration folder (macOS: `~/Library/Application Support/keel/config.toml`). Removing a repository or project from Keel deletes no files.
+
+Keel recognises files with secrets by their name; more patterns can be added under Settings → Secrets. Comments stay readable, except for disabled settings such as `# TOKEN=…`. This only hides them on screen: it is no secret scanner, a value spread over several lines can stay visible in `appsettings*.json` and XML files, and console output of servers is not covered.
 
 Building or starting a project runs code from that project. This happens only when you ask for it, never during a scan.
 

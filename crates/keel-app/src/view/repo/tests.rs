@@ -1272,3 +1272,101 @@ async fn whole_files_only_for_deleted_and_new_ones(cx: &mut TestAppContext) {
     }
     std::fs::remove_dir_all(&repo).unwrap();
 }
+
+#[gpui_kit::test]
+async fn hides_secret_values_until_they_are_revealed(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo: PathBuf = std::env::temp_dir().join(format!("keel secrets {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join(".env"), "TOKEN=old-secret\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+    std::fs::write(repo.join(".env"), "TOKEN=new-secret\n").unwrap();
+
+    cx.update(gpui_kit::init);
+    let path = repo.clone();
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let filled = slot.clone();
+    let (window, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                let view =
+                    cx.new(|cx| RepoView::new(Git::new(isolation(), None), path, window, cx));
+                *filled.borrow_mut() = Some(view.clone());
+                view
+            })
+        })
+        .await
+        .unwrap();
+    let view = slot.borrow().clone().unwrap();
+    let frame = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    };
+    let diff = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let text = view.read(cx).text.as_ref().unwrap();
+            text.state.read(cx).files()[0]
+                .source_lines()
+                .map(|(_, line)| line.to_string())
+                .collect::<String>()
+        })
+    };
+    let toggle = |cx: &mut TestAppContext, path: Option<&str>| {
+        view.update(cx, |view, cx| {
+            view.revealed = path.map(PathBuf::from);
+            view.sync_redaction(cx);
+        });
+    };
+    let file = PathBuf::from(".env");
+    wait(cx, &view, |view| view.changes().len() == 1);
+
+    view.update(cx, |view, cx| view.step(1, cx));
+    wait(cx, &view, |view| view.text.is_some());
+    frame(cx);
+    assert!(!diff(cx).contains("secret"));
+    toggle(cx, Some(".env"));
+    assert!(diff(cx).contains("new-secret"));
+
+    // Editing needs the values shown, and hiding them again loses nothing.
+    view.update(cx, |view, cx| view.set_editing(file.clone(), true, cx));
+    frame(cx);
+    let editor = cx.update(|cx| view.read(cx).editors[&file].editor.clone());
+    cx.update_window(window, |_, window, cx| {
+        editor.update(cx, |state, cx| {
+            state.replace_all("TOKEN=typed-secret\n", window, cx)
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    toggle(cx, None);
+    frame(cx);
+    assert!(view.update(cx, |view, cx| view.editor_view(cx).is_none()));
+    assert!(!diff(cx).contains("secret"));
+    view.update(cx, |view, cx| view.save_edit(file.clone(), false, cx));
+    wait(cx, &view, |view| view.text.is_some());
+    let saved = std::fs::read_to_string(repo.join(".env")).unwrap();
+    assert_eq!(saved, "TOKEN=typed-secret\n");
+
+    // The explorer too, and revealing ends with another file.
+    toggle(cx, Some(".env"));
+    view.update(cx, |view, cx| view.show_page(Page::Files, cx));
+    wait(cx, &view, |view| !view.files().is_empty());
+    view.update(cx, |view, cx| view.choose_file(file.clone(), cx));
+    wait(cx, &view, |view| view.content.is_some());
+    frame(cx);
+    let shown = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let (_, state) = view.read(cx).file_view.as_ref().unwrap();
+            state.read(cx).value().to_string()
+        })
+    };
+    assert_eq!(shown(cx), "TOKEN=••••••••\n");
+    toggle(cx, Some(".env"));
+    frame(cx);
+    assert_eq!(shown(cx), "TOKEN=typed-secret\n");
+
+    std::fs::remove_dir_all(repo).unwrap();
+}

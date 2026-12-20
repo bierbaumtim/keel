@@ -251,6 +251,7 @@ impl Keel {
             view.prune = prune;
             view.signoff_default = signoff.unwrap_or(false);
             view.set_wrap(wrap.unwrap_or(false));
+            view.redact.clone_from(&self.config.redact_patterns);
             view.as_list = as_list;
         });
         view.into_any_element()

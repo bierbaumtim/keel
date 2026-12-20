@@ -511,12 +511,18 @@ impl RepoView {
             .editing()
             .map(|(path, editing)| (path.clone(), editing.dirty));
         let editable = area == Area::Unstaged
+            && self.hidden().is_none()
             && matches!(self.content, Some(Content::Text(..)))
             && change.as_ref().is_some_and(|change| self.can_edit(change));
         let edit_path = path.clone();
-        // While editing, the diff and what acts on it are not on screen.
-        let preview = editing.is_none() && matches!(self.content, Some(Content::Text(_, Some(_))));
-        let text = text && editing.is_none() && !(preview && self.rendered_diff);
+        let hidden = self.hidden().is_some();
+        let unsaved_hidden = hidden && editing.as_ref().is_some_and(|(_, dirty)| *dirty);
+        // While editing, the diff and what acts on it are not on screen. With
+        // hidden values the editors are not either.
+        let editors = editing.is_some() && !hidden;
+        let preview =
+            !editors && !hidden && matches!(self.content, Some(Content::Text(_, Some(_))));
+        let text = text && !editors && !(preview && self.rendered_diff);
         // Only rendered Markdown has two sides to show next to each other.
         let sides = preview
             && self.rendered_diff
@@ -524,7 +530,9 @@ impl RepoView {
                 .text
                 .as_ref()
                 .is_some_and(|text| text.preview.is_some());
-        let by_line = by_line && staging.is_some();
+        // Also not below the diff that stands in for hidden editors: discarding
+        // there would change the file under unsaved text.
+        let by_line = by_line && staging.is_some() && editing.is_none();
         // Git cannot take apart the patch that unstages a new file, or stages a
         // deleted one: only the file as a whole.
         let whole = change.as_ref().is_some_and(|change| match area {
@@ -549,7 +557,8 @@ impl RepoView {
             .map(|(rev, _)| rev);
         let (of_history, of_blame) = (path.clone(), path.clone());
 
-        let outlined = editing.is_none()
+        let outlined = !editors
+            && !hidden
             && self.rendered_diff
             && matches!(
                 self.content,
@@ -567,6 +576,13 @@ impl RepoView {
                     .whitespace_nowrap()
                     .child(path.display().to_string()),
             )
+            .children(unsaved_hidden.then(|| {
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!("unsaved_hidden").to_string())
+            }))
+            .children(self.reveal_toggle(cx))
             .children(past.then(|| {
                 clickable("file-history")
                     .icon(icon(Lucide::RotateCcwClock))
@@ -725,11 +741,13 @@ impl RepoView {
             .selected
             .as_ref()
             .map_or(Area::Staged, |(_, area)| *area);
-        let by_hunk = self.selected.as_ref().is_some_and(|(path, area)| {
-            self.change(path, *area).is_some_and(|change| {
-                change.original.is_none() && change.unstaged != Some(Kind::Conflicted)
-            })
-        });
+        let editing = self.editing().is_some();
+        let by_hunk = !editing
+            && self.selected.as_ref().is_some_and(|(path, area)| {
+                self.change(path, *area).is_some_and(|change| {
+                    change.original.is_none() && change.unstaged != Some(Kind::Conflicted)
+                })
+            });
         let hunks = if by_hunk {
             text.hunks.clone()
         } else {
@@ -932,21 +950,32 @@ impl RepoView {
             Some(Content::Pictures { old, new, .. }) => {
                 self.pictures(old.as_ref(), new.as_ref(), cx)
             }
+            Some(Content::Binary { .. }) if self.hidden().is_some() => {
+                self.note(t!("hidden_content").into(), cx)
+            }
             Some(Content::Binary { .. }) => self.hex(cx),
-            Some(Content::Text(_, Some(sides))) if self.rendered_diff => self.rendered(sides, cx),
+            Some(Content::Text(_, Some(sides)))
+                if self.rendered_diff && self.hidden().is_none() =>
+            {
+                self.rendered(sides, cx)
+            }
             Some(Content::Text(..)) => self.diff(cx),
-            Some(Content::Source(_, Some(rendered))) if !self.raw_markdown => match rendered {
-                Rendered::Schema(schema) => self.schema_tree(schema, cx),
-                Rendered::Markdown([_, text]) => {
-                    let name = self.file.as_deref().unwrap_or_else(|| Path::new(""));
-                    let text = text.clone().unwrap_or_default();
-                    let id = name.display().to_string();
-                    let (folded, peek) = (self.outline_folded, self.outline_peek.clone());
-                    Outlined::new(id, text, folded, peek).into_any_element()
+            Some(Content::Source(_, Some(rendered)))
+                if !self.raw_markdown && self.hidden().is_none() =>
+            {
+                match rendered {
+                    Rendered::Schema(schema) => self.schema_tree(schema, cx),
+                    Rendered::Markdown([_, text]) => {
+                        let name = self.file.as_deref().unwrap_or_else(|| Path::new(""));
+                        let text = text.clone().unwrap_or_default();
+                        let id = name.display().to_string();
+                        let (folded, peek) = (self.outline_folded, self.outline_peek.clone());
+                        Outlined::new(id, text, folded, peek).into_any_element()
+                    }
                 }
-            },
+            }
             Some(Content::Source(..)) => match &self.file_view {
-                Some(state) => Editor::new(state)
+                Some((_, state)) => Editor::new(state)
                     .readonly(true)
                     .bordered(false)
                     .size_full()
@@ -1037,8 +1066,23 @@ impl RepoView {
                     cx.default_global::<Panes>().0.insert("commit".into(), size);
                 }
             });
+        // Saving also works while hidden values keep the editors, which have
+        // their own shortcut, off the screen.
+        let unsaved = self
+            .editing()
+            .filter(|(_, editing)| editing.dirty)
+            .map(|(path, _)| path.clone())
+            .filter(|_| self.hidden().is_some());
         let detail = panel(cx)
             .size_full()
+            .when_some(unsaved, |detail, path| {
+                detail.capture_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "s" && event.keystroke.modifiers.secondary(cx) {
+                        cx.stop_propagation();
+                        this.save_edit(path.clone(), false, cx);
+                    }
+                }))
+            })
             .gap_2()
             .child(self.viewer_bar(cx))
             .child(
@@ -1062,6 +1106,7 @@ impl RepoView {
 
 impl Render for RepoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_redaction(cx);
         self.ensure_editor(window, cx);
         self.ensure_file_view(window, cx);
         if self.history.page == Page::Files {

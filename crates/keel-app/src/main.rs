@@ -7,6 +7,7 @@ use gpui_kit::{AppContext as _, TaskExt as _, WindowBounds, WindowOptions};
 
 mod config;
 mod model;
+mod redact;
 mod view;
 
 rust_i18n::i18n!("locales", fallback = "en");
