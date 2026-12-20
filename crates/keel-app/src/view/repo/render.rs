@@ -651,6 +651,36 @@ impl RepoView {
                 }))
             }))
             .children(preview.then(|| self.preview_toggle(cx).small()))
+            .children((text && !sides).then(|| {
+                let jump = |id: &'static str, symbol, tip: String, forward: bool| {
+                    clickable(id)
+                        .icon(icon(symbol))
+                        .small()
+                        .ghost()
+                        .tooltip(tip)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(diff) = &this.text {
+                                diff.state.update(cx, |state, cx| match forward {
+                                    true => state.next_change(cx),
+                                    false => state.previous_change(cx),
+                                });
+                            }
+                        }))
+                };
+                h_flex()
+                    .child(jump(
+                        "previous-change",
+                        Lucide::ArrowUp,
+                        t!("previous_change").into(),
+                        false,
+                    ))
+                    .child(jump(
+                        "next-change",
+                        Lucide::ArrowDown,
+                        t!("next_change").into(),
+                        true,
+                    ))
+            }))
             .children((text || sides).then(|| {
                 toggle(
                     "split",

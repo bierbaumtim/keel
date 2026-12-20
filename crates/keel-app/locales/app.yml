@@ -317,6 +317,12 @@ preview:
 sync_scroll:
   en: "Sync scrolling"
   de: "Gemeinsam scrollen"
+previous_change:
+  en: "Previous change"
+  de: "Vorherige Änderung"
+next_change:
+  en: "Next change"
+  de: "Nächste Änderung"
 stage_lines:
   en: "Stage lines (%{n})"
   de: "Zeilen vormerken (%{n})"
