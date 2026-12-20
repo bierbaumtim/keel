@@ -34,11 +34,13 @@ use crate::view::style::{Tone, kind_color, nothing, panel, split, tab_label, ton
 
 mod ask;
 mod branches;
+mod reflog;
 mod stashes;
 mod tags;
 mod tip;
 
 pub use ask::{Ask, Purpose};
+pub(super) use reflog::REFLOG;
 pub use tags::Release;
 #[cfg(test)]
 pub(super) use tip::CommitTip;
@@ -68,9 +70,10 @@ pub enum Page {
     Remotes,
     Worktrees,
     Submodules,
+    Reflog,
 }
 
-pub(super) const PAGES: [Page; 9] = [
+pub(super) const PAGES: [Page; 10] = [
     Page::Changes,
     Page::History,
     Page::Files,
@@ -80,6 +83,7 @@ pub(super) const PAGES: [Page; 9] = [
     Page::Remotes,
     Page::Worktrees,
     Page::Submodules,
+    Page::Reflog,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -145,6 +149,8 @@ pub struct History {
     limit: usize,
     /// The page of the history on display, from 0.
     commit_page: usize,
+    /// The page of the reflog on display, from 0.
+    reflog_page: usize,
     pub opened: Option<Opened>,
     /// The list above an opened commit is folded away.
     folded: bool,
@@ -177,6 +183,7 @@ impl History {
             shown: BTreeSet::new(),
             limit: PAGE + 1,
             commit_page: 0,
+            reflog_page: 0,
             opened: None,
             folded: false,
             show_message: false,
@@ -267,7 +274,7 @@ fn tag_chip(name: String, shade: Tone, cx: &App) -> Div {
 
 /// `2026-03-09`, in UTC.
 // shortcut: no local time zone, take a date library once times matter.
-pub(super) fn date(seconds: i64) -> String {
+pub(in crate::view) fn date(seconds: i64) -> String {
     let days = seconds.div_euclid(86_400) + 719_468;
     let era = days.div_euclid(146_097);
     let day_of_era = days.rem_euclid(146_097);
@@ -570,6 +577,7 @@ impl RepoView {
             t!("page_remotes"),
             t!("page_worktrees", n = self.worktrees().len()),
             t!("page_submodules", n = self.submodules().len()),
+            t!("page_reflog"),
         ]
         .map(|label| label.to_string())
         .to_vec()

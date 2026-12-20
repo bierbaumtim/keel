@@ -310,6 +310,14 @@ impl Keel {
                     this.run(Action::UpdateSubmodules, this.targets(), true, cx);
                 })),
         )
+        .child(
+            clickable("cleanup")
+                .icon(icon(Lucide::GitBranch))
+                .tooltip(t!("cleanup_branches").to_string())
+                .accessibility_label(t!("cleanup_branches").to_string())
+                .off_if(!idle)
+                .on_click(cx.listener(|this, _, _, cx| this.open_cleanup(cx))),
+        )
         .children((checked > 0).then(|| {
             clickable("remove")
                 .icon(icon(Lucide::Trash))

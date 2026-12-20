@@ -183,6 +183,8 @@ impl Git {
                 "--no-optional-locks",
                 "ls-files",
                 "-z",
+                // Tags each name, to leave out what a sparse checkout skips.
+                "-t",
                 "--cached",
                 "--others",
                 "--exclude-standard",
@@ -191,8 +193,13 @@ impl Git {
         let mut files: Vec<PathBuf> = output
             .stdout
             .split(|&byte| byte == 0)
-            .filter(|name| !name.is_empty())
-            .map(os_path)
+            .filter_map(|name| {
+                let (tag, path) = name.split_at_checked(2)?;
+                let path = os_path(path);
+                // `S`: left out by a sparse checkout, or only marked to be
+                // left alone by git and then still there.
+                (tag != b"S " || repo.join(&path).exists()).then_some(path)
+            })
             .collect();
         // A conflicted file is listed once per side.
         files.sort();

@@ -118,6 +118,9 @@ fn parse_blame(output: &[u8]) -> Vec<BlameLine> {
     lines
 }
 
+/// Where a project lists commits that only reformat.
+pub const IGNORED_REVS: &str = ".git-blame-ignore-revs";
+
 impl crate::Git {
     pub fn worktrees(&self, repo: &Path) -> Result<Vec<Worktree>> {
         let output = self.checked(repo, &args(&["worktree", "list", "--porcelain", "-z"]))?;
@@ -214,13 +217,14 @@ impl crate::Git {
             .collect())
     }
 
-    /// Without a revision the file as it is in the working tree.
+    /// Without a revision the file as it is in the working tree. The commits in
+    /// [`IGNORED_REVS`] are looked past; `true` says that they were.
     pub fn blame(
         &self,
         repo: &Path,
         path: &Path,
         revision: Option<&str>,
-    ) -> Result<Vec<BlameLine>> {
+    ) -> Result<(Vec<BlameLine>, bool)> {
         let mut command = args(&[
             "--literal-pathspecs",
             "-c",
@@ -232,13 +236,25 @@ impl crate::Git {
         command.extend(revision.map(OsString::from));
         command.push("--".into());
         command.push(path.into());
-        let output = self
-            .guarded(repo, &command, None)
-            .map_err(|error| error.to_string())?;
+        let read = |command: &[OsString]| {
+            self.guarded(repo, command, None)
+                .map_err(|error| error.to_string())
+        };
+        if repo.join(IGNORED_REVS).is_file() {
+            let mut ignoring = command.clone();
+            let at = ignoring.len() - 2 - usize::from(revision.is_some());
+            ignoring.insert(at, format!("--ignore-revs-file={IGNORED_REVS}").into());
+            let output = read(&ignoring)?;
+            // A broken list must not take blame away: go on without it.
+            if output.success {
+                return Ok((parse_blame(&output.stdout), true));
+            }
+        }
+        let output = read(&command)?;
         if !output.success {
             return Err(output.stderr);
         }
-        Ok(parse_blame(&output.stdout))
+        Ok((parse_blame(&output.stdout), false))
     }
 
     /// The commits that touched the file, newest first, following renames; each

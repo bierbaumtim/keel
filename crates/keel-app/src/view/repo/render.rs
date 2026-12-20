@@ -158,7 +158,7 @@ impl RepoView {
                 match key.0 {
                     List::Files => this.file_rows = None,
                     List::Staged | List::Unstaged => this.change_rows = None,
-                    List::Revision | List::Merge => {}
+                    List::Revision | List::Merge | List::Sparse => {}
                 }
                 cx.notify();
             }))
@@ -1111,6 +1111,11 @@ impl Render for RepoView {
                 .as_ref()
                 .is_none_or(|state| state.files.is_none())
                 .then(|| t!("loading_files")),
+            Page::Reflog => self
+                .state
+                .as_ref()
+                .is_none_or(|state| state.reflog.is_none())
+                .then(|| t!("loading_reflog")),
             page => self.state.is_none().then(|| match page {
                 Page::Branches => t!("loading_branches"),
                 Page::Tags => t!("loading_tags"),
@@ -1135,6 +1140,7 @@ impl Render for RepoView {
             Page::Remotes => floating(self.remotes_page(cx), cx),
             Page::Worktrees => self.worktrees_page(cx),
             Page::Submodules => self.submodules_page(cx),
+            Page::Reflog => self.reflog_page(cx),
         };
         let page = self.inspect_page(cx).unwrap_or(page);
 

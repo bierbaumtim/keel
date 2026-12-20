@@ -1148,3 +1148,102 @@ git:
 scan_skip_example:
   en: "e.g. dist, artifacts"
   de: "z. B. dist, artifacts"
+page_reflog:
+  en: 'Reflog'
+  de: 'Reflog'
+loading_reflog:
+  en: 'Reading the reflog…'
+  de: 'Reflog wird gelesen …'
+no_reflog:
+  en: 'No moves recorded yet'
+  de: 'Noch keine Bewegungen aufgezeichnet'
+reset_here:
+  en: 'Reset here'
+  de: 'Hierher zurücksetzen'
+confirm_reset_keep:
+  en: 'Move the current branch to "%{subject}"? Uncommitted changes are kept; git refuses if they are in the way. The position left behind stays in the reflog.'
+  de: 'Aktuellen Branch auf „%{subject}“ setzen? Nicht committete Änderungen bleiben erhalten; stehen sie im Weg, bricht git ab. Der verlassene Stand bleibt im Reflog.'
+sparse_checkout:
+  en: 'Sparse checkout…'
+  de: 'Sparse-Checkout …'
+sparse_only:
+  en: 'Only %{folders}'
+  de: 'Nur %{folders}'
+blame_ignoring:
+  en: 'Skipping commits in %{file}'
+  de: 'Commits aus %{file} übersprungen'
+search_all_title:
+  en: 'Search repositories'
+  de: 'Repositories durchsuchen'
+search_all:
+  en: 'Search'
+  de: 'Suchen'
+search_hint:
+  en: 'Text in the files of all repositories, ignoring case. Press Enter.'
+  de: 'Text in den Dateien aller Repositories, ohne Groß-/Kleinschreibung. Enter drücken.'
+no_matches:
+  en: 'No matches'
+  de: 'Keine Treffer'
+n_matches:
+  en: '%{n} matches'
+  de: '%{n} Treffer'
+repos_left:
+  en: '%{n} repositories left'
+  de: 'Noch %{n} Repositories'
+activity:
+  en: 'Activity'
+  de: 'Aktivität'
+no_activity:
+  en: 'No commits in this period'
+  de: 'Keine Commits in diesem Zeitraum'
+n_commits:
+  en: '%{n} commits'
+  de: '%{n} Commits'
+last_day:
+  en: 'Last 24 hours'
+  de: 'Letzte 24 Stunden'
+last_week:
+  en: 'Last 7 days'
+  de: 'Letzte 7 Tage'
+last_month:
+  en: 'Last 30 days'
+  de: 'Letzte 30 Tage'
+cleanup_branches:
+  en: 'Clean up branches…'
+  de: 'Branches aufräumen …'
+cleanup_hint:
+  en: 'Local branches that are merged into the default branch, or whose remote branch is gone (known after a fetch with prune). Unticked ones have commits that are not merged: they are only reachable by the hash shown.'
+  de: 'Lokale Branches, die in den Standardbranch gemergt sind oder deren Remote-Branch gelöscht wurde (bekannt nach einem Fetch mit Prune). Nicht angehakte haben nicht gemergte Commits: Diese sind danach nur noch über den angezeigten Hash erreichbar.'
+branch_merged:
+  en: 'merged'
+  de: 'gemergt'
+branch_merged_gone:
+  en: 'merged, remote gone'
+  de: 'gemergt, Remote gelöscht'
+branch_unmerged_gone:
+  en: 'remote gone, NOT merged'
+  de: 'Remote gelöscht, NICHT gemergt'
+no_finished:
+  en: 'Nothing to clean up'
+  de: 'Nichts aufzuräumen'
+delete_branches:
+  en: 'Delete %{n}'
+  de: '%{n} löschen'
+branches_deleted:
+  en: '%{n} branches deleted'
+  de: '%{n} Branches gelöscht'
+sparse_title:
+  en: 'Sparse checkout'
+  de: 'Sparse-Checkout'
+sparse_hint:
+  en: 'Ticked files and folders are checked out, the rest is taken off the disk. It stays in the repository.'
+  de: 'Angehakte Dateien und Ordner werden ausgecheckt, der Rest wird von der Platte entfernt. Er bleibt im Repository.'
+sparse_all:
+  en: 'Everything (%{n} of %{all} files)'
+  de: 'Alles (%{n} von %{all} Dateien)'
+collapse_all:
+  en: 'Collapse all'
+  de: 'Alle einklappen'
+expand_all:
+  en: 'Expand all'
+  de: 'Alle ausklappen'

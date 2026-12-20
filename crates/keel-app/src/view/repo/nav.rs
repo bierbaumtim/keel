@@ -11,6 +11,12 @@ use super::tree::Node;
 use super::{RepoModal, RepoView};
 
 /// The position `delta` away from `current`; without one, the first or the last.
+/// Where to take a repository tab that is opened from outside.
+pub enum Reveal {
+    File(std::path::PathBuf),
+    Commit(String, String),
+}
+
 pub(in crate::view) fn moved(current: Option<usize>, delta: isize, count: usize) -> Option<usize> {
     let last = count.checked_sub(1)?;
     Some(match current {
@@ -21,6 +27,19 @@ pub(in crate::view) fn moved(current: Option<usize>, delta: isize, count: usize)
 }
 
 impl RepoView {
+    pub(in crate::view) fn reveal(&mut self, what: Reveal, cx: &mut Context<Self>) {
+        match what {
+            Reveal::File(path) => {
+                self.show_page(Page::Files, cx);
+                self.load_chosen(path, cx);
+            }
+            Reveal::Commit(oid, title) => {
+                self.show_page(Page::History, cx);
+                self.open_commit(oid, title, cx);
+            }
+        }
+    }
+
     /// The changed file on display.
     #[cfg(test)]
     pub(in crate::view) fn selection(&self) -> Option<std::path::PathBuf> {
@@ -81,6 +100,7 @@ impl RepoView {
             self.history.ask.is_some().then_some(RepoModal::Ask),
             self.merge.is_some().then_some(RepoModal::Merge),
             self.rebase.is_some().then_some(RepoModal::Rebase),
+            self.sparse.is_some().then_some(RepoModal::Sparse),
         ]
         .into_iter()
         .flatten()
@@ -99,6 +119,7 @@ impl RepoView {
             RepoModal::Ask => self.ask_dialog(dialog, cx),
             RepoModal::Merge => self.merge_dialog(dialog, window, cx),
             RepoModal::Rebase => self.rebase_dialog(dialog, window, cx),
+            RepoModal::Sparse => self.sparse_dialog(dialog, cx),
         }
     }
 
@@ -107,12 +128,14 @@ impl RepoView {
             || self.history.ask.is_some()
             || self.merge.is_some()
             || self.rebase.is_some()
+            || self.sparse.is_some()
     }
 
     /// Closes what lies on top: a dialog, else the details on display.
     pub(in crate::view) fn escape(&mut self, cx: &mut Context<Self>) {
         if self.confirm.take().is_some()
             || self.history.ask.take().is_some()
+            || self.sparse.take().is_some()
             || self.close_merge(cx).is_some()
             || self.rebase.take().is_some()
         {

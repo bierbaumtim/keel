@@ -1119,3 +1119,119 @@ wait
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[gpui_kit::test]
+async fn looks_across_repositories(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root: PathBuf = std::env::temp_dir().join(format!("keel across {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("file"), "needle\n").unwrap();
+    git(&repo, &["add", "file"]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+    git(&repo, &["branch", "done"]);
+
+    cx.update(gpui_kit::init);
+    let config = root.join("config.toml");
+    let (window, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let load = || {
+                    let git = Git::new(isolation(), None);
+                    let version = git.version();
+                    Setup {
+                        git,
+                        env_read: true,
+                        env: Vec::new(),
+                        version,
+                    }
+                };
+                cx.new(|cx| Keel::new(Some(config), load, window, cx))
+            })
+        })
+        .await
+        .unwrap();
+    let frame = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    };
+    let open = |cx: &mut TestAppContext, tab: Tab| {
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |keel, cx| keel.open_tab(tab, window, cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+    };
+    wait(cx, &view, |keel| keel.setup.is_some());
+    view.update(cx, |keel, cx| keel.add_folders(vec![root.clone()], cx));
+    wait(cx, &view, |keel| keel.pending.is_some());
+    view.update(cx, |keel, cx| keel.accept_pending(cx));
+    wait(cx, &view, |keel| keel.rows.len() == 1);
+
+    open(cx, Tab::Search);
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| {
+            keel.across
+                .query
+                .update(cx, |query, cx| query.set_value("NEEDLE", window, cx));
+            keel.search_all(cx);
+        });
+    })
+    .unwrap();
+    wait(cx, &view, |keel| keel.across.hits.len() == 1);
+    frame(cx);
+
+    open(cx, Tab::Activity);
+    wait(cx, &view, |keel| {
+        keel.across
+            .commits
+            .as_ref()
+            .is_some_and(|all| all.len() == 1)
+    });
+    frame(cx);
+
+    view.update(cx, |keel, cx| keel.open_cleanup(cx));
+    wait(cx, &view, |keel| {
+        keel.cleanup.as_ref().is_some_and(|c| c.left == 0)
+    });
+    frame(cx);
+    view.update(cx, |keel, cx| keel.delete_checked_branches(cx));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["rev-parse", "-q", "--verify", "done"])
+        .output()
+        .unwrap()
+        .status
+        .success()
+    {
+        assert!(Instant::now() < deadline, "not deleted");
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Every page of the repository draws, the reflog and the files among them.
+    let path = cx.update(|cx| view.read(cx).rows[0].entry.path.clone());
+    open(cx, Tab::Repo(path));
+    let tab = cx.update(|cx| view.read(cx).shown_repo().unwrap());
+    for page in 0..10 {
+        tab.update(cx, |tab, cx| tab.go_to_page(page, cx));
+        for _ in 0..20 {
+            cx.run_until_parked();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        frame(cx);
+    }
+
+    // The sparse checkout dialog draws its tree.
+    tab.update(cx, |tab, cx| tab.open_sparse(cx));
+    for _ in 0..20 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+        frame(cx);
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

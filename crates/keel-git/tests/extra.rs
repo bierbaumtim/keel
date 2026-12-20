@@ -97,7 +97,7 @@ fn follows_a_renamed_file_and_blames_its_lines() {
     );
 
     f.write(&repo, "new name", "1\n2\n3\nfour\nfive\n");
-    let lines = git.blame(&repo, "new name".as_ref(), None).unwrap();
+    let lines = git.blame(&repo, "new name".as_ref(), None).unwrap().0;
     assert_eq!(lines.len(), 5);
     assert_eq!(lines[3].summary, "1\n2\n3\nfour".lines().next().unwrap());
     assert!(lines[4].oid.is_none());

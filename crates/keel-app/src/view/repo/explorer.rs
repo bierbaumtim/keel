@@ -16,6 +16,7 @@ use rust_i18n::t;
 use super::render::LIST_WIDTH;
 use super::tree::{List, Node};
 use super::{Content, Rendered, RepoView, background, viewer};
+use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
 use crate::view::style::toggle;
 use crate::view::style::{Lucide, icon, nothing, panel, split};
@@ -158,6 +159,47 @@ impl RepoView {
             }))
     }
 
+    /// Which folders are checked out, and the way to change that.
+    fn sparse_bar(&self, cx: &mut Context<Self>) -> Div {
+        let folders = self.sparse_folders();
+        let note = folders.as_ref().map(|folders| {
+            t!(
+                "sparse_only",
+                folders = folders
+                    .iter()
+                    // Patterns outside cone mode are written with slashes around.
+                    .map(|folder| folder.trim_matches('/'))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+            .to_string()
+        });
+        h_flex()
+            .gap_2()
+            .child(
+                clickable("sparse")
+                    .small()
+                    .icon(icon(Lucide::FolderTree))
+                    .label(t!("sparse_checkout").to_string())
+                    .off_if(self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_sparse(cx))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .children(note),
+            )
+            .child(self.view_toggle(cx))
+    }
+
+    pub(super) fn sparse_folders(&self) -> Option<Vec<String>> {
+        self.state.as_ref()?.sparse.as_ref()?.as_ref().ok()?.clone()
+    }
+
     pub(super) fn files_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let rows = self
             .file_rows
@@ -225,7 +267,7 @@ impl RepoView {
         let tree = panel(cx)
             .size_full()
             .gap_2()
-            .child(h_flex().justify_end().child(self.view_toggle(cx)))
+            .child(self.sparse_bar(cx))
             .child(list);
         split(
             "files",

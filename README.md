@@ -14,6 +14,9 @@ Early stage (0.1.0), for personal use. Developed on macOS; Windows is a target b
 - History graph, branches, tags, stashes, remotes, blame and file history
 - Side-by-side diff with editing of the working tree, image comparison, hex view
 - Merge preview, conflict resolution, interactive rebase, cherry-pick, worktrees
+- Reflog, to get back what a reset, rebase or deleted branch left behind
+- Sparse checkout of chosen folders and files; blame skips the commits in `.git-blame-ignore-revs`
+- Across all repositories: text search, recent commits, and clean-up of merged or gone branches
 
 Keel stores no credentials. It uses your existing credential helpers, SSH agent and signing setup, and passes an SSH or GPG key passphrase through when one is asked for.
 

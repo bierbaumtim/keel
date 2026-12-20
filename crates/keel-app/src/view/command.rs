@@ -29,6 +29,7 @@ pub(super) enum Cmd {
     FetchAll,
     PullAll,
     Clone,
+    CleanUp,
     AddFolders,
     Rescan,
     ToggleRepositories,
@@ -88,7 +89,8 @@ impl Keel {
             add(t!("push").into(), upper("P"), Cmd::Push);
             add(t!("refresh").into(), Some(shortcut("R")), Cmd::Refresh);
             for (index, title) in view.page_titles().into_iter().enumerate() {
-                let key = Some(shortcut(&(index + 1).to_string()));
+                // There are keys for nine.
+                let key = (index < 9).then(|| shortcut(&(index + 1).to_string()));
                 add(title, key, Cmd::Page(index));
             }
             for branch in view.other_branches() {
@@ -109,6 +111,8 @@ impl Keel {
             Some(shortcut(",")),
             Cmd::Open(Tab::Settings),
         );
+        add(t!("search_all_title").into(), None, Cmd::Open(Tab::Search));
+        add(t!("activity").into(), None, Cmd::Open(Tab::Activity));
         if !self.tabs.is_empty() {
             add(t!("close_tab").into(), Some(shortcut("W")), Cmd::CloseTab);
         }
@@ -116,6 +120,7 @@ impl Keel {
             add(t!("fetch_all").into(), None, Cmd::FetchAll);
             add(t!("pull_all").into(), None, Cmd::PullAll);
             add(t!("clone_action").into(), None, Cmd::Clone);
+            add(t!("cleanup_branches").into(), None, Cmd::CleanUp);
         }
         add(t!("add_folders").into(), None, Cmd::AddFolders);
         add(t!("rescan").into(), None, Cmd::Rescan);
@@ -247,6 +252,7 @@ impl Keel {
                 self.run_checked(Action::Pull(mode), self.every_repo(), cx);
             }
             Cmd::Clone => self.open_clone(window, cx),
+            Cmd::CleanUp => self.open_cleanup(cx),
             Cmd::AddFolders => {
                 if !self.scanning && self.pending.is_none() {
                     self.open_tab(Tab::Overview, window, cx);

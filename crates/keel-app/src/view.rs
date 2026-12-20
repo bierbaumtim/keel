@@ -1,4 +1,6 @@
+mod across;
 mod ansi;
+mod cleanup;
 mod clone;
 mod command;
 mod group;
@@ -139,6 +141,14 @@ pub struct Keel {
     toasts: Vec<Notification>,
     scanning: bool,
     clone: Option<clone::CloneDialog>,
+    /// Search and activity over all repositories.
+    across: across::Across,
+    /// What the repository tab about to be shown should show.
+    reveal: Option<(PathBuf, repo::Reveal)>,
+    /// The branches offered for deletion, while asked.
+    cleanup: Option<cleanup::Cleanup>,
+    /// Counts the lists of branches asked for.
+    generation: u64,
     /// Passphrases ssh is waiting for.
     prompts: prompt::Prompts,
     /// Unsaved editor text of the last run, until its tab is shown.
@@ -244,6 +254,7 @@ impl Keel {
 
         let filter = cx.new(|cx| InputState::new(window, cx));
         let branch = cx.new(|cx| InputState::new(window, cx));
+        let query = cx.new(|cx| InputState::new(window, cx));
         let changed =
             |this: &mut Self, _: Entity<InputState>, event: &InputEvent, cx: &mut Context<Self>| {
                 if matches!(event, InputEvent::Change) {
@@ -271,6 +282,11 @@ impl Keel {
         let subscriptions = vec![
             cx.subscribe(&filter, changed),
             cx.subscribe(&branch, changed),
+            cx.subscribe(&query, |this: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.search_all(cx);
+                }
+            }),
             cx.observe_window_appearance(window, |this, window, cx| {
                 this.apply_theme(window, cx);
             }),
@@ -330,6 +346,10 @@ impl Keel {
             toasts: Vec::new(),
             scanning: false,
             clone: None,
+            across: across::Across::new(query),
+            reveal: None,
+            cleanup: None,
+            generation: 0,
             prompts,
             drafts,
             notice,

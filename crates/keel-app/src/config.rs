@@ -78,6 +78,10 @@ pub enum Tab {
     Server(PathBuf),
     /// A group of servers, by name.
     Group(String),
+    /// Text in the files of all repositories.
+    Search,
+    /// Recent commits of all repositories.
+    Activity,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

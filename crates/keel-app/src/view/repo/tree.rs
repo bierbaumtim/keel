@@ -96,6 +96,8 @@ pub enum List {
     Merge,
     /// The explorer, whose folders start closed: the set holds the open ones.
     Files,
+    /// The sparse checkout dialog; folders start closed here too.
+    Sparse,
 }
 
 pub type Closed = HashSet<(List, PathBuf)>;

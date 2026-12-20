@@ -50,6 +50,8 @@ pub enum Shown {
 pub struct Inspect {
     pub path: PathBuf,
     pub shown: Shown,
+    /// The blame looks past the commits the repository lists for that.
+    ignoring: bool,
     /// The working tree file to go back to.
     pub(super) back: Option<(PathBuf, Area)>,
 }
@@ -100,7 +102,12 @@ impl RepoView {
         self.content = None;
         self.text = None;
         self.content_generation += 1;
-        self.inspect = Some(Inspect { path, shown, back });
+        self.inspect = Some(Inspect {
+            path,
+            shown,
+            back,
+            ignoring: false,
+        });
     }
 
     pub(super) fn close_inspect(&mut self, cx: &mut Context<Self>) {
@@ -136,7 +143,8 @@ impl RepoView {
                     && inspect.path == path
                     && matches!(inspect.shown, Shown::Blame(None))
                 {
-                    inspect.shown = Shown::Blame(Some(result.map(Rc::new)));
+                    inspect.ignoring = result.as_ref().is_ok_and(|(_, ignoring)| *ignoring);
+                    inspect.shown = Shown::Blame(Some(result.map(|(lines, _)| Rc::new(lines))));
                     cx.notify();
                 }
             },
@@ -216,6 +224,12 @@ impl RepoView {
         let head = h_flex()
             .gap_2()
             .child(div().flex_1().min_w_0().child(title.to_string()))
+            .children(inspect.ignoring.then(|| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!("blame_ignoring", file = keel_git::IGNORED_REVS).to_string())
+            }))
             .children(
                 matches!(self.content, Some(Content::Text(_, Some(_))))
                     .then(|| self.preview_toggle(cx).small()),

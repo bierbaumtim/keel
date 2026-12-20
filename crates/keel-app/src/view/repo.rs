@@ -11,6 +11,7 @@ mod merge;
 mod nav;
 mod preview;
 mod render;
+mod sparse;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -70,8 +71,10 @@ pub(super) enum RepoModal {
     Ask,
     Merge,
     Rebase,
+    Sparse,
 }
-pub(super) use nav::moved;
+pub(super) use history::date;
+pub(super) use nav::{Reveal, moved};
 
 /// What the window's status bar says about a repository.
 pub struct StatusLine {
@@ -120,6 +123,10 @@ struct State {
     squash: bool,
     /// Only read while the explorer is shown.
     files: Option<Result<Vec<PathBuf>, String>>,
+    /// Only read while the reflog is shown.
+    reflog: Option<Result<Vec<keel_git::ReflogEntry>, String>>,
+    /// The folders checked out if not all of them are; read with the files.
+    sparse: Option<Result<Option<Vec<String>>, String>>,
     /// Only read while the history is shown.
     commits: Option<Result<Graphed, String>>,
 }
@@ -213,6 +220,8 @@ pub struct RepoView {
     toggled: HashSet<(PathBuf, String)>,
     merge: Option<merge::MergeDialog>,
     rebase: Option<merge::Rebase>,
+    /// The dialog that chooses what is checked out.
+    sparse: Option<sparse::Sparse>,
     conflict: Option<merge::Conflict>,
     inspect: Option<extra::Inspect>,
     /// The file chosen in the explorer, and the editor showing it.
@@ -299,6 +308,7 @@ impl RepoView {
             toggled: HashSet::new(),
             merge: None,
             rebase: None,
+            sparse: None,
             conflict: None,
             inspect: None,
             file: None,
@@ -350,6 +360,7 @@ impl RepoView {
         let (git, path) = (self.git.clone(), self.path.clone());
         let query = self.history.query(cx);
         let explore = self.history.page == history::Page::Files;
+        let moves = self.history.page == history::Page::Reflog;
         background(
             cx,
             move || {
@@ -366,6 +377,8 @@ impl RepoView {
                     remotes: git.remotes(&path),
                     worktrees: git.worktrees(&path),
                     files: explore.then(|| git.files(&path)),
+                    reflog: moves.then(|| git.reflog(&path, history::REFLOG)),
+                    sparse: explore.then(|| git.sparse_folders(&path)),
                     commits: query.map(|query| {
                         let commits = git.log(&path, &query.refs, &query.search, query.limit)?;
                         // Search results are not connected, so they get no graph.
@@ -414,6 +427,8 @@ impl RepoView {
                     }
                     state.commits = state.commits.or(old.commits);
                     state.files = state.files.or(old.files);
+                    state.reflog = state.reflog.or(old.reflog);
+                    state.sparse = state.sparse.or(old.sparse);
                 }
                 this.state = Some(state);
                 if this.selected.is_none()
@@ -909,6 +924,7 @@ impl RepoView {
                 Reset::Soft => t!("confirm_reset_soft", subject = subject),
                 Reset::Mixed => t!("confirm_reset_mixed", subject = subject),
                 Reset::Hard => t!("confirm_reset_hard", subject = subject),
+                Reset::Keep => t!("confirm_reset_keep", subject = subject),
             },
             Confirm::RemoveRemote(name) => t!("confirm_remove_remote", name = name),
             Confirm::Abort(Operation::Rebase) => t!("confirm_abort_rebase"),

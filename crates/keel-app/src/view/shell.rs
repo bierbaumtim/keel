@@ -127,7 +127,13 @@ impl Keel {
         self.activated(window, cx);
     }
 
-    pub(super) fn activated(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn activated(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.tabs.get(self.active) {
+            Some(Tab::Search) => self.across.query.focus_handle(cx).focus(window, cx),
+            // Read again when it is shown next: things were committed since.
+            Some(Tab::Activity) => self.across.commits = None,
+            _ => {}
+        }
         // Saved at once: quitting from the Dock asks nobody.
         self.save();
         self.refresh_repo_tab(cx);
@@ -234,6 +240,9 @@ impl Keel {
             );
         }
         let view = self.repo_tabs[&path].0.clone();
+        if let Some((_, what)) = self.reveal.take_if(|(repo, _)| *repo == path) {
+            view.update(cx, |view, cx| view.reveal(what, cx));
+        }
         let (mode, as_list) = (self.config.pull_mode(), self.config.file_list);
         let wrap = self.config.wrap_files;
         let (signoff, prune) = (self.config.signoff, self.config.prune);
@@ -346,6 +355,8 @@ impl Keel {
         match tab {
             Tab::Overview => t!("overview").into(),
             Tab::Settings => t!("settings").into(),
+            Tab::Search => t!("search_all_title").into(),
+            Tab::Activity => t!("activity").into(),
             Tab::Group(name) => name.clone(),
             Tab::Server(path) => self.server_name(path),
             Tab::Repo(path) => path
@@ -376,6 +387,16 @@ impl Keel {
                 t!("settings").into(),
                 IconName::Settings,
                 Tab::Settings,
+            ))
+            .child(entry(
+                t!("search_all_title").into(),
+                IconName::Search,
+                Tab::Search,
+            ))
+            .child(entry(
+                t!("activity").into(),
+                IconName::Calendar,
+                Tab::Activity,
             ))
             .child(
                 SidebarMenuItem::new(t!("command_center").to_string())
@@ -890,6 +911,8 @@ impl Render for Keel {
             None => nothing(Lucide::PanelLeft, t!("no_tab")).into_any_element(),
             Some(Tab::Overview) => self.overview(cx),
             Some(Tab::Settings) => self.settings(window, cx),
+            Some(Tab::Search) => self.search_page(cx),
+            Some(Tab::Activity) => self.activity_page(cx),
             Some(Tab::Group(name)) => {
                 let name = name.clone();
                 self.group_tab(&name, cx)

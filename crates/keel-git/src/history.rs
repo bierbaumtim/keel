@@ -86,10 +86,12 @@ pub enum Reset {
     Mixed,
     /// Throws uncommitted changes away.
     Hard,
+    /// Like hard, but refuses to overwrite local changes.
+    Keep,
 }
 
 /// NUL separated output as records of `N` fields.
-fn fields<const N: usize>(output: &[u8]) -> impl Iterator<Item = [String; N]> {
+pub(crate) fn fields<const N: usize>(output: &[u8]) -> impl Iterator<Item = [String; N]> {
     let mut parts = output
         .split(|&byte| byte == 0)
         .map(|part| String::from_utf8_lossy(part).into_owned());
@@ -109,6 +111,20 @@ fn address(url: &str) -> Result<()> {
 
 fn words(list: &str) -> Vec<String> {
     list.split_whitespace().map(str::to_owned).collect()
+}
+
+/// The records of `log -z` in the format of [`Git::log`](crate::Git::log).
+pub(crate) fn commits(output: &[u8]) -> Vec<Commit> {
+    fields(output)
+        .map(|[oid, parents, author, email, time, subject]| Commit {
+            oid,
+            parents: words(&parents),
+            author,
+            email,
+            time: time.parse().unwrap_or_default(),
+            subject,
+        })
+        .collect()
 }
 
 impl crate::Git {
@@ -134,17 +150,7 @@ impl crate::Git {
         if !self.select_commits(repo, refs, search, &mut command)? {
             return Ok(Vec::new());
         }
-        let output = self.checked(repo, &command)?;
-        Ok(fields(&output.stdout)
-            .map(|[oid, parents, author, email, time, subject]| Commit {
-                oid,
-                parents: words(&parents),
-                author,
-                email,
-                time: time.parse().unwrap_or_default(),
-                subject,
-            })
-            .collect())
+        Ok(commits(&self.checked(repo, &command)?.stdout))
     }
 
     /// How many commits [`Git::log`] would list without a limit.
@@ -205,7 +211,7 @@ impl crate::Git {
     }
 
     /// The commit `revision` names, if any.
-    fn resolve(&self, repo: &Path, revision: &str) -> Result<Option<String>> {
+    pub(crate) fn resolve(&self, repo: &Path, revision: &str) -> Result<Option<String>> {
         let mut command = args(&["rev-parse", "--verify", "-q", "--end-of-options"]);
         command.push(format!("{revision}^{{commit}}").into());
         let output = self.run(repo, &command, None)?;
@@ -464,6 +470,7 @@ impl crate::Git {
             Reset::Soft => "--soft",
             Reset::Mixed => "--mixed",
             Reset::Hard => "--hard",
+            Reset::Keep => "--keep",
         };
         self.change(repo, &["reset", mode, "--end-of-options", revision])
     }
