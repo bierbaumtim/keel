@@ -74,6 +74,7 @@ impl Keel {
         let git = git
             .cancellable(cancel.clone())
             .with_asker(self.prompts.asker(cancel.clone()));
+        let env = self.setup.as_ref().map(|setup| setup.env.clone()).unwrap_or_default();
         let source = PluginSource {
             url: url.clone(),
             tag: tag.clone(),
@@ -87,7 +88,7 @@ impl Keel {
                     let name = source_folder(&url, &tag);
                     git.clone_at_tag(&url, &tag, &parent, &name)
                 })
-                .and_then(|dir| plugin::build(&dir));
+                .and_then(|dir| plugin::build(&dir, &env));
             drop(sender.send_blocking(result));
         });
         cx.spawn_in(window, async move |this, cx| {

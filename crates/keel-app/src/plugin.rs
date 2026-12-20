@@ -198,8 +198,10 @@ pub fn new_id(program: &Path, taken: impl Fn(&str) -> bool) -> String {
 
 /// Builds the Rust project in `dir` and returns its one program. This runs the
 /// project's build code, so it is only called after the user asked for it.
-pub fn build(dir: &Path) -> Result<PathBuf, String> {
+pub fn build(dir: &Path, env: &[(OsString, OsString)]) -> Result<PathBuf, String> {
+    // The environment of the login shell: an app started from the desktop has no cargo on its path.
     let output = Command::new("cargo")
+        .envs(env.iter().map(|(key, value)| (key, value)))
         .args([
             "build",
             "--release",
@@ -301,7 +303,7 @@ mod tests {
         .unwrap();
         fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
         // `--locked` needs the lock file that a published plugin has.
-        assert!(build(&dir).is_err_and(|e| e.contains("lock")));
+        assert!(build(&dir, &[]).is_err_and(|e| e.contains("lock")));
         fs::write(dir.join("src/bin2.rs"), "fn main() {}").unwrap();
         let ok = Command::new("cargo")
             .args(["generate-lockfile"])
@@ -310,11 +312,11 @@ mod tests {
             .unwrap();
         assert!(ok.success());
         fs::remove_file(dir.join("src/bin2.rs")).unwrap();
-        let program = build(&dir).unwrap();
+        let program = build(&dir, &[]).unwrap();
         assert!(program.is_file());
         fs::create_dir(dir.join("src/bin")).unwrap();
         fs::write(dir.join("src/bin/two.rs"), "fn main() {}").unwrap();
-        assert!(build(&dir).is_err_and(|e| e.contains("more than one")));
+        assert!(build(&dir, &[]).is_err_and(|e| e.contains("more than one")));
         fs::remove_dir_all(dir).unwrap();
     }
 
