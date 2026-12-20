@@ -316,6 +316,25 @@ impl crate::Git {
 
     /// Clones into `parent/name`, which must not exist yet.
     pub fn clone_repository(&self, url: &str, parent: &Path, name: &str) -> Result<PathBuf> {
+        self.clone_into(url, None, parent, name)
+    }
+
+    /// Like [`Self::clone_repository`], but only `tag`, checked out. A branch of
+    /// that name is not taken.
+    pub fn clone_at_tag(&self, url: &str, tag: &str, parent: &Path, name: &str) -> Result<PathBuf> {
+        if tag.is_empty() || tag.starts_with('-') {
+            return Err(format!("not a tag: {tag}"));
+        }
+        self.clone_into(url, Some(tag), parent, name)
+    }
+
+    fn clone_into(
+        &self,
+        url: &str,
+        tag: Option<&str>,
+        parent: &Path,
+        name: &str,
+    ) -> Result<PathBuf> {
         if url.is_empty() || name.is_empty() {
             return Err("an address and a folder name are needed".into());
         }
@@ -323,10 +342,23 @@ impl crate::Git {
         if target.exists() {
             return Err(format!("{} already exists", target.display()));
         }
+        let mut args = vec!["clone"];
+        if let Some(tag) = tag {
+            args.extend(["--depth", "1", "--branch", tag]);
+        }
+        args.extend(["--", url, name]);
         let output = self
-            .remote_with(parent, &["clone", "--", url, name], None, &[], LONG_TIMEOUT)
+            .remote_with(parent, &args, None, &[], LONG_TIMEOUT)
             .map_err(|error| error.to_string());
-        let result = output.and_then(said);
+        let mut result = output.and_then(said);
+        if let (Ok(_), Some(tag)) = (&result, tag) {
+            // `--branch` also takes branches.
+            let reference = format!("refs/tags/{tag}");
+            let found = self.local(&target, &["rev-parse", "--verify", "--quiet", &reference]);
+            if !matches!(found, Ok(output) if output.success) {
+                result = Err(format!("{tag} is not a tag"));
+            }
+        }
         if result.is_err() {
             // A stopped clone does not clean up after itself.
             let _ = std::fs::remove_dir_all(&target);

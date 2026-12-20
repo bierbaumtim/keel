@@ -334,7 +334,7 @@ impl Keel {
             }
             return;
         }
-        if self.clone.is_some() || self.asking() {
+        if self.clone.is_some() || self.plugin_install.is_some() || self.asking() {
             return;
         }
         let stroke = &event.keystroke;

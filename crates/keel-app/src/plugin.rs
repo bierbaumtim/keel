@@ -196,6 +196,45 @@ pub fn new_id(program: &Path, taken: impl Fn(&str) -> bool) -> String {
     id
 }
 
+/// Builds the Rust project in `dir` and returns its one program. This runs the
+/// project's build code, so it is only called after the user asked for it.
+pub fn build(dir: &Path) -> Result<PathBuf, String> {
+    let output = Command::new("cargo")
+        .args([
+            "build",
+            "--release",
+            "--locked",
+            "--message-format=json-render-diagnostics",
+        ])
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|error| format!("cargo: {error}"))?;
+    if !output.status.success() {
+        let text = String::from_utf8_lossy(&output.stderr);
+        let tail: Vec<_> = text.lines().rev().take(COMPLAINTS).collect();
+        return Err(tail.into_iter().rev().collect::<Vec<_>>().join("\n"));
+    }
+    let mut programs = Vec::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let Ok(message) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let is_bin = message["target"]["kind"]
+            .as_array()
+            .is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin"));
+        if let Some(path) = message["executable"].as_str().filter(|_| is_bin) {
+            programs.push(PathBuf::from(path));
+        }
+    }
+    match programs.as_slice() {
+        [program] => Ok(program.clone()),
+        [] => Err("the project builds no program".into()),
+        _ => Err("the project builds more than one program".into()),
+    }
+}
+
 fn data_file(config: &Path, id: &str) -> Result<PathBuf, String> {
     if !valid_id(id) {
         return Err(format!("invalid plugin id: {id}"));
@@ -249,6 +288,34 @@ mod tests {
         }
         assert!(process.is_stuck());
         process.stop_now();
+    }
+
+    #[test]
+    fn builds_the_one_program_of_a_project() {
+        let dir = std::env::temp_dir().join(format!("keel plugin build {}", std::process::id()));
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            "[package]\nname = \"p\"\nversion = \"0.1.0\"\nedition = \"2021\"\n[workspace]\n",
+        )
+        .unwrap();
+        fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
+        // `--locked` needs the lock file that a published plugin has.
+        assert!(build(&dir).is_err_and(|e| e.contains("lock")));
+        fs::write(dir.join("src/bin2.rs"), "fn main() {}").unwrap();
+        let ok = Command::new("cargo")
+            .args(["generate-lockfile"])
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        fs::remove_file(dir.join("src/bin2.rs")).unwrap();
+        let program = build(&dir).unwrap();
+        assert!(program.is_file());
+        fs::create_dir(dir.join("src/bin")).unwrap();
+        fs::write(dir.join("src/bin/two.rs"), "fn main() {}").unwrap();
+        assert!(build(&dir).is_err_and(|e| e.contains("more than one")));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

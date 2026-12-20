@@ -105,6 +105,7 @@ async fn runs_a_plugin_with_a_page_a_dialog_and_stored_data(cx: &mut TestAppCont
             id: "demo".into(),
             program,
             enabled: true,
+            source: None,
         }],
         tabs: vec![tab.clone()],
         ..Default::default()
@@ -383,6 +384,7 @@ async fn refuses_another_major_version_and_reports_what_is_wrong(cx: &mut TestAp
             id: id.into(),
             program,
             enabled: true,
+            source: None,
         }
     };
     let saved = Config {
@@ -397,6 +399,7 @@ async fn refuses_another_major_version_and_reports_what_is_wrong(cx: &mut TestAp
                 id: "missing".into(),
                 program: root.join("missing"),
                 enabled: true,
+                source: None,
             },
         ],
         ..Default::default()

@@ -126,6 +126,7 @@ impl Keel {
         self.quit_asked
             || self.confirm.is_some()
             || self.clone.is_some()
+            || self.plugin_install.is_some()
             || self.asking()
             || self.palette.is_some()
             || self

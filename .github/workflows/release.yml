@@ -1,0 +1,129 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    name: Build and sign (macos)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Get the release version from the tag
+        run: echo "VERSION=${GITHUB_REF#refs/tags/}" >> "$GITHUB_ENV"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Metal toolchain
+        run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+
+      # Builds target/package/Keel.app, the same way as on a developer machine.
+      - name: Package
+        run: bash scripts/package-macos.sh
+        env:
+          VERSION: ${{ env.VERSION }}
+          BUNDLE_ID: io.github.bierbaumtim.keel
+
+      - name: Sign and notarize
+        run: bash scripts/sign-macos.sh
+        env:
+          APP_PATH: target/package/Keel.app
+          ZIP_OUTPUT_PATH: target/package/Keel-${{ env.VERSION }}-aarch64-apple-darwin.zip
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: keel-macos
+          path: target/package/Keel-*.zip
+          retention-days: 1
+
+  windows:
+    # Not signed: there is no certificate yet.
+    name: Build (windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --release -p keel-app --target x86_64-pc-windows-msvc
+
+      - name: Archive
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF#refs/tags/}"
+          dir="Keel-$VERSION-x86_64-pc-windows-msvc"
+          mkdir "$dir"
+          cp target/x86_64-pc-windows-msvc/release/keel.exe assets/keel.ico "$dir/"
+          7z a "$dir.zip" "$dir"
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: keel-windows
+          path: Keel-*.zip
+          retention-days: 1
+
+  release:
+    name: Publish
+    runs-on: ubuntu-latest
+    needs: [macos, windows]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Download
+        uses: actions/download-artifact@v8
+        with:
+          path: files/
+          merge-multiple: true
+
+      - name: Checksums
+        shell: bash
+        run: |
+          {
+            echo "## SHA256 checksums"
+            echo
+            echo "| File | SHA256 |"
+            echo "|---|---|"
+            for f in files/*.zip; do
+              printf '| %s | `%s` |\n' "$(basename "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"
+            done
+          } > release_notes.md
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          body_path: release_notes.md
+          generate_release_notes: true
+          append_body: true
+          files: files/*.zip

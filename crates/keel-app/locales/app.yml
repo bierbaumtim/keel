@@ -1289,6 +1289,24 @@ add_plugin:
 restart_plugin:
   en: "Restart"
   de: "Neu starten"
+add_plugin_git:
+  en: "Add plugin from git…"
+  de: "Plugin aus Git hinzufügen…"
+plugin_git_tag:
+  en: "Tag"
+  de: "Tag"
+plugin_git_install:
+  en: "Build and add"
+  de: "Bauen und hinzufügen"
+plugin_git_needs:
+  en: "An address and a tag are needed."
+  de: "Adresse und Tag werden gebraucht."
+plugin_git_build:
+  en: "Keel clones the tag and runs `cargo build --release` on it, which runs the code of that repository. Do this only for sources you trust."
+  de: "Keel klont den Tag und führt darauf `cargo build --release` aus. Dabei läuft der Code dieses Repositorys. Tu das nur bei Quellen, denen du vertraust."
+plugin_installed:
+  en: "Plugin %{tag} built and added"
+  de: "Plugin %{tag} gebaut und hinzugefügt"
 plugin_trust:
   en: "A plugin runs with all your rights. Add only programs you trust."
   de: "Ein Plugin läuft mit all deinen Rechten. Füge nur Programme hinzu, denen du vertraust."

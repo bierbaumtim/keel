@@ -19,6 +19,7 @@ use super::style::OffIf as _;
 pub(super) enum Modal {
     Palette,
     Clone,
+    PluginInstall,
     Cleanup,
     Picker,
     Repo(PathBuf, RepoModal),
@@ -112,6 +113,9 @@ impl Keel {
         [
             self.palette.is_some().then_some(Modal::Palette),
             self.clone.is_some().then_some(Modal::Clone),
+            self.plugin_install
+                .is_some()
+                .then_some(Modal::PluginInstall),
             self.cleanup.is_some().then_some(Modal::Cleanup),
             self.picking.is_some().then_some(Modal::Picker),
             repo,
@@ -178,6 +182,7 @@ impl Keel {
         match modal {
             Modal::Palette => self.palette_dialog(dialog, cx),
             Modal::Clone => self.clone_dialog(dialog, cx),
+            Modal::PluginInstall => self.plugin_install_dialog(dialog, cx),
             Modal::Cleanup => self.cleanup_dialog(dialog, cx),
             Modal::Picker => self.picking_dialog(dialog, cx),
             Modal::Repo(path, kind) => match self.shown_repo() {

@@ -9,6 +9,7 @@ mod modal;
 mod outline;
 mod overview;
 mod peek;
+mod plugin_install;
 mod plugins;
 mod prompt;
 mod render;
@@ -143,6 +144,7 @@ pub struct Keel {
     toasts: Vec<Notification>,
     scanning: bool,
     clone: Option<clone::CloneDialog>,
+    plugin_install: Option<plugin_install::PluginInstall>,
     /// Search and activity over all repositories.
     across: across::Across,
     /// What the repository tab about to be shown should show.
@@ -360,6 +362,7 @@ impl Keel {
             toasts: Vec::new(),
             scanning: false,
             clone: None,
+            plugin_install: None,
             across: across::Across::new(query),
             reveal: None,
             cleanup: None,

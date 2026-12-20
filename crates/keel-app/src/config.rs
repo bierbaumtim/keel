@@ -75,6 +75,16 @@ pub struct PluginEntry {
     pub id: String,
     pub program: PathBuf,
     pub enabled: bool,
+    /// Where it was built from, if Keel did that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<PluginSource>,
+}
+
+/// A git repository at a tag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginSource {
+    pub url: String,
+    pub tag: String,
 }
 
 /// A page open in the window.
@@ -363,6 +373,7 @@ mod tests {
                 id: "demo".into(),
                 program: "/p/demo".into(),
                 enabled: true,
+                source: None,
             }],
             active_tab: 1,
             sidebar_hidden: true,

@@ -29,7 +29,7 @@ use self::surface::{Surface, SurfaceEvent, dialog_button};
 use super::Keel;
 use super::modal::{action, frame};
 use super::style::{Lucide, nothing, waiting};
-use crate::config::{PluginEntry, Tab};
+use crate::config::{PluginEntry, PluginSource, Tab};
 use crate::plugin::{self, Output, Process};
 
 /// How long a plugin has to say who it is.
@@ -588,6 +588,15 @@ impl Keel {
     }
 
     fn add_plugins(&mut self, programs: Vec<PathBuf>, cx: &mut Context<Self>) {
+        self.add_plugins_from(programs, None, cx);
+    }
+
+    pub(super) fn add_plugins_from(
+        &mut self,
+        programs: Vec<PathBuf>,
+        source: Option<PluginSource>,
+        cx: &mut Context<Self>,
+    ) {
         for program in programs {
             if self.config.plugins.iter().any(|p| p.program == program) {
                 continue;
@@ -600,6 +609,7 @@ impl Keel {
                 id: id.clone(),
                 program,
                 enabled: true,
+                source: source.clone(),
             });
             self.save();
             self.start_plugin(&id, cx);
@@ -689,8 +699,11 @@ impl Keel {
         let title = Path::new(&entry.program)
             .file_name()
             .map_or_else(|| entry.id.clone(), |n| n.to_string_lossy().into_owned());
+        let from = entry.source.as_ref().map_or_else(String::new, |source| {
+            format!("{} @ {}\n", source.url, source.tag)
+        });
         SettingItem::new(title, control)
-            .description(format!("{}\n{status}", entry.program.display()))
+            .description(format!("{from}{}\n{status}", entry.program.display()))
     }
 
     pub(super) fn plugin_settings(&self, cx: &mut Context<Self>) -> SettingPage {
@@ -721,6 +734,17 @@ impl Keel {
                     let _ = keel.update(cx, |this, cx| this.pick_plugin(cx));
                 })
         });
+        let keel = cx.weak_entity();
+        let from_git = SettingField::render(move |_, _, _| {
+            let keel = keel.clone();
+            Button::new("add-plugin-git")
+                .small()
+                .label(t!("add_plugin_git").to_string())
+                .on_click(move |_, window, cx| {
+                    let _ = keel.update(cx, |this, cx| this.open_plugin_install(window, cx));
+                })
+        });
+        items.push(SettingItem::new(t!("add_plugin_git").to_string(), from_git));
         items.push(
             SettingItem::new(t!("plugins").to_string(), add)
                 .description(t!("plugin_trust").to_string()),

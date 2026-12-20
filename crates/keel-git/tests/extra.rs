@@ -119,6 +119,24 @@ fn clones_and_leaves_nothing_behind_on_failure() {
 }
 
 #[test]
+fn clones_a_tag_and_nothing_else() {
+    let f = Fixture::new("clone tag");
+    let (origin, _) = f.origin_and_clone();
+    f.git(&origin, &["tag", "v1"]);
+    f.commit(&origin, "file", "two");
+    let (url, git) = (origin.to_str().unwrap(), f.runner());
+    let cloned = git.clone_at_tag(url, "v1", &f.root, "old").unwrap();
+    assert_eq!(std::fs::read_to_string(cloned.join("file")).unwrap(), "one");
+    assert!(git.clone_at_tag(url, "main", &f.root, "branch").is_err());
+    assert!(!f.root.join("branch").exists());
+    assert!(
+        git.clone_at_tag(url, "--upload-pack=x", &f.root, "x")
+            .is_err()
+    );
+    assert!(git.clone_at_tag(url, "missing", &f.root, "none").is_err());
+}
+
+#[test]
 fn makes_a_folder_a_repository_and_keeps_its_files() {
     let f = Fixture::new("init");
     let git = f.runner();

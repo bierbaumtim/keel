@@ -1,9 +1,10 @@
 #!/bin/sh
-# Builds target/package/Keel.app. Not signed or notarised: for this machine.
+# Builds target/package/Keel.app. Not signed or notarised: for this machine;
+# scripts/sign-macos.sh does that in CI. VERSION and BUNDLE_ID can be set.
 set -eu
 cd "$(dirname "$0")/.."
 cargo build --release -p keel-app
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+version=${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 app=target/package/Keel.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -16,7 +17,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key><string>Keel</string>
-  <key>CFBundleIdentifier</key><string>local.keel</string>
+  <key>CFBundleIdentifier</key><string>${BUNDLE_ID:-local.keel}</string>
   <key>CFBundleExecutable</key><string>keel</string>
   <key>CFBundleIconFile</key><string>keel</string>
   <key>CFBundlePackageType</key><string>APPL</string>
