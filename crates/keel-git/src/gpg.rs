@@ -65,8 +65,9 @@ fn gpg(program: &OsStr, args: &[OsString], input: &[u8]) -> io::Result<Output> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // A terminal pinentry must fail, not wait in a terminal left open somewhere.
+    // The path cannot exist: on `/dev/null` it spins until the agent ends it.
     #[cfg(unix)]
-    command.env("GPG_TTY", "/dev/null");
+    command.env("GPG_TTY", "/dev/null/no-terminal");
     let mut child = command.spawn()?;
     if let Some(mut stdin) = child.stdin.take() {
         // A gpg that gave up early says why itself.

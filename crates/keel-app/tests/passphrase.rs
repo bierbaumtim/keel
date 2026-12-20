@@ -126,6 +126,8 @@ fn gpg_gets_the_passphrase_from_the_app() {
         ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
         ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
         ("GNUPGHOME".into(), home.clone().into()),
+        // With it set, a terminal pinentry behaves as under the app.
+        ("TERM".into(), "xterm-256color".into()),
     ];
     let git = Git::new(env, Some(env!("CARGO_BIN_EXE_keel").into()));
     let commit = |answer: Option<&'static str>, amend: bool| {
@@ -140,7 +142,10 @@ fn gpg_gets_the_passphrase_from_the_app() {
         (result, asked)
     };
 
+    let started = std::time::Instant::now();
     let (result, asked) = commit(None, false);
+    // The terminal pinentry gives up at once instead of running into its limit.
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
     assert_eq!(asked, 1);
     let error = result.unwrap_err();
     assert_eq!(
