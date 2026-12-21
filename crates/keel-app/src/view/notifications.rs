@@ -6,12 +6,11 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use keel_git::{HostNotification, TextSource};
+use keel_git::{Git, HostNotification, TextSource};
 use rust_i18n::t;
 
 use super::Keel;
-use super::style::{Lucide, icon, nothing, waiting};
-use crate::view::style::clickable;
+use super::style::{Lucide, RowHover as _, clickable, icon, nothing, panel, waiting};
 
 /// A page that is shown again after this long reads again.
 const STALE: Duration = Duration::from_secs(60);
@@ -125,14 +124,27 @@ impl Keel {
             .map(|(index, item)| {
                 let url = item.url.clone().filter(|url| web(url));
                 let title = format!("{} · {}", service(item.source), item.repo);
+
                 v_flex()
                     .id(("notification", index))
                     .gap_1()
                     .px_2()
                     .py_1()
+                    .rounded_md()
+                    .row_hover(false, cx)
                     .when_some(url, |row, url| {
-                        row.cursor_pointer()
-                            .on_click(move |_, _, cx| cx.open_url(&url))
+                        let git = self.git().cloned();
+                        let repo_url = item.repo_url.clone().filter(|url| web(url));
+                        let source = item.source;
+
+                        row.cursor_pointer().on_click(move |_, _, cx| {
+                            cx.open_url(&Self::get_notification_target_url(
+                                git.clone(),
+                                source,
+                                &url,
+                                &repo_url,
+                            ))
+                        })
                     })
                     .child(
                         div()
@@ -164,10 +176,22 @@ impl Keel {
         v_flex()
             .size_full()
             .gap_2()
-            .child(bar)
-            .children(errors)
-            .child(div().flex_1().min_h_0().child(body))
+            .child(panel(cx).gap_1().child(bar).children(errors))
+            .child(panel(cx).flex_1().min_h_0().child(body))
             .into_any_element()
+    }
+
+    fn get_notification_target_url(
+        git: Option<Git>,
+        source: TextSource,
+        url: &str,
+        fallback_url: &Option<String>,
+    ) -> String {
+        let Some(git) = git else {
+            return url.to_string();
+        };
+
+        return git.notification_target_url(source, url, fallback_url);
     }
 }
 

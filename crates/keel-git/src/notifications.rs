@@ -22,6 +22,7 @@ pub struct HostNotification {
     pub unread: bool,
     /// A page in the browser; `None` if the service gave none.
     pub url: Option<String>,
+    pub repo_url: Option<String>,
 }
 
 impl Git {
@@ -39,6 +40,25 @@ impl Git {
             Ok(output) => Err(format!("{program}: {}", output.stderr.trim())),
             Err(GitError::Start(_)) => Err(format!("{program} is not installed")),
             Err(error) => Err(format!("{program}: {error}")),
+        }
+    }
+
+    pub fn notification_target_url(
+        &self,
+        source: TextSource,
+        url: &str,
+        fallback_url: &Option<String>,
+    ) -> String {
+        match source {
+            TextSource::GitHub => self
+                .host_cli("gh", &["api", url])
+                .ok()
+                .and_then(|res| serde_json::from_slice::<Value>(&res.stdout).ok())
+                .map(|json| text(&json, &["html_url"]))
+                .or(fallback_url.clone())
+                .unwrap_or_default(),
+            TextSource::GitLab => url.to_string(),
+            TextSource::Changelog => String::new(),
         }
     }
 }
@@ -72,8 +92,9 @@ pub(crate) fn parse_notifications(
                 reason: text(item, &["reason"]),
                 time: text(item, &["updated_at"]),
                 unread: item["unread"].as_bool().unwrap_or(true),
-                // The subject has only an API address; the repository's page is a safe target.
-                url: Some(text(item, &["repository", "html_url"])).filter(|url| !url.is_empty()),
+                url: Some(text(item, &["subject", "url"])).filter(|url| !url.is_empty()),
+                repo_url: Some(text(item, &["repository", "html_url"]))
+                    .filter(|url| !url.is_empty()),
             },
             _ => HostNotification {
                 source,
@@ -85,6 +106,7 @@ pub(crate) fn parse_notifications(
                 time: text(item, &["updated_at"]),
                 unread: text(item, &["state"]) != "done",
                 url: Some(text(item, &["target_url"])).filter(|url| !url.is_empty()),
+                repo_url: Some(text(item, &["target_url"])).filter(|url| !url.is_empty()),
             },
         })
         .collect())

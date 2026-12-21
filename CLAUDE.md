@@ -24,11 +24,16 @@ Only `keel-app` depends on UI crates. `keel-app` does not depend on `keel-dotnet
 
 - `gpui-kit` is pinned to an exact version and brings its own GPUI. Do not add `gpui` as a dependency.
 - Before building a UI element, look for one in `gpui-kit` / `gpui-component`, then in `src/view/`.
+- A page is built like the others (`search_page`, `activity_page`): a toolbar in `panel(cx)` and the content in a second `panel(cx).flex_1().min_h_0()`, both from `view/style.rs`; list rows get `row_hover` and `rounded_md`. Compare with a sibling page before finishing one.
 - Every UI string goes into `crates/keel-app/locales/app.yml` with `en` and `de`, and is read with `t!`.
 
 ## Dependencies
 
 - Check the registry (`cargo info <crate>`) before adding or upgrading a crate; do not pick a version from memory.
+
+## Git
+
+- Never commit or push `Cargo.lock`, though it is tracked: stage files by name, not with `git add -u` or `-a`.
 
 ## Safety rules
 
