@@ -1,0 +1,700 @@
+//! The one bar of actions, for Keel's pages and for plugins alike.
+//!
+//! It never wraps. What does not fit moves, from the end, into a menu; a search
+//! field becomes a button before anything else does, and a click on it makes
+//! the field as wide as the bar and puts the actions into the menu.
+
+use std::rc::Rc;
+
+use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _, Size, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use super::style::{OffIf as _, clickable};
+
+/// What a click does.
+pub type Click = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// A click that calls the view `cx` belongs to.
+pub fn click<T: 'static>(
+    cx: &mut Context<T>,
+    what: impl Fn(&mut T, &mut Window, &mut Context<T>) + 'static,
+) -> Click {
+    let view = cx.entity();
+    Rc::new(move |window, app| {
+        view.update(app, |this, cx| what(this, window, cx));
+    })
+}
+
+/// A tick that calls the view `cx` belongs to.
+pub fn ticked<T: 'static>(
+    cx: &mut Context<T>,
+    what: impl Fn(&mut T, bool, &mut Window, &mut Context<T>) + 'static,
+) -> Change {
+    let view = cx.entity();
+    Rc::new(move |checked, window, app| {
+        view.update(app, |this, cx| what(this, checked, window, cx));
+    })
+}
+/// What picking an option does with it.
+pub type Pick = Rc<dyn Fn(String, &mut Window, &mut App)>;
+/// What a tick does with its new state.
+pub type Change = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+type Draw = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+
+/// The width of a search field, and of its button.
+const SEARCH: f32 = 180.;
+const SEARCH_BUTTON: f32 = 32.;
+/// The width of a selection in the bar.
+const CHOICE: f32 = 160.;
+/// What the button of the menu needs.
+const MORE: f32 = 40.;
+
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum Look {
+    #[default]
+    Plain,
+    Primary,
+    Ghost,
+}
+
+/// A button: an icon, a text or both. With only an icon it needs `tip`.
+#[derive(Clone)]
+pub struct Btn {
+    id: SharedString,
+    icon: Option<Icon>,
+    text: Option<String>,
+    tip: Option<String>,
+    look: Look,
+    disabled: bool,
+    selected: bool,
+    click: Click,
+}
+
+impl Btn {
+    pub fn new(id: impl Into<SharedString>, click: Click) -> Self {
+        Self {
+            id: id.into(),
+            icon: None,
+            text: None,
+            tip: None,
+            look: Look::Plain,
+            disabled: false,
+            selected: false,
+            click,
+        }
+    }
+
+    pub fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn text(mut self, text: impl Into<String>) -> Self {
+        self.text = Some(text.into());
+        self
+    }
+
+    /// The tooltip, the name for screen readers and the line in the menu.
+    pub fn tip(mut self, tip: impl Into<String>) -> Self {
+        self.tip = Some(tip.into());
+        self
+    }
+
+    pub fn look(mut self, look: Look) -> Self {
+        self.look = look;
+        self
+    }
+
+    pub fn primary(self) -> Self {
+        self.look(Look::Primary)
+    }
+
+    pub fn ghost(self) -> Self {
+        self.look(Look::Ghost)
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    fn title(&self) -> String {
+        self.text.clone().or(self.tip.clone()).unwrap_or_default()
+    }
+
+    pub fn build(&self, id: SharedString, size: Size) -> Button {
+        let mut button = clickable(id).with_size(size);
+        if let Some(icon) = &self.icon {
+            button = button.icon(icon.clone());
+        }
+        if let Some(text) = &self.text {
+            button = button.label(text.clone());
+        }
+        let name = self.tip.clone().or(self.text.clone());
+        if let Some(name) = name {
+            button = button.tooltip(name.clone()).accessibility_label(name);
+        }
+        let button = button.off_if(self.disabled).selected(self.selected);
+        let button = match self.look {
+            Look::Plain => button,
+            Look::Primary => button.primary(),
+            Look::Ghost => button.ghost(),
+        };
+        let click = self.click.clone();
+        button.on_click(move |_, window, cx| click(window, cx))
+    }
+}
+
+/// A box to tick, with its text.
+#[derive(Clone)]
+pub struct Tick {
+    id: SharedString,
+    text: String,
+    checked: bool,
+    disabled: bool,
+    change: Change,
+}
+
+impl Tick {
+    pub fn new(
+        id: impl Into<SharedString>,
+        text: impl Into<String>,
+        checked: bool,
+        change: Change,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+            checked,
+            disabled: false,
+            change,
+        }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    fn build(&self, id: SharedString) -> Checkbox {
+        let change = self.change.clone();
+        Checkbox::new(id)
+            .cursor_pointer()
+            .label(self.text.clone())
+            .checked(self.checked)
+            .disabled(self.disabled)
+            .on_click(move |checked: &bool, window, cx| change(*checked, window, cx))
+    }
+}
+
+/// The search field: the bar shows it in a fixed width, or as a button.
+#[derive(Clone)]
+pub struct SearchField {
+    pub state: Entity<InputState>,
+    pub icon: Icon,
+    pub label: String,
+}
+
+impl SearchField {
+    fn input(&self) -> Input {
+        Input::new(&self.state)
+            .prefix(self.icon.clone())
+            .aria_label(self.label.clone())
+    }
+}
+
+/// A line of the menu for something that is not a button.
+#[derive(Clone)]
+pub struct MenuLine {
+    pub title: String,
+    pub disabled: bool,
+    pub click: Click,
+}
+
+/// A selection from a list. In the bar it is drawn by the caller; in the menu
+/// it is a submenu with the options.
+#[derive(Clone)]
+pub struct Choice {
+    pub title: String,
+    pub options: Vec<String>,
+    pub selected: Option<String>,
+    pub pick: Pick,
+}
+
+/// What the menu shows for an item that moved there.
+enum Moved {
+    Line(MenuLine, bool),
+    Choice(Choice),
+}
+
+#[derive(Clone)]
+enum Item {
+    Choice { choice: Choice, draw: Draw },
+    Button(Btn),
+    Tick(Tick),
+    Search(SearchField),
+    Custom { draw: Draw, menu: Option<MenuLine> },
+    Spacer,
+}
+
+impl Item {
+    /// The line it has in the menu, if it can move there.
+    fn entry(&self) -> Option<MenuLine> {
+        match self {
+            Item::Button(button) => Some(MenuLine {
+                title: button.title(),
+                disabled: button.disabled,
+                click: button.click.clone(),
+            }),
+            Item::Tick(tick) => {
+                let (change, on) = (tick.change.clone(), tick.checked);
+                Some(MenuLine {
+                    title: tick.text.clone(),
+                    disabled: tick.disabled,
+                    click: Rc::new(move |window, cx| change(!on, window, cx)),
+                })
+            }
+            Item::Custom { menu, .. } => menu.clone(),
+            Item::Search(_) | Item::Spacer | Item::Choice { .. } => None,
+        }
+    }
+
+    fn moved(&self) -> Option<Moved> {
+        match self {
+            Item::Choice { choice, .. } => Some(Moved::Choice(choice.clone())),
+            _ => self.entry().map(|entry| Moved::Line(entry, self.checked())),
+        }
+    }
+
+    fn checked(&self) -> bool {
+        matches!(self, Item::Tick(tick) if tick.checked)
+    }
+
+    /// `probe`: the copy that is only measured, which needs ids of its own.
+    fn element(&self, probe: bool, size: Size, window: &mut Window, cx: &mut App) -> AnyElement {
+        let own = |id: &SharedString| {
+            if probe {
+                SharedString::from(format!("{id} probe"))
+            } else {
+                id.clone()
+            }
+        };
+        match self {
+            Item::Button(button) => button.build(own(&button.id), size).into_any_element(),
+            Item::Tick(tick) => tick.build(own(&tick.id)).into_any_element(),
+            Item::Custom { draw, .. } => draw(window, cx),
+            // Measured at its width: the state of the list is drawn once.
+            Item::Choice { .. } if probe => div().w(px(CHOICE)).into_any_element(),
+            Item::Choice { draw, .. } => div()
+                .w(px(CHOICE))
+                .flex_shrink_0()
+                .child(draw(window, cx))
+                .into_any_element(),
+            Item::Spacer => div().flex_1().into_any_element(),
+            Item::Search(field) => div()
+                .w(px(SEARCH))
+                .flex_shrink_0()
+                .child(field.input())
+                .into_any_element(),
+        }
+    }
+}
+
+#[derive(IntoElement)]
+pub struct ActionBar {
+    id: SharedString,
+    size: Size,
+    items: Vec<Item>,
+}
+
+impl ActionBar {
+    pub fn new(id: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            size: Size::Medium,
+            items: Vec::new(),
+        }
+    }
+
+    pub fn size(mut self, size: Size) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn button(mut self, button: Btn) -> Self {
+        self.items.push(Item::Button(button));
+        self
+    }
+
+    pub fn tick(mut self, tick: Tick) -> Self {
+        self.items.push(Item::Tick(tick));
+        self
+    }
+
+    /// The field that becomes a button first; the bar has one at most.
+    pub fn search(mut self, field: SearchField) -> Self {
+        if !self
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Search(_)))
+        {
+            self.items.push(Item::Search(field));
+        }
+        self
+    }
+
+    /// Anything else. It is dropped, not moved to the menu, when there is no
+    /// room for it, unless `menu` says what the menu is to show instead.
+    pub fn custom(
+        mut self,
+        menu: Option<MenuLine>,
+        draw: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        let draw: Draw = Rc::new(draw);
+        self.items.push(Item::Custom { draw, menu });
+        self
+    }
+
+    /// A selection: `draw` shows it in the bar, in a width of its own choosing
+    /// that fills the room it is given. In the menu it is a submenu.
+    pub fn choice(
+        mut self,
+        choice: Choice,
+        draw: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        let draw: Draw = Rc::new(draw);
+        self.items.push(Item::Choice { choice, draw });
+        self
+    }
+
+    /// Takes the room that is left: what follows is at the end of the bar.
+    pub fn spacer(mut self) -> Self {
+        self.items.push(Item::Spacer);
+        self
+    }
+}
+
+#[derive(Default)]
+struct Fit {
+    room: Pixels,
+    /// How wide each item is by itself, without the search field.
+    widths: Vec<Pixels>,
+    /// The search field was asked for and takes the room.
+    expanded: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mode {
+    None,
+    SearchField,
+    Button,
+    Wide,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Plan {
+    /// How many of the items, not counting the search field, are shown.
+    pub shown: usize,
+    pub search: Mode,
+}
+
+/// What fits in `room`, in order: everything; else the search as a button and
+/// the items that fit; and the field alone if it was asked for.
+pub fn plan(room: f32, gap: f32, widths: &[f32], search: bool, expanded: bool) -> Plan {
+    let count = widths.len();
+    let gaps = |n: usize| gap * n as f32;
+    let all = widths.iter().sum::<f32>() + gaps(count) + if search { SEARCH + gap } else { 0. };
+    if all <= room {
+        let search = if search {
+            Mode::SearchField
+        } else {
+            Mode::None
+        };
+        return Plan {
+            shown: count,
+            search,
+        };
+    }
+    if search && expanded {
+        return Plan {
+            shown: 0,
+            search: Mode::Wide,
+        };
+    }
+    let left = room - if search { SEARCH_BUTTON + gap } else { 0. };
+    let fits = |n: usize| {
+        let more = if n < count { MORE + gap } else { 0. };
+        widths[..n].iter().sum::<f32>() + gaps(n) + more <= left
+    };
+    let shown = (0..=count).rev().find(|&n| fits(n)).unwrap_or(0);
+    Plan {
+        shown,
+        search: if search { Mode::Button } else { Mode::None },
+    }
+}
+
+impl RenderOnce for ActionBar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let fit = window.use_keyed_state(self.id.clone(), cx, |_, _| Fit::default());
+        let (room, widths, expanded) = {
+            let fit = fit.read(cx);
+            (fit.room, fit.widths.clone(), fit.expanded)
+        };
+        let field = self.items.iter().find_map(|item| match item {
+            Item::Search(field) => Some(field.clone()),
+            _ => None,
+        });
+        let others: Vec<&Item> = self
+            .items
+            .iter()
+            .filter(|item| !matches!(item, Item::Search(_)))
+            .collect();
+        let (gap, text) = match self.size {
+            Size::XSmall | Size::Small => (px(4.), true),
+            _ => (px(8.), false),
+        };
+        let measured = widths.len() == others.len() && room > px(0.);
+        let plan = if measured {
+            let widths: Vec<f32> = widths.iter().map(|w| f32::from(*w)).collect();
+            plan(
+                f32::from(room),
+                f32::from(gap),
+                &widths,
+                field.is_some(),
+                expanded,
+            )
+        } else {
+            Plan {
+                shown: others.len(),
+                search: if field.is_some() {
+                    Mode::SearchField
+                } else {
+                    Mode::None
+                },
+            }
+        };
+
+        let (id, size) = (self.id.clone(), self.size);
+        let name = |what: &str, at: usize| SharedString::from(format!("{id} {what} {at}"));
+
+        // Every item at its own width, for measuring: hidden, and taking no room.
+        let measure = fit.clone();
+        let probes: Vec<AnyElement> = others
+            .iter()
+            .map(|item| {
+                div()
+                    .flex_shrink_0()
+                    .child(item.element(true, size, window, cx))
+                    .into_any_element()
+            })
+            .collect();
+        let probe = h_flex()
+            .absolute()
+            .top_0()
+            .left_0()
+            .h_0()
+            .overflow_hidden()
+            .invisible()
+            .gap(gap)
+            .children(probes)
+            .on_children_prepainted(move |children, _, cx| {
+                let widths: Vec<Pixels> = children.iter().map(|b| b.size.width).collect();
+                measure.update(cx, |fit, cx| {
+                    if fit.widths != widths {
+                        fit.widths = widths;
+                        cx.notify();
+                    }
+                });
+            });
+        let sized = fit.clone();
+        let room_probe = gpui_kit::canvas(
+            move |bounds, _, cx| {
+                sized.update(cx, |fit, cx| {
+                    if fit.room != bounds.size.width {
+                        fit.room = bounds.size.width;
+                        cx.notify();
+                    }
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+
+        let mut row = h_flex()
+            .relative()
+            .w_full()
+            .min_h(match self.size {
+                Size::XSmall => px(28.),
+                _ => px(32.),
+            })
+            .gap(gap)
+            .items_center()
+            .when(text, |row| row.text_sm())
+            .child(room_probe)
+            .child(probe);
+
+        let mut at = 0;
+        let mut hidden: Vec<Moved> = Vec::new();
+        let mut spaced = false;
+        for item in &self.items {
+            if matches!(item, Item::Search(_)) {
+                continue;
+            }
+            if at < plan.shown {
+                spaced |= matches!(item, Item::Spacer);
+                row = row.child(item.element(false, size, window, cx));
+            } else if let Some(moved) = item.moved() {
+                hidden.push(moved);
+            }
+            at += 1;
+        }
+        // The search sits at the trailing edge, whatever it turns into.
+        if field.is_some() && !spaced && plan.search != Mode::Wide {
+            row = row.child(div().flex_1());
+        }
+        if !hidden.is_empty() {
+            row = row.child(
+                DropdownButton::new(name("more", 0))
+                    .with_size(size)
+                    .button(
+                        clickable(name("more button", 0))
+                            .ghost()
+                            .tooltip("…")
+                            .icon(Icon::empty().path("icons/ellipsis.svg")),
+                    )
+                    .dropdown_menu(move |mut menu, window, cx| {
+                        for moved in &hidden {
+                            match moved {
+                                Moved::Line(entry, checked) => {
+                                    let click = entry.click.clone();
+                                    let item = PopupMenuItem::new(entry.title.clone())
+                                        .checked(*checked)
+                                        .disabled(entry.disabled)
+                                        .on_click(move |_, window, cx| click(window, cx));
+                                    menu = menu.item(item);
+                                }
+                                Moved::Choice(choice) => {
+                                    let choice = choice.clone();
+                                    let title = choice.title.clone();
+                                    menu = menu.submenu(title, window, cx, move |mut sub, _, _| {
+                                        for option in &choice.options {
+                                            let (pick, value) =
+                                                (choice.pick.clone(), option.clone());
+                                            let on = choice.selected.as_ref() == Some(option);
+                                            sub = sub.item(
+                                                PopupMenuItem::new(option.clone())
+                                                    .checked(on)
+                                                    .on_click(move |_, window, cx| {
+                                                        pick(value.clone(), window, cx)
+                                                    }),
+                                            );
+                                        }
+                                        sub
+                                    });
+                                }
+                            }
+                        }
+                        menu
+                    }),
+            );
+        }
+        match (&field, plan.search) {
+            (Some(field), Mode::SearchField) => {
+                row = row.child(div().w(px(SEARCH)).flex_shrink_0().child(field.input()));
+            }
+            (Some(field), Mode::Wide) => {
+                let close = fit.clone();
+                row = row
+                    .child(div().flex_1().min_w_0().child(field.input()))
+                    .child(
+                        clickable(name("close", 0))
+                            .with_size(size)
+                            .ghost()
+                            .icon(Icon::empty().path("icons/x.svg"))
+                            .on_click(move |_, _, cx| {
+                                close.update(cx, |fit, cx| {
+                                    fit.expanded = false;
+                                    cx.notify();
+                                });
+                            }),
+                    );
+            }
+            (Some(field), Mode::Button) => {
+                let (open, state) = (fit.clone(), field.state.clone());
+                row = row.child(
+                    clickable(name("search", 1))
+                        .with_size(size)
+                        .ghost()
+                        .icon(field.icon.clone())
+                        .tooltip(field.label.clone())
+                        .accessibility_label(field.label.clone())
+                        .on_click(move |_, window, cx| {
+                            open.update(cx, |fit, cx| {
+                                fit.expanded = true;
+                                cx.notify();
+                            });
+                            state.update(cx, |state, cx| state.focus(window, cx));
+                        }),
+                );
+            }
+            _ => {}
+        }
+        row
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MORE, Mode, Plan, SEARCH, SEARCH_BUTTON, plan};
+
+    const GAP: f32 = 4.;
+
+    #[test]
+    fn gives_way_in_order_search_then_the_end() {
+        let widths = [28.; 4];
+        // All of it: 4 * 28, the gaps between five things, and the field.
+        let all = 4. * 28. + 4. * GAP + SEARCH + GAP;
+        let field = Plan {
+            shown: 4,
+            search: Mode::SearchField,
+        };
+        assert_eq!(plan(all, GAP, &widths, true, false), field);
+        // A little less: the field becomes a button, the items stay.
+        let button = Plan {
+            shown: 4,
+            search: Mode::Button,
+        };
+        assert_eq!(plan(all - 1., GAP, &widths, true, false), button);
+        // Narrower: what does not fit goes to the menu, which needs room too.
+        let tight = 2. * 28. + 2. * GAP + SEARCH_BUTTON + GAP + MORE + GAP;
+        let two = Plan {
+            shown: 2,
+            search: Mode::Button,
+        };
+        assert_eq!(plan(tight, GAP, &widths, true, false), two);
+        assert_eq!(plan(10., GAP, &widths, true, false).shown, 0);
+        // Asked for: the field alone, everything else in the menu.
+        let wide = Plan {
+            shown: 0,
+            search: Mode::Wide,
+        };
+        assert_eq!(plan(all - 1., GAP, &widths, true, true), wide);
+        // No field: only the items give way, and nothing is wide.
+        let none = Plan {
+            shown: 1,
+            search: Mode::None,
+        };
+        assert_eq!(plan(100., GAP, &widths, false, true), none);
+    }
+}

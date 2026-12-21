@@ -145,6 +145,12 @@ impl<M: 'static> Element<M> {
         self.on("on_drop_files", move |value| strings(&value).map(&msg))
     }
 
+    /// For a [`panel`](crate::panel): draws no panel of its own, only what is in
+    /// it, so that panels do not nest on a page Keel shows inside a panel already.
+    pub fn flat(self, flat: bool) -> Self {
+        self.set("flat", flat)
+    }
+
     /// A key was pressed while a box had the focus, which a click gives it.
     /// The keys are written as in `cmd-shift-d`.
     pub fn on_key(self, msg: impl Fn(String) -> M + 'static) -> Self {
@@ -272,6 +278,11 @@ impl<M: 'static> Input<M> {
         Self(self.0.set("placeholder", text.into()))
     }
 
+    /// An icon of Lucide before the text, such as `search`.
+    pub fn prefix(self, icon: impl Into<String>) -> Self {
+        Self(self.0.set("prefix", icon.into()))
+    }
+
     /// Hides what is typed, for passwords.
     pub fn masked(self) -> Self {
         Self(self.0.set("masked", true))
@@ -297,6 +308,12 @@ impl<M: 'static> Select<M> {
 
     pub fn selected(self, option: impl Into<String>) -> Self {
         Self(self.0.set("selected", option.into()))
+    }
+
+    /// The name in the menu of an action bar, where the list moves to when
+    /// there is no room for it.
+    pub fn label(self, label: impl Into<String>) -> Self {
+        Self(self.0.set("label", label.into()))
     }
 
     pub fn on_change(self, msg: impl Fn(String) -> M + 'static) -> Self {

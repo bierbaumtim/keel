@@ -191,10 +191,27 @@ Protokollversion 1.2. Die Ergänzungen gegenüber 1.0 sind nur optionale Felder 
 | Dateien von außen | `.on_drop_files(Msg)` | Keel fügt sie dann nicht als Repository hinzu |
 | Tasten an einer Box | `.on_key(Msg)` | solange die Box den Fokus hat |
 
+### Seitenleiste: Abschnitte falten
+
+`Item::section_collapsed(bool)` an den Seiten eines Abschnitts zeigt in Keel einen Pfeil am Abschnittskopf. Ein Klick sendet `section { section, collapsed }`; das Plugin merkt sich den Zustand (`Plugin::section`) und meldet ihn beim nächsten `register`. Gilt ein Abschnitt in mehreren Plugins, entscheidet die erste Seite mit Angabe, und die Nachricht geht an alle Plugins, die ihn falten können.
+
+### Übersicht: Seiten eines Plugins
+
+`Plugin::overview()` (im `register` das Feld `overview`) liefert Einträge, die Keel neben Git im Umschalter der Übersicht zeigt. `title` ist die Beschriftung, `detail` eine kurze Zahl dahinter. Gezeichnet wird wie eine Seite (`show`, `view(id)`, Ereignisse); die ID darf keine ID einer Seite sein, sonst verwirft Keel den Eintrag. Ohne laufendes Plugin zeigt die Übersicht Git; die Wahl bleibt gespeichert (eine für alle Plugins, `overview_side` in der Konfiguration). Die Einstellung „Plugin im Umschalter der Übersicht nennen“ stellt „Plugin: Titel“ voran; Standard ist nur der Titel.
+
+### Einstellungen eines Plugins
+
+`Plugin::settings()` (im `register` das Feld `settings`) beschreibt Einstellungen als `Setting::text`, `number` oder `flag` mit aktuellem Wert. Keel zeigt sie als eigene Seite unter dem Namen des Plugins in den Einstellungen; eine Änderung kommt als `setting { id, value }` (`Plugin::setting`). Das Plugin behält den Wert (`save`). Ein Plugin hat keinen eigenen Einstellungsdialog.
+
+### Leisten und Schachtelung
+
+- `action_bar` ist dieselbe Leiste, die Keels eigene Seiten benutzen, und bricht nie um. Ihre Kinder sind `icon_button`, `checkbox`, `text`, `spacer`, `select` und ein `input` mit `prefix`. Das Suchfeld steht immer am hinteren Rand. Passt nicht alles, wird zuerst das Feld zum Knopf (ein Klick macht es so breit wie die Leiste und legt alle Aktionen ins Menü), danach wandern Aktionen von hinten in das „…“-Menü. Ein `select` wird dort zum Untermenü mit seinen Optionen (Name: `label`, sonst die `id`).
+- `panel().flat(true)` zeichnet kein eigenes Panel, nur den Inhalt. Eine Seite, die Keel schon in einem Panel zeigt (Seite der Übersicht), setzt das, damit Panels nicht ineinander liegen.
+
 ### Komponenten
 
 - Erzeugt: alles, was sich aus dem Quelltext ergibt, auch Komponenten mit eigenen Kindtypen (`radio_group`, `tab_bar`, `stepper`, `accordion`, Teile der Tabelle und weitere).
-- Von Hand: `table`, `input`, `select`, `number_input`, `textarea`, `editor`, `slider`, `color_picker`, `color_select`, `date_picker`, `calendar`, `time_field`, `otp_input`, `combobox`, `list`, `tree`, `diff`, `carousel`, `dropdown_button`, `popover`, `description_list`, `kbd`, `message_scroller`, `questionnaire`.
+- Von Hand: `panel` (schwebender Container wie `panel(cx)` in Keels Seiten), `action_bar`, `icon_button`, `table`, `input`, `select`, `number_input`, `textarea`, `editor`, `slider`, `color_picker`, `color_select`, `date_picker`, `calendar`, `time_field`, `otp_input`, `combobox`, `list`, `tree`, `diff`, `carousel`, `dropdown_button`, `popover`, `description_list`, `kbd`, `message_scroller`, `questionnaire`.
 - Ausgelassen (Gründe in `keel-ui-codegen/report.txt`): `Command` (Befehle gehen in Keels Kommandozentrale), Spracheingabe (braucht das Mikrofon), Zubehör des Editors, `Sheet` und `AlertDialog` (dafür gibt es den Dialog), Teile von Keels Fenster (Titelleiste, Sidebar, Einstellungen) und Zeichenbausteine.
 
 Die von Hand geschriebenen Komponenten gelten als experimentell: Der Generator prüft ihre Eigenschaften nicht.

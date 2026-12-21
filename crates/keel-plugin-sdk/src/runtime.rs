@@ -7,7 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
 use keel_plugin_protocol as protocol;
-use keel_plugin_protocol::{DIALOG, FromPlugin, Item, Level, Node, ToPlugin};
+use keel_plugin_protocol::{DIALOG, FromPlugin, Item, Level, Node, Setting, ToPlugin};
 use serde_json::Value;
 
 use crate::element::{Element, Handlers, IntoElement};
@@ -28,6 +28,22 @@ pub trait Plugin {
         Vec::new()
     }
 
+    /// Sides it adds to the Overview, next to Git. [`Plugin::view`] draws each by
+    /// its id, which must not be the id of a page.
+    fn overview(&self) -> Vec<Item> {
+        Vec::new()
+    }
+
+    /// Settings for Keel's settings page, under the plugin's name; with what they
+    /// are now. [`Plugin::setting`] hears of each change.
+    fn settings(&self) -> Vec<Setting> {
+        Vec::new()
+    }
+
+    /// The user changed the setting `id` to `value`, a string, a number or a
+    /// boolean as its kind says. Keep it and [`Context::save`] it.
+    fn setting(&mut self, _id: &str, _value: Value, _cx: &mut Context<Self::Msg>) {}
+
     /// What was last saved; `Null` the first time.
     fn load(&mut self, _data: Value, _cx: &mut Context<Self::Msg>) {}
 
@@ -35,6 +51,10 @@ pub trait Plugin {
 
     /// A folder the user chose after [`Context::pick_folder`].
     fn folder(&mut self, _id: &str, _path: PathBuf, _cx: &mut Context<Self::Msg>) {}
+
+    /// The user folded or unfolded a section of the sidebar. Keep it and return it
+    /// from [`Plugin::pages`] with [`Item::section_collapsed`].
+    fn section(&mut self, _section: &str, _collapsed: bool, _cx: &mut Context<Self::Msg>) {}
 
     /// Keel closed the input: stop what runs, then return. Keel waits for this
     /// as long as the last [`Context::busy`] said it must.
@@ -76,6 +96,9 @@ impl<M: 'static> Dialog<M> {
         self
     }
 }
+
+/// What was last said in `register`: commands, pages, overview sides, settings.
+type Registered = (Vec<Item>, Vec<Item>, Vec<Item>, Vec<Setting>);
 
 enum Incoming<M> {
     Keel(ToPlugin),
@@ -221,7 +244,7 @@ struct Runtime<P: Plugin, W> {
     plugin: P,
     writer: W,
     context: Context<P::Msg>,
-    registered: Option<(Vec<Item>, Vec<Item>)>,
+    registered: Option<Registered>,
     /// The pages shown, with the tree Keel has.
     pages: BTreeMap<String, Option<Node>>,
     dialog: Option<Sent>,
@@ -256,6 +279,12 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                     self.plugin
                         .folder(&id, PathBuf::from(path), &mut self.context)
                 }
+                Incoming::Keel(ToPlugin::Section { section, collapsed }) => {
+                    self.plugin.section(&section, collapsed, &mut self.context)
+                }
+                Incoming::Keel(ToPlugin::Setting { id, value }) => {
+                    self.plugin.setting(&id, value, &mut self.context)
+                }
                 Incoming::Keel(ToPlugin::Show { page }) => {
                     self.pages.insert(page, None);
                 }
@@ -275,7 +304,13 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
             for message in std::mem::take(&mut self.context.out) {
                 self.send(&message)?;
             }
-            if self.registered != Some((self.plugin.commands(), self.plugin.pages())) {
+            let now = (
+                self.plugin.commands(),
+                self.plugin.pages(),
+                self.plugin.overview(),
+                self.plugin.settings(),
+            );
+            if self.registered.as_ref() != Some(&now) {
                 self.register()?;
             }
             self.draw_pages()?;
@@ -303,13 +338,25 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
     }
 
     fn register(&mut self) -> io::Result<()> {
-        let (commands, pages) = (self.plugin.commands(), self.plugin.pages());
-        self.registered = Some((commands.clone(), pages.clone()));
+        let (commands, pages, overview, settings) = (
+            self.plugin.commands(),
+            self.plugin.pages(),
+            self.plugin.overview(),
+            self.plugin.settings(),
+        );
+        self.registered = Some((
+            commands.clone(),
+            pages.clone(),
+            overview.clone(),
+            settings.clone(),
+        ));
         self.send(&FromPlugin::Register {
             protocol: protocol::VERSION.into(),
             name: self.plugin.name(),
             commands,
             pages,
+            overview,
+            settings,
         })
     }
 

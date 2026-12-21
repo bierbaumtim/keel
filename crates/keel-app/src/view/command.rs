@@ -362,7 +362,9 @@ impl Keel {
                 }
                 cx.stop_propagation();
             }
-            None if self.tabs.get(self.active) == Some(&Tab::Overview) => {
+            None if self.tabs.get(self.active) == Some(&Tab::Overview)
+                && self.overview_shows_git() =>
+            {
                 self.overview_key(key, window, cx);
             }
             None => {}

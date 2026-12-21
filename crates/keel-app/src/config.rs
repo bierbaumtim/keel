@@ -49,6 +49,13 @@ pub struct PluginEntry {
     pub source: Option<PluginSource>,
 }
 
+/// A side of the overview that a plugin adds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OverviewSide {
+    pub plugin: String,
+    pub id: String,
+}
+
 /// A git repository at a tag.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginSource {
@@ -132,6 +139,11 @@ pub struct Config {
     pub file_list: bool,
     /// The repositories in the sidebar are folded away.
     pub repos_collapsed: bool,
+    /// The side of the overview shown: Git when none, or when the plugin of it
+    /// is not running (the choice is kept for when it is).
+    pub overview_side: Option<OverviewSide>,
+    /// The labels of the overview's switch name the plugin: "Plugin: title".
+    pub overview_plugin_label: Option<bool>,
     pub sidebar_hidden: bool,
     /// `ff-only`, `merge` or `rebase`.
     pub pull: String,
@@ -196,6 +208,8 @@ impl Default for Config {
             prune: true,
             file_list: false,
             repos_collapsed: false,
+            overview_side: None,
+            overview_plugin_label: None,
             sidebar_hidden: false,
             pull: "ff-only".into(),
             scan_roots: Vec::new(),

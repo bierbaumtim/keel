@@ -1,6 +1,7 @@
 //! The pages of a repository tab besides the changes: history with its graph,
 //! branches, tags and stashes.
 
+use crate::view::bar::{ActionBar, Btn, SearchField, click};
 use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
 use crate::view::style::clickable;
@@ -447,24 +448,26 @@ impl RepoView {
     }
 
     /// Folds the list away to give the opened commit the whole height.
-    fn fold_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+    fn fold_button(&self, cx: &mut Context<Self>) -> Option<Btn> {
         self.history.opened.as_ref()?;
         let label = match self.history.folded {
             true => t!("show_list"),
             false => t!("hide_list"),
         };
         Some(
-            clickable("fold")
-                .label(label.to_string())
-                .icon(icon(if self.history.folded {
-                    Lucide::ChevronsDown
-                } else {
-                    Lucide::ChevronsUp
-                }))
-                .on_click(cx.listener(|this, _, _, cx| {
+            Btn::new(
+                "fold",
+                click(cx, |this, _, cx| {
                     this.history.folded = !this.history.folded;
                     cx.notify();
-                })),
+                }),
+            )
+            .text(label.to_string())
+            .icon(icon(if self.history.folded {
+                Lucide::ChevronsDown
+            } else {
+                Lucide::ChevronsUp
+            })),
         )
     }
 
@@ -961,48 +964,59 @@ impl RepoView {
     }
 
     pub(super) fn history_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let fold = self.fold_button(cx);
-        let field = |id: &'static str, label: String, value: Field| {
-            let button = clickable(id).label(label);
-            let button = if self.history.field == value {
+        let mut field = |id: &'static str, label: String, value: Field| {
+            let button = Btn::new(
+                id,
+                click(cx, move |this, _, cx| {
+                    this.history.field = value;
+                    this.history.first_page();
+                    this.refresh(cx);
+                    cx.notify();
+                }),
+            )
+            .text(label);
+            if self.history.field == value {
                 button.primary()
             } else {
                 button
-            };
-            button.on_click(cx.listener(move |this, _, _, cx| {
-                this.history.field = value;
-                this.history.first_page();
-                this.refresh(cx);
-                cx.notify();
-            }))
+            }
         };
-        let bar = h_flex()
-            .gap_1()
-            .child(div().w(px(260.)).child(Input::new(&self.history.search)))
-            .child(field(
+        let mut bar = ActionBar::new("history-bar")
+            .search(SearchField {
+                state: self.history.search.clone(),
+                icon: icon(Lucide::Search),
+                label: t!("search_message").to_string(),
+            })
+            .button(field(
                 "by-message",
                 t!("search_message").into(),
                 Field::Message,
             ))
-            .child(field(
+            .button(field(
                 "by-author",
                 t!("search_author").into(),
                 Field::Author,
             ))
-            .child(field("by-path", t!("search_path").into(), Field::Path))
-            .child(field("by-hash", "Hash".into(), Field::Hash))
-            .child(div().flex_1())
-            .children((!self.history.shown.is_empty()).then(|| {
-                clickable("all-refs")
-                    .icon(icon(Lucide::Eye))
-                    .label(t!("show_all_refs", n = self.history.shown.len()).to_string())
-                    .on_click(cx.listener(|this, _, _, cx| {
+            .button(field("by-path", t!("search_path").into(), Field::Path))
+            .button(field("by-hash", "Hash".into(), Field::Hash))
+            .spacer();
+        if !self.history.shown.is_empty() {
+            bar = bar.button(
+                Btn::new(
+                    "all-refs",
+                    click(cx, |this, _, cx| {
                         this.history.shown.clear();
                         this.history.first_page();
                         this.refresh(cx);
-                    }))
-            }))
-            .children(fold);
+                    }),
+                )
+                .icon(icon(Lucide::Eye))
+                .text(t!("show_all_refs", n = self.history.shown.len()).to_string()),
+            );
+        }
+        if let Some(fold) = self.fold_button(cx) {
+            bar = bar.button(fold);
+        }
 
         let mut pager = None;
         let commits = self.state.as_ref().and_then(|state| state.commits.as_ref());

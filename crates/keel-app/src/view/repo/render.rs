@@ -1,14 +1,14 @@
+use crate::view::bar::{ActionBar, Btn, Click, MenuLine, click};
 use crate::view::style::OffIf as _;
 use crate::view::style::Panes;
 use crate::view::style::RowHover as _;
 use crate::view::style::clickable;
+use crate::view::style::split;
 use crate::view::style::{Lucide, icon};
 use crate::view::style::{loading, nothing, toggle, waiting};
-use crate::view::style::{open_folder, split};
 use gpui_kit::component::Size;
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::skeleton::Skeleton;
-use gpui_kit::component::toolbar::Toolbar;
 use std::borrow::Cow;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -188,127 +188,172 @@ impl RepoView {
             }))
     }
 
-    fn top_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn top_bar(&self, cx: &mut Context<Self>) -> ActionBar {
         let status = self
             .state
             .as_ref()
             .and_then(|state| state.snapshot.as_ref().ok())
             .map(|snapshot| &snapshot.status);
-        let branch = self.status_line().branch;
-        let branch = match branch {
-            Some(name) => div().font_weight(FontWeight::BOLD).child(name),
-            // Named for screen readers, as the placeholder says nothing.
-            None => div().child(
-                div()
-                    .id("branch-loading")
-                    .aria_label(t!("loading_branch").to_string())
-                    .child(Skeleton::new().w(px(120.)).h(px(14.))),
-            ),
-        };
+        let name = self.status_line().branch;
         let (ahead, behind) = status
             .and_then(|status| status.ahead_behind)
             .unwrap_or_default();
-        let button =
-            |id: &'static str, label: String| clickable(id).small().label(label).off_if(self.busy);
-        let bar = Toolbar::new("repo-bar")
-            .with_size(Size::Small)
-            .p_0()
-            .min_h_8()
-            .content(branch);
+        let button = |id: &'static str, glyph: Lucide, text: String, what: Click| {
+            Btn::new(id, what)
+                .icon(icon(glyph))
+                .text(text)
+                .disabled(self.busy)
+        };
+        let mut bar = ActionBar::new("repo-bar")
+            .size(Size::Small)
+            .custom(None, move |_, _| match &name {
+                Some(name) => div()
+                    .font_weight(FontWeight::BOLD)
+                    .child(name.clone())
+                    .into_any_element(),
+                // Named for screen readers, as the placeholder says nothing.
+                None => div()
+                    .child(
+                        div()
+                            .id("branch-loading")
+                            .aria_label(t!("loading_branch").to_string())
+                            .child(Skeleton::new().w(px(120.)).h(px(14.))),
+                    )
+                    .into_any_element(),
+            });
+        let fetch = button(
+            "repo-fetch",
+            Lucide::CloudDownload,
+            t!("fetch").into(),
+            click(cx, |this, _, cx| {
+                let prune = this.prune;
+                this.run(Action::Fetch { prune }, cx)
+            }),
+        );
+        let running = self.busy.then(|| t!("running").to_string());
         if self.remote {
             let fetched = status
                 .is_some()
                 .then(|| self.state.as_ref()?.snapshot.as_ref().ok()?.last_fetch)
                 .flatten()
                 .map(|time| format!("{}: {}", t!("last_fetch"), crate::view::render::age(time)));
-            return bar
-                .content(
+            bar = bar
+                .custom(None, move |_, cx| {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child(fetched.unwrap_or_default()),
-                )
-                .content(div().flex_1())
-                .contents(self.busy.then(|| loading(t!("running")).into_any_element()))
-                .child(
-                    button("repo-fetch", t!("fetch").into())
-                        .icon(icon(Lucide::CloudDownload))
-                        .primary()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let prune = this.prune;
-                            this.run(Action::Fetch { prune }, cx)
-                        })),
-                );
+                        .child(fetched.clone().unwrap_or_default())
+                        .into_any_element()
+                })
+                .spacer();
+            if let Some(text) = running {
+                bar = bar.custom(None, move |_, _| loading(text.clone()).into_any_element());
+            }
+            return bar.button(fetch.primary());
         }
-        bar.contents((ahead > 0).then(|| {
-            div()
-                .text_color(tone(Tone::Good, cx))
-                .child(format!("↑{ahead}"))
-                .into_any_element()
-        }))
-        .contents((behind > 0).then(|| {
-            div()
-                .text_color(tone(Tone::Bad, cx))
-                .child(format!("↓{behind}"))
-                .into_any_element()
-        }))
-        .content(div().flex_1())
-        .contents(self.busy.then(|| loading(t!("running")).into_any_element()))
-        .child(
-            button("repo-fetch", t!("fetch").into())
-                .icon(icon(Lucide::CloudDownload))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let prune = this.prune;
-                    this.run(Action::Fetch { prune }, cx)
-                })),
+        if ahead > 0 {
+            bar = bar.custom(None, move |_, cx| {
+                div()
+                    .text_color(tone(Tone::Good, cx))
+                    .child(format!("↑{ahead}"))
+                    .into_any_element()
+            });
+        }
+        if behind > 0 {
+            bar = bar.custom(None, move |_, cx| {
+                div()
+                    .text_color(tone(Tone::Bad, cx))
+                    .child(format!("↓{behind}"))
+                    .into_any_element()
+            });
+        }
+        bar = bar.spacer();
+        if let Some(text) = running {
+            bar = bar.custom(None, move |_, _| loading(text.clone()).into_any_element());
+        }
+        let (view, default, busy) = (cx.entity(), self.pull_mode, self.busy);
+        let pull_menu = MenuLine {
+            title: t!("pull").to_string(),
+            disabled: busy,
+            click: click(cx, |this, _, cx| {
+                let mode = this.pull_mode;
+                this.run(Action::PullHere { mode, stash: false }, cx)
+            }),
+        };
+        let push = button(
+            "repo-push",
+            Lucide::ArrowUpFromLine,
+            t!("push").into(),
+            click(cx, |this, _, cx| this.push(false, cx)),
         )
-        .content(
-            Badge::new()
-                .count(behind as usize)
-                .child(self.pull_button(cx)),
-        )
-        .content(
-            Badge::new().count(ahead as usize).child(
-                button("repo-push", t!("push").into())
-                    .icon(icon(Lucide::ArrowUpFromLine))
-                    .primary()
-                    .on_click(cx.listener(|this, _, _, cx| this.push(false, cx))),
-            ),
-        )
-        .child(
-            button("repo-force-push", t!("force_push").into())
-                .icon(icon(Lucide::CloudUpload))
-                .ghost()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.confirm = Some(Confirm::ForcePush);
-                    cx.notify();
-                })),
-        )
-        .child(open_folder("repo-open-folder", self.path.clone()))
-        .child(
-            clickable("repo-refresh")
-                .icon(icon(Lucide::RefreshCw))
-                .small()
-                .label(t!("refresh").to_string())
-                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-        )
+        .primary();
+        let push_menu = MenuLine {
+            title: t!("push").to_string(),
+            disabled: busy,
+            click: click(cx, |this, _, cx| this.push(false, cx)),
+        };
+        let folder = self.path.clone();
+        let open = if cfg!(target_os = "macos") {
+            t!("open_in_finder")
+        } else {
+            t!("open_folder")
+        };
+        bar.button(fetch)
+            .custom(Some(pull_menu), move |_, _| {
+                Badge::new()
+                    .count(behind as usize)
+                    .child(Self::pull_button(&view, default, busy))
+                    .into_any_element()
+            })
+            .custom(Some(push_menu), move |_, _| {
+                Badge::new()
+                    .count(ahead as usize)
+                    .child(push.build("repo-push".into(), Size::Small))
+                    .into_any_element()
+            })
+            .button(
+                button(
+                    "repo-force-push",
+                    Lucide::CloudUpload,
+                    t!("force_push").into(),
+                    click(cx, |this, _, cx| {
+                        this.confirm = Some(Confirm::ForcePush);
+                        cx.notify();
+                    }),
+                )
+                .ghost(),
+            )
+            .button(
+                Btn::new(
+                    "repo-open-folder",
+                    Rc::new(move |_, cx| cx.open_with_system(&folder)),
+                )
+                .icon(icon(Lucide::FolderOpen))
+                .text(open.to_string()),
+            )
+            .button(
+                Btn::new("repo-refresh", click(cx, |this, _, cx| this.refresh(cx)))
+                    .icon(icon(Lucide::RefreshCw))
+                    .text(t!("refresh").to_string()),
+            )
     }
 
     /// Pull with the default mode; the arrow offers each mode once.
-    fn pull_button(&self, cx: &mut Context<Self>) -> DropdownButton {
-        let view = cx.entity();
-        let default = self.pull_mode;
+    fn pull_button(view: &Entity<Self>, default: PullMode, busy: bool) -> DropdownButton {
+        let (pull, modes) = (view.clone(), view.clone());
         DropdownButton::new("repo-pull-menu")
             .small()
-            .disabled(self.busy)
+            .disabled(busy)
             .button(
                 clickable("repo-pull")
                     .icon(icon(Lucide::ArrowDownToLine))
                     .label(t!("pull").to_string())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let mode = this.pull_mode;
-                        this.run(Action::PullHere { mode, stash: false }, cx)
-                    })),
+                    .on_click(move |_, _, cx| {
+                        pull.update(cx, |this, cx| {
+                            let mode = this.pull_mode;
+                            this.run(Action::PullHere { mode, stash: false }, cx)
+                        });
+                    }),
             )
             .dropdown_menu(move |mut menu, _, _| {
                 for (mode, label) in [
@@ -316,7 +361,7 @@ impl RepoView {
                     (PullMode::Merge, t!("pull_merge")),
                     (PullMode::Rebase, t!("pull_rebase")),
                 ] {
-                    let view = view.clone();
+                    let view = modes.clone();
                     let label = format!("{} {label}", t!("pull"));
                     menu = menu.item(PopupMenuItem::new(label).checked(mode == default).on_click(
                         move |_, _, cx| {

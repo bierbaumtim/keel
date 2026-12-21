@@ -21,7 +21,9 @@ use gpui_kit::component::setting::{SettingField, SettingGroup, SettingItem, Sett
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
-use keel_plugin_protocol::{DIALOG, FromPlugin, Item, Level, ToPlugin, VERSION, compatible};
+use keel_plugin_protocol::{
+    DIALOG, FromPlugin, Item, Level, Setting, ToPlugin, VERSION, compatible,
+};
 use rust_i18n::t;
 use serde_json::Value;
 
@@ -29,7 +31,7 @@ pub(super) use self::surface::lucide;
 use self::surface::{Surface, SurfaceEvent, dialog_button};
 use super::Keel;
 use super::modal::{action, frame};
-use super::style::{Lucide, Tone, nothing, waiting};
+use super::style::{Lucide, Tone, nothing, panel, waiting};
 use crate::config::{PluginEntry, PluginSource, Tab};
 use crate::plugin::{self, Output, Process};
 
@@ -44,6 +46,8 @@ const SAVE_EVERY: Duration = Duration::from_secs(1);
 pub(super) struct Section {
     pub name: String,
     pub icon: Option<String>,
+    /// What the plugins that can fold it say; the first one decides. `None`: none can.
+    pub collapsed: Option<bool>,
     pub pages: Vec<(Item, Tab, String)>,
 }
 
@@ -72,6 +76,8 @@ pub(super) struct Loaded {
     name: String,
     commands: Vec<Item>,
     pages: Vec<Item>,
+    overview: Vec<Item>,
+    settings: Vec<Setting>,
     process: Option<Process>,
     surfaces: HashMap<String, Shown>,
     dialog: Option<PluginDialog>,
@@ -96,6 +102,22 @@ pub(super) struct Loaded {
 }
 
 impl Loaded {
+    pub(super) fn has_settings(&self) -> bool {
+        self.process.is_some() && !self.settings.is_empty()
+    }
+
+    pub(super) fn settings(&self) -> &[Setting] {
+        &self.settings
+    }
+
+    pub(super) fn display_name(&self, id: &str) -> String {
+        if self.name.is_empty() {
+            id.to_owned()
+        } else {
+            self.name.clone()
+        }
+    }
+
     fn may_toast(&mut self) -> bool {
         let now = Instant::now();
         match &mut self.toasted {
@@ -291,17 +313,72 @@ impl Keel {
                 match sections.iter_mut().find(|found| found.name == section) {
                     Some(found) => {
                         found.icon = found.icon.take().or(item.section_icon.clone());
+                        found.collapsed = found.collapsed.or(item.section_collapsed);
                         found.pages.push(entry);
                     }
                     None => sections.push(Section {
                         name: section,
                         icon: item.section_icon.clone(),
+                        collapsed: item.section_collapsed,
                         pages: vec![entry],
                     }),
                 }
             }
         }
         (plain, sections)
+    }
+
+    /// Tells the plugins that list pages in a section that it was folded or
+    /// unfolded. They keep it and say so on their next registration.
+    pub(super) fn plugin_fold(&mut self, section: &str, collapsed: bool, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self
+            .plugins
+            .iter()
+            .filter(|(_, loaded)| {
+                loaded.pages.iter().any(|item| {
+                    item.section.as_deref() == Some(section) && item.section_collapsed.is_some()
+                })
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            let message = ToPlugin::Section {
+                section: section.to_owned(),
+                collapsed,
+            };
+            self.plugin_send(&id, message, cx);
+        }
+    }
+
+    pub(super) fn plugin_value(&self, id: &str, setting: &str) -> Value {
+        let settings = self
+            .plugins
+            .get(id)
+            .map(Loaded::settings)
+            .unwrap_or_default();
+        let found = settings.iter().find(|found| found.id == setting);
+        found.map(|found| found.value.clone()).unwrap_or_default()
+    }
+
+    /// The user changed a setting of a plugin: it keeps the value, and Keel shows
+    /// it at once without waiting for the next registration.
+    pub(super) fn plugin_setting(
+        &mut self,
+        id: &str,
+        setting: &str,
+        value: Value,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(loaded) = self.plugins.get_mut(id)
+            && let Some(found) = loaded.settings.iter_mut().find(|s| s.id == setting)
+        {
+            found.value = value.clone();
+        }
+        let message = ToPlugin::Setting {
+            id: setting.to_owned(),
+            value,
+        };
+        self.plugin_send(id, message, cx);
     }
 
     /// How many things plugins keep running, which quitting has to stop first.
@@ -407,6 +484,8 @@ impl Keel {
                 name,
                 commands,
                 pages,
+                overview,
+                settings,
             } => {
                 let first = loaded.name.is_empty();
                 let mut commands = commands;
@@ -435,7 +514,16 @@ impl Keel {
                 }
                 loaded.name = if name.is_empty() { id.to_owned() } else { name };
                 loaded.commands = commands;
+                // A side shares its id with no page: both are surfaces of the plugin.
+                loaded.overview = overview
+                    .into_iter()
+                    .filter(|side| !pages.iter().any(|page| page.id == side.id))
+                    .collect();
                 loaded.pages = pages;
+                loaded.settings = settings
+                    .into_iter()
+                    .filter(|setting| matches!(setting.kind.as_str(), "text" | "number" | "flag"))
+                    .collect();
                 if first {
                     let data = match &self.config_path {
                         Some(config) => plugin::load_data(config, id),
@@ -642,16 +730,64 @@ impl Keel {
         page: &str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        match self.plugin_surface(id, page, |item| item.pages.iter().any(|p| p.id == page), cx) {
+            Ok(surface) => div()
+                .id("plugin-page")
+                .size_full()
+                .overflow_y_scroll()
+                .p_2()
+                .child(surface)
+                .into_any_element(),
+            Err(shown) => shown,
+        }
+    }
+
+    /// A side the plugin adds to the overview, in the content panel.
+    pub(super) fn plugin_side(
+        &mut self,
+        id: &str,
+        side: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match self.plugin_surface(
+            id,
+            side,
+            |item| item.overview.iter().any(|s| s.id == side),
+            cx,
+        ) {
+            Ok(surface) => panel(cx)
+                .size_full()
+                .child(
+                    div()
+                        .id("plugin-side")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .child(surface),
+                )
+                .into_any_element(),
+            Err(shown) => panel(cx).size_full().child(shown).into_any_element(),
+        }
+    }
+
+    /// The surface of a page or side of a plugin, shown to it when it is new; or
+    /// what to draw in its place while the plugin cannot draw it.
+    fn plugin_surface(
+        &mut self,
+        id: &str,
+        page: &str,
+        known: impl Fn(&Loaded) -> bool,
+        cx: &mut Context<Self>,
+    ) -> Result<Entity<Surface>, AnyElement> {
         let Some(loaded) = self.plugins.get_mut(id) else {
-            return match self.setup {
+            return Err(match self.setup {
                 Some(_) => nothing(Lucide::Plug, t!("plugin_off")).into_any_element(),
                 None => waiting(t!("loading_env"), cx).into_any_element(),
-            };
+            });
         };
         if loaded.process.is_none() {
             let error = loaded.error.clone().unwrap_or_default();
             let id = id.to_owned();
-            return v_flex()
+            return Err(v_flex()
                 .size_full()
                 .gap_2()
                 .items_center()
@@ -662,10 +798,10 @@ impl Keel {
                         .label(t!("restart_plugin").to_string())
                         .on_click(cx.listener(move |this, _, _, cx| this.start_plugin(&id, cx))),
                 )
-                .into_any_element();
+                .into_any_element());
         }
-        if !loaded.pages.iter().any(|item| item.id == page) {
-            return waiting(t!("plugin_starting"), cx).into_any_element();
+        if !known(loaded) {
+            return Err(waiting(t!("plugin_starting"), cx).into_any_element());
         }
         if !loaded.surfaces.contains_key(page) {
             let shown = Self::new_surface(id, page, cx);
@@ -674,14 +810,31 @@ impl Keel {
             }
             self.plugin_send(id, ToPlugin::Show { page: page.into() }, cx);
         }
-        let surface = self.plugins[id].surfaces[page].0.clone();
-        div()
-            .id("plugin-page")
-            .size_full()
-            .overflow_y_scroll()
-            .p_2()
-            .child(surface)
-            .into_any_element()
+        Ok(self.plugins[id].surfaces[page].0.clone())
+    }
+
+    /// What running plugins add to the overview: the plugin, the side and its
+    /// label (with the plugin's name if the setting asks for it).
+    pub(super) fn plugin_sides(&self) -> Vec<(String, Item, String)> {
+        let named = self.config.overview_plugin_label == Some(true);
+        let mut ids: Vec<&String> = self.plugins.keys().collect();
+        ids.sort();
+        ids.into_iter()
+            .filter(|id| self.plugins[*id].process.is_some())
+            .flat_map(|id| {
+                let loaded = &self.plugins[id];
+                loaded.overview.iter().map(move |side| {
+                    let mut label = match &side.detail {
+                        Some(detail) => format!("{} · {detail}", side.title),
+                        None => side.title.clone(),
+                    };
+                    if named {
+                        label = format!("{}: {label}", loaded.name);
+                    }
+                    (id.clone(), side.clone(), label)
+                })
+            })
+            .collect()
     }
 
     pub(super) fn plugin_title(&self, id: &str, page: &str) -> String {

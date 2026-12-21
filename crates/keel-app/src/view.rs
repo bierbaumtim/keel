@@ -1,4 +1,5 @@
 mod across;
+mod bar;
 mod cleanup;
 mod clone;
 mod command;
@@ -6,6 +7,7 @@ mod link;
 mod modal;
 mod notifications;
 mod outline;
+mod overview;
 mod peek;
 mod plugin_install;
 mod plugins;
@@ -183,6 +185,8 @@ pub struct Keel {
     code_font: Option<(SharedString, Pixels)>,
     /// The text fields of the settings, once they are shown.
     fields: std::collections::HashMap<settings::Field, (Entity<InputState>, Subscription)>,
+    /// The text fields of the settings plugins add, by plugin and setting.
+    plugin_inputs: std::collections::HashMap<(String, String), (Entity<InputState>, Subscription)>,
     /// The settings' lists to pick from.
     choices: std::collections::HashMap<&'static str, (Entity<settings::Choice>, Subscription)>,
     /// Asked whether to stop the servers and quit.
@@ -365,6 +369,7 @@ impl Keel {
             confirm: None,
             code_font: None,
             fields: Default::default(),
+            plugin_inputs: Default::default(),
             choices: Default::default(),
             quit_asked: false,
             quitting: false,

@@ -8,7 +8,7 @@ mod runtime;
 mod style;
 
 pub use element::*;
-pub use keel_plugin_protocol::{Item, Level, MenuEntry};
+pub use keel_plugin_protocol::{Item, Level, MenuEntry, Setting};
 pub use runtime::{Context, Dialog, Plugin, Proxy, run, run_on};
 pub use serde_json::{Value, json};
 pub use style::{Color, Length, StyleOf, Styled, px, relative, rems, rgb, rgba};

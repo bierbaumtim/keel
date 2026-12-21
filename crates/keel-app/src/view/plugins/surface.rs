@@ -156,6 +156,9 @@ impl Surface {
             "div" => self.boxed(div(), node, window, cx),
             "v_flex" => self.boxed(v_flex(), node, window, cx),
             "h_flex" => self.boxed(h_flex(), node, window, cx),
+            // Flat: the panel it would be is the one around the surface already.
+            "panel" if node.flag("flat") => self.boxed(v_flex(), node, window, cx),
+            "panel" => self.boxed(crate::view::style::panel(cx), node, window, cx),
             "text" => {
                 let text = node.text("text").unwrap_or_default().to_owned();
                 self.boxed(div().child(text), node, window, cx)

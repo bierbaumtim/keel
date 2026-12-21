@@ -1,10 +1,9 @@
 //! Tags and what their releases hold.
 
 use super::*;
-use crate::view::style::clickable;
+use crate::view::bar::{ActionBar, Btn, click};
 use crate::view::style::{loading, nothing, waiting};
 use gpui_kit::component::Size;
-use gpui_kit::component::toolbar::Toolbar;
 
 /// What is loaded for the selected tag.
 #[derive(Default)]
@@ -361,26 +360,34 @@ impl RepoView {
             _ => None,
         };
         let asking = self.history.hosted.is_none();
-        let bar = Toolbar::new("tag-actions")
-            .with_size(Size::XSmall)
-            .p_0()
-            .min_h_7()
-            .children((!self.remote).then(|| {
-                self.xsmall("new-tag", t!("new_tag").into())
-                    .icon(icon(Lucide::TagPlus))
-                    .on_click(cx.listener(|this, _, window, cx| {
+        let busy = self.busy;
+        let mut bar = ActionBar::new("tag-actions").size(Size::XSmall);
+        if !self.remote {
+            bar = bar.button(
+                Btn::new(
+                    "new-tag",
+                    click(cx, |this, window, cx| {
                         this.ask(Purpose::Tag("HEAD".into()), window, cx);
-                    }))
-            }))
-            .child(
-                clickable("releases")
-                    .icon(icon(Lucide::RefreshCw))
-                    .xsmall()
-                    .label(t!("reload_releases").to_string())
-                    .on_click(cx.listener(|this, _, _, cx| this.load_releases(cx))),
-            )
-            .contents(asking.then(|| loading(t!("loading_releases")).text_sm().into_any_element()))
-            .content(
+                    }),
+                )
+                .icon(icon(Lucide::TagPlus))
+                .text(t!("new_tag").to_string())
+                .disabled(busy),
+            );
+        }
+        bar = bar.button(
+            Btn::new("releases", click(cx, |this, _, cx| this.load_releases(cx)))
+                .icon(icon(Lucide::RefreshCw))
+                .text(t!("reload_releases").to_string()),
+        );
+        if asking {
+            let text = t!("loading_releases").to_string();
+            bar = bar.custom(None, move |_, _| {
+                loading(text.clone()).text_sm().into_any_element()
+            });
+        }
+        bar = bar
+            .custom(None, move |_, cx| {
                 div()
                     .flex_1()
                     .min_w_0()
@@ -389,9 +396,13 @@ impl RepoView {
                     .text_ellipsis()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .children(failed),
-            )
-            .children(self.fold_button(cx));
+                    .children(failed.clone())
+                    .into_any_element()
+            })
+            .spacer();
+        if let Some(fold) = self.fold_button(cx) {
+            bar = bar.button(fold);
+        }
         let tags = split(
             "tags",
             Axis::Horizontal,

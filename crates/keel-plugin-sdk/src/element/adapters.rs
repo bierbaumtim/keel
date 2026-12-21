@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 use super::{Element, IntoElement, Widget, strings};
 
 widget!(
-    NumberInput
+    IconButton
+        NumberInput
         Textarea
         Editor
         Slider
@@ -52,6 +53,67 @@ on_change!(|v| v.as_str().map(str::to_owned) => String:
     NumberInput Textarea Editor ColorPicker DatePicker OtpInput TimeField);
 on_change!(Value::as_f64 => f64: Slider);
 on_change!(strings => Vec<String>: Combobox);
+
+/// A box that floats on the window's background, with a border and rounded
+/// corners; Keel's pages put their toolbar and their content in one each.
+pub fn panel<M: 'static>() -> Element<M> {
+    Element::new("panel", "")
+}
+
+/// A button with an icon of Lucide by its name, such as `play`, and no text;
+/// `label` is its tooltip and what a screen reader says. It is `ghost` unless
+/// made `primary`.
+pub fn icon_button<M: 'static>(
+    id: impl Into<String>,
+    icon: impl Into<String>,
+    label: impl Into<String>,
+) -> IconButton<M> {
+    IconButton(
+        Element::new("icon_button", id)
+            .set("icon", icon.into())
+            .set("label", label.into()),
+    )
+}
+
+impl<M: 'static> IconButton<M> {
+    /// A text next to the icon.
+    pub fn text(self, text: impl Into<String>) -> Self {
+        Self(self.0.set("text", text.into()))
+    }
+
+    /// Stays lit, for a way of viewing that is on.
+    pub fn selected(self, selected: bool) -> Self {
+        Self(self.0.set("selected", selected))
+    }
+
+    pub fn primary(self) -> Self {
+        Self(self.0.set("variant", "primary"))
+    }
+
+    pub fn disabled(self, disabled: bool) -> Self {
+        Self(self.0.set("disabled", disabled))
+    }
+}
+
+impl<M: Clone + 'static> IconButton<M> {
+    pub fn on_click(self, msg: M) -> Self {
+        Self(self.0.on("on_click", move |_| Some(msg.clone())))
+    }
+}
+
+/// Keel's bar of actions, the same one its own pages use. It never wraps: what
+/// does not fit goes, from the end, into a menu; a search field (the one `input`
+/// in it, `prefix` is its icon) becomes a button first. Its children are
+/// [`icon_button`]s, `checkbox`es, `text`, a [`spacer`] and that input; others
+/// are ignored.
+pub fn action_bar<M: 'static>(id: impl Into<String>) -> Element<M> {
+    Element::new("action_bar", id)
+}
+
+/// Takes the room that is left in a bar, so that what follows is at its end.
+pub fn spacer<M: 'static>() -> Element<M> {
+    Element::new("spacer", "")
+}
 
 macro_rules! constructors {
     ($($(#[$doc:meta])* $function:ident: $name:ident),* $(,)?) => {$(

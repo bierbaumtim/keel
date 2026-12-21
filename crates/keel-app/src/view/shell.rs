@@ -415,11 +415,28 @@ impl Keel {
         let plugin_items: Vec<SidebarMenuItem> = sections
             .into_iter()
             .flat_map(|section| {
-                let header =
-                    SidebarMenuItem::new(section.name).icon(lucide(section.icon.as_deref()));
+                let mut header = SidebarMenuItem::new(section.name.clone())
+                    .icon(lucide(section.icon.as_deref()));
+                let folded = section.collapsed == Some(true);
+                if let Some(folded) = section.collapsed {
+                    let name = section.name.clone();
+                    header = header
+                        .cursor_pointer()
+                        .suffix(move |_, _| {
+                            gpui_kit::component::Icon::new(if folded {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::ChevronDown
+                            })
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.plugin_fold(&name, !folded, cx);
+                        }));
+                }
                 let items: Vec<_> = section
                     .pages
                     .into_iter()
+                    .filter(|_| !folded)
                     .map(|(item, tab, plugin)| {
                         self.plugin_sidebar_item(item, tab, plugin, shown, cx)
                     })
@@ -667,7 +684,7 @@ impl Keel {
     pub(super) fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let keel = cx.weak_entity();
         TabBar::new("tabs")
-            .folder()
+            .segmented()
             .w_full()
             .min_w_0()
             .selected_index(self.active)
@@ -841,7 +858,7 @@ impl Render for Keel {
         }
         let content = match self.tabs.get(self.active) {
             None => nothing(Lucide::PanelLeft, t!("no_tab")).into_any_element(),
-            Some(Tab::Overview) => self.git_overview(cx),
+            Some(Tab::Overview) => self.overview(cx),
             Some(Tab::Settings) => self.settings(window, cx),
             Some(Tab::Search) => self.search_page(cx),
             Some(Tab::Activity) => self.activity_page(cx),

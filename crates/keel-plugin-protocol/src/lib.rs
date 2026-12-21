@@ -44,6 +44,13 @@ pub enum ToPlugin {
     },
     /// A folder chosen after `pick_folder`. Since 1.2.
     Folder { id: String, path: String },
+    /// The user folded or unfolded a section of the sidebar; `collapsed` is what
+    /// it should be now. The plugin keeps it and says so with `section_collapsed`.
+    /// Since 1.2.
+    Section { section: String, collapsed: bool },
+    /// The user changed a setting of the plugin: its id and the new value, a
+    /// string, a number or a boolean as the setting's kind says. Since 1.2.
+    Setting { id: String, value: Value },
     #[serde(other)]
     Unknown,
 }
@@ -71,6 +78,11 @@ pub struct Item {
     /// page of a section that has one decides). Since 1.2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section_icon: Option<String>,
+    /// Whether the section these pages are listed under is folded (the first page
+    /// of a section that says decides). Without it the section cannot be folded
+    /// by this plugin. Since 1.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_collapsed: Option<bool>,
     /// A button after the title of a page in the sidebar; it runs the command
     /// of this id. Since 1.2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -98,6 +110,7 @@ impl Item {
             detail: None,
             section: None,
             section_icon: None,
+            section_collapsed: None,
             action: None,
         }
     }
@@ -122,6 +135,11 @@ impl Item {
         self
     }
 
+    pub fn section_collapsed(mut self, collapsed: bool) -> Self {
+        self.section_collapsed = Some(collapsed);
+        self
+    }
+
     pub fn action(
         mut self,
         icon: impl Into<String>,
@@ -138,6 +156,71 @@ impl Item {
 
     pub fn shortcut(mut self, keys: impl Into<String>) -> Self {
         self.shortcut = Some(keys.into());
+        self
+    }
+}
+
+/// A setting a plugin adds to Keel's settings page, under its name. Keel keeps
+/// nothing: the plugin is told each change and keeps the value (`save`). Since 1.2.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Setting {
+    pub id: String,
+    pub label: String,
+    /// `text`, `number` or `flag`; Keel leaves out one it does not know.
+    pub kind: String,
+    /// What it is now, as a JSON string, number or boolean.
+    #[serde(default)]
+    pub value: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Shown in an empty text field, such as what is used without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+}
+
+impl Setting {
+    fn new(id: impl Into<String>, label: impl Into<String>, kind: &str, value: Value) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            kind: kind.into(),
+            value,
+            description: None,
+            placeholder: None,
+            min: None,
+            max: None,
+        }
+    }
+
+    pub fn text(id: impl Into<String>, label: impl Into<String>, value: impl Into<String>) -> Self {
+        Self::new(id, label, "text", Value::from(value.into()))
+    }
+
+    pub fn number(id: impl Into<String>, label: impl Into<String>, value: f64) -> Self {
+        Self::new(id, label, "number", Value::from(value))
+    }
+
+    pub fn flag(id: impl Into<String>, label: impl Into<String>, value: bool) -> Self {
+        Self::new(id, label, "flag", Value::from(value))
+    }
+
+    pub fn placeholder(mut self, text: impl Into<String>) -> Self {
+        self.placeholder = Some(text.into());
+        self
+    }
+
+    pub fn description(mut self, text: impl Into<String>) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+
+    pub fn range(mut self, min: f64, max: f64) -> Self {
+        self.min = Some(min);
+        self.max = Some(max);
         self
     }
 }
@@ -194,6 +277,15 @@ pub enum FromPlugin {
         commands: Vec<Item>,
         #[serde(default)]
         pages: Vec<Item>,
+        /// Sides it adds to the Overview, next to Git. Each is shown like a page
+        /// (`show`, `view`, events) under its id, which must not be the id of a
+        /// page; `title` is the label of the switch and `detail` a short count
+        /// after it. Since 1.2.
+        #[serde(default)]
+        overview: Vec<Item>,
+        /// Settings for Keel's settings page, under the plugin's name. Since 1.2.
+        #[serde(default)]
+        settings: Vec<Setting>,
     },
     /// The whole tree of a surface.
     View {
@@ -431,6 +523,39 @@ mod tests {
             node: node("gone", "", vec![]),
         };
         assert!(!apply(&mut tree, vec![update]));
+    }
+
+    #[test]
+    fn a_section_is_folded_by_message_and_registered_by_field() {
+        let message: ToPlugin =
+            serde_json::from_value(json!({"type": "section", "section": "A", "collapsed": true}))
+                .unwrap();
+        assert_eq!(
+            message,
+            ToPlugin::Section {
+                section: "A".into(),
+                collapsed: true
+            }
+        );
+        let item: Item = serde_json::from_value(json!({"id": "x", "title": "X"})).unwrap();
+        assert_eq!(item.section_collapsed, None);
+        let item = item.section_collapsed(false);
+        assert_eq!(
+            serde_json::to_value(&item).unwrap()["section_collapsed"],
+            false
+        );
+    }
+
+    #[test]
+    fn register_has_overview_sides_only_when_the_plugin_adds_them() {
+        let old: FromPlugin =
+            serde_json::from_value(json!({"type": "register", "protocol": "1.2", "name": "p"}))
+                .unwrap();
+        assert!(matches!(old, FromPlugin::Register { overview, .. } if overview.is_empty()));
+        let new: FromPlugin = serde_json::from_value(json!({"type": "register",
+            "protocol": "1.2", "name": "p", "overview": [{"id": "o", "title": "O"}]}))
+        .unwrap();
+        assert!(matches!(new, FromPlugin::Register { overview, .. } if overview.len() == 1));
     }
 
     #[test]

@@ -941,15 +941,9 @@ remove_from_group:
 side_git:
   en: "Git · %{n} changed"
   de: "Git · %{n} geändert"
-side_servers:
-  en: "Servers · %{n} running"
-  de: "Server · %{n} laufen"
-overview_git:
-  en: "Overview: Git"
-  de: "Übersicht: Git"
-overview_servers:
-  en: "Overview: Servers"
-  de: "Übersicht: Server"
+overview_plugin_label:
+  en: "Name the plugin in the overview's switch"
+  de: "Plugin im Umschalter der Übersicht nennen"
 figure_running:
   en: "running"
   de: "laufen"

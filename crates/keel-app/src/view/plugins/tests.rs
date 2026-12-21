@@ -636,6 +636,10 @@ async fn draws_every_component(cx: &mut TestAppContext) {
         "div",
         "v_flex",
         "h_flex",
+        "panel",
+        "icon_button",
+        "action_bar",
+        "spacer",
         "text",
         "spinner",
         "divider",
@@ -645,7 +649,7 @@ async fn draws_every_component(cx: &mut TestAppContext) {
         "table",
         "unknown",
     ];
-    let written: [Component; 32] =
+    let written: [Component; 36] =
         written.map(|kind| (kind, &[][..], &[][..], &[][..], &[][..], &[][..]));
     for &(kind, texts, switches, floats, counts, takes) in COMPONENTS.iter().chain(&written) {
         // Shown in the test's output if a component panics.
@@ -753,11 +757,14 @@ fn old_messages_name_only_properties_that_exist() {
 /// Fails if the tree names a component or property this Keel does not know.
 fn check(node: &Node) {
     let known: Vec<&str> = match node.kind.as_str() {
-        "div" | "v_flex" | "h_flex" | "spinner" | "divider" => Vec::new(),
+        "div" | "v_flex" | "h_flex" | "spinner" | "divider" | "spacer" => Vec::new(),
+        "action_bar" => vec!["size"],
+        "panel" => vec!["flat"],
+        "icon_button" => vec!["icon", "label", "text", "variant", "disabled", "selected"],
         "text" => vec!["text"],
         "log" => vec!["lines"],
-        "input" => vec!["value", "placeholder", "masked"],
-        "select" => vec!["options", "selected"],
+        "input" => vec!["value", "placeholder", "masked", "prefix"],
+        "select" => vec!["options", "selected", "label"],
         "table" => vec!["columns", "rows", "selectable", "selected", "draggable"],
         "number_input" => vec!["value", "placeholder", "min", "max", "step"],
         "textarea" => vec!["value", "placeholder", "rows"],
@@ -809,6 +816,8 @@ async fn limits_what_a_plugin_can_flood_or_take(cx: &mut TestAppContext) {
             name: "X".into(),
             commands: vec![Item::new("c", "C").shortcut(keys)],
             pages: Vec::new(),
+            overview: Vec::new(),
+            settings: Vec::new(),
         };
         let before = keel.toasts.len();
         // Keys of Keel's own: dropped, and said once, however often it registers.
@@ -837,6 +846,57 @@ async fn limits_what_a_plugin_can_flood_or_take(cx: &mut TestAppContext) {
         assert_eq!(crate::plugin::load_data(&config, "x").unwrap(), Value::Null);
         keel.stop_plugins_now();
         assert_eq!(crate::plugin::load_data(&config, "x").unwrap(), json!(3));
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui_kit::test]
+async fn an_overview_side_is_chosen_by_plugin_and_falls_back_to_git(cx: &mut TestAppContext) {
+    use crate::config::OverviewSide;
+    use keel_plugin_protocol::{FromPlugin, Item, VERSION};
+
+    let root = std::env::temp_dir().join(format!("keel plugin side {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let (_, view) = open(cx, root.join("config.toml")).await;
+    view.update(cx, |keel, cx| {
+        keel.plugins.insert("x".into(), super::Loaded::default());
+        let register = FromPlugin::Register {
+            protocol: VERSION.into(),
+            name: "X".into(),
+            commands: Vec::new(),
+            pages: vec![Item::new("same", "Same")],
+            // The second one has the id of a page and is dropped.
+            overview: vec![
+                Item::new("side", "Side").detail("2"),
+                Item::new("same", "Dup"),
+            ],
+            // A kind Keel does not know is left out.
+            settings: vec![
+                keel_plugin_protocol::Setting::text("a", "A", "v"),
+                keel_plugin_protocol::Setting {
+                    kind: "dial".into(),
+                    ..keel_plugin_protocol::Setting::text("b", "B", "")
+                },
+            ],
+        };
+        keel.plugin_message("x", register, cx);
+        assert_eq!(keel.plugins["x"].settings.len(), 1);
+        keel.plugin_setting("x", "a", "w".into(), cx);
+        assert_eq!(keel.plugin_value("x", "a"), "w");
+        let ids: Vec<&str> = keel.plugins["x"].overview.iter().map(|s| &*s.id).collect();
+        assert_eq!(ids, ["side"]);
+
+        let sides = vec![("x".to_owned(), Item::new("side", "Side"), "Side".to_owned())];
+        assert_eq!(keel.overview_selected(&sides), 0);
+        keel.config.overview_side = Some(OverviewSide {
+            plugin: "x".into(),
+            id: "side".into(),
+        });
+        assert_eq!(keel.overview_selected(&sides), 1);
+        // The plugin is gone: Git, and the choice stays for when it is back.
+        assert_eq!(keel.overview_selected(&[]), 0);
+        assert!(keel.config.overview_side.is_some());
     });
     std::fs::remove_dir_all(root).unwrap();
 }

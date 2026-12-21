@@ -378,6 +378,13 @@ impl Keel {
             self.font_item(window, cx),
             Self::number_item(Field::CodeSize, 13., (8., 32.), cx),
             Self::flag_item(
+                "overview_plugin_label",
+                false,
+                |config| config.overview_plugin_label.unwrap_or(false),
+                |config, value| config.overview_plugin_label = value,
+                cx,
+            ),
+            Self::flag_item(
                 "wrap_files",
                 false,
                 |config| config.wrap_files.unwrap_or(false),
@@ -431,16 +438,131 @@ impl Keel {
         let page = |title: String, items: Vec<SettingItem>| {
             SettingPage::new(title).group(SettingGroup::new().items(items))
         };
+        let mut pages = vec![
+            page(t!("appearance").into(), appearance.into()),
+            page(t!("git").into(), git.into()),
+            page(t!("scans").into(), scans.into()),
+            SettingPage::new(t!("secrets").to_string()).group(secrets),
+            self.plugin_settings(cx),
+        ];
+        pages.extend(self.plugin_setting_pages(window, cx));
         div()
             .size_full()
-            .child(Settings::new("settings").pages([
-                page(t!("appearance").into(), appearance.into()),
-                page(t!("git").into(), git.into()),
-                page(t!("scans").into(), scans.into()),
-                SettingPage::new(t!("secrets").to_string()).group(secrets),
-                self.plugin_settings(cx),
-            ]))
+            .child(Settings::new("settings").pages(pages))
             .into_any_element()
+    }
+
+    /// A page for each running plugin that has settings, as it described them.
+    fn plugin_setting_pages(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<SettingPage> {
+        let mut ids: Vec<String> = self
+            .plugins
+            .iter()
+            .filter(|(_, loaded)| loaded.has_settings())
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.sort();
+        let mut pages = Vec::new();
+        for id in ids {
+            let (name, settings) = {
+                let loaded = &self.plugins[&id];
+                (loaded.display_name(&id), loaded.settings().to_vec())
+            };
+            let mut items = Vec::new();
+            for setting in settings {
+                let (read, keel) = (cx.entity(), cx.entity());
+                let (plugin, key) = (id.clone(), setting.id.clone());
+                let current = {
+                    let (plugin, key) = (plugin.clone(), key.clone());
+                    move |cx: &App| read.read(cx).plugin_value(&plugin, &key)
+                };
+                let store = {
+                    let (plugin, key) = (plugin.clone(), key.clone());
+                    move |value: serde_json::Value, cx: &mut App| {
+                        let (plugin, key) = (plugin.clone(), key.clone());
+                        later(&keel, cx, move |keel, _, cx| {
+                            keel.plugin_setting(&plugin, &key, value, cx)
+                        })
+                    }
+                };
+                let label = setting.label.clone();
+                let mut item = match setting.kind.as_str() {
+                    "flag" => SettingItem::new(
+                        label,
+                        SettingField::checkbox(
+                            move |cx| current(cx).as_bool().unwrap_or(false),
+                            move |checked, cx| store(checked.into(), cx),
+                        ),
+                    ),
+                    "number" => {
+                        let options = NumberFieldOptions {
+                            min: setting.min.unwrap_or(0.),
+                            max: setting.max.unwrap_or(1e9),
+                            step: 1.,
+                        };
+                        SettingItem::new(
+                            label,
+                            SettingField::number_input(
+                                options,
+                                move |cx| current(cx).as_f64().unwrap_or_default(),
+                                move |value: f64, cx| store(value.round().into(), cx),
+                            ),
+                        )
+                    }
+                    _ => {
+                        let input = self.plugin_input(&id, &setting, window, cx);
+                        let field = SettingField::render(move |_, _, _| {
+                            div().w(px(260.)).child(Input::new(&input))
+                        });
+                        SettingItem::new(label, field)
+                    }
+                };
+                if let Some(text) = setting.description.clone() {
+                    item = item.description(text);
+                }
+                items.push(item);
+            }
+            pages.push(SettingPage::new(name).group(SettingGroup::new().items(items)));
+        }
+        pages
+    }
+
+    /// The text field of a plugin's setting, made when first shown; typing
+    /// tells the plugin.
+    fn plugin_input(
+        &mut self,
+        id: &str,
+        setting: &keel_plugin_protocol::Setting,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let key = (id.to_owned(), setting.id.clone());
+        if let Some((input, _)) = self.plugin_inputs.get(&key) {
+            return input.clone();
+        }
+        let value = setting.value.as_str().unwrap_or_default().to_owned();
+        let placeholder = setting.placeholder.clone().unwrap_or_default();
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(placeholder)
+                .default_value(value)
+        });
+        let (plugin, name) = key.clone();
+        let changed = cx.subscribe_in(
+            &input,
+            window,
+            move |this, input, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let value = input.read(cx).value().to_string();
+                    this.plugin_setting(&plugin, &name, value.into(), cx);
+                }
+            },
+        );
+        self.plugin_inputs.insert(key, (input.clone(), changed));
+        input
     }
 }
 

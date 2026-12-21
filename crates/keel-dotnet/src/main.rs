@@ -41,6 +41,8 @@ struct Data {
     scan_skip: Vec<String>,
     console_lines: Option<usize>,
     stop_grace: Option<u64>,
+    /// Sections of the sidebar that are folded.
+    folded_sections: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -134,8 +136,6 @@ enum Msg {
     GroupName(String),
     GroupPick(Vec<String>),
     GroupSave,
-    OpenSettings,
-    Field(Field, String),
     Close,
 }
 
@@ -153,20 +153,12 @@ enum Act {
     Restart,
 }
 
-#[derive(Clone, Copy)]
-enum Field {
-    Dotnet,
-    Lines,
-    Grace,
-}
-
 enum Ask {
     Group {
         name: String,
         picked: Vec<String>,
         error: String,
     },
-    Settings,
 }
 
 struct Dotnets {
@@ -501,13 +493,6 @@ impl Dotnets {
         };
         let state = server.state;
         let project = path.to_path_buf();
-        let act = |id: &str, label: String, what: Do| {
-            let p = project.clone();
-            button(format!("{id} {}", path.display()))
-                .small()
-                .label(label)
-                .on_click(Msg::Do(p, what))
-        };
         let ports = server.ports.iter().map(|&port| {
             button(format!("port {port} {}", path.display()))
                 .small()
@@ -529,75 +514,105 @@ impl Dotnets {
                 .on_click(Msg::OpenRepo(repo))
         });
         let active = state.active();
+        let filter = {
+            let p = project.clone();
+            input(format!("filter {}", path.display()))
+                .prefix("search")
+                .placeholder(self.tr("Filter output", "Ausgabe filtern"))
+                .value(self.filters.get(path).cloned().unwrap_or_default())
+                .on_change(move |t| Msg::Filter(p.clone(), t))
+        };
+        let icon_act = |id: &str, icon: &str, label: String, what: Do| {
+            let p = project.clone();
+            icon_button(format!("{id} {}", path.display()), icon, label).on_click(Msg::Do(p, what))
+        };
+        let stopping = !active || state == State::Stopping;
         v_flex()
             .size_full()
             .gap(px(8.))
             .child(
-                h_flex()
+                panel()
                     .gap(px(8.))
-                    .child(text(entry.name()).text_color(Self::tone_color(self.server_tone(path))))
-                    .child(text(self.state_line(server)))
-                    .children(ports)
-                    .child(div().flex_1())
-                    .children(repo),
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .items_center()
+                            .child(
+                                text(entry.name())
+                                    .text_color(Self::tone_color(self.server_tone(path))),
+                            )
+                            .child(text(self.state_line(server)))
+                            .children(ports)
+                            .child(div().flex_1())
+                            .children(repo)
+                            .child({
+                                let p = project.clone();
+                                div().w(px(180.)).child(
+                                    input(format!("label {}", path.display()))
+                                        .placeholder(self.tr("Own name", "Eigener Name"))
+                                        .value(entry.label.clone().unwrap_or_default())
+                                        .on_change(move |t| Msg::Label(p.clone(), t)),
+                                )
+                            }),
+                    )
+                    .child(
+                        action_bar(format!("bar {}", path.display()))
+                            .child(
+                                icon_act(
+                                    "start",
+                                    "play",
+                                    self.tr("Start", "Starten"),
+                                    Do::Act(Act::Start),
+                                )
+                                .primary()
+                                .disabled(active),
+                            )
+                            .child(
+                                icon_act(
+                                    "stop",
+                                    "square",
+                                    self.tr("Stop", "Stoppen"),
+                                    Do::Act(Act::Stop),
+                                )
+                                .disabled(stopping),
+                            )
+                            .child(
+                                icon_act(
+                                    "restart",
+                                    "rotate-cw",
+                                    self.tr("Restart", "Neu starten"),
+                                    Do::Act(Act::Restart),
+                                )
+                                .disabled(stopping),
+                            )
+                            .child(
+                                icon_act(
+                                    "copy",
+                                    "copy",
+                                    self.tr("Copy output", "Ausgabe kopieren"),
+                                    Do::Copy,
+                                )
+                                .disabled(server.lines.is_empty()),
+                            )
+                            .child(
+                                icon_act("clear", "eraser", self.tr("Clear", "Leeren"), Do::Clear)
+                                    .disabled(server.lines.is_empty()),
+                            )
+                            .child(filter),
+                    ),
             )
             .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(
-                        act("start", self.tr("Start", "Starten"), Do::Act(Act::Start))
-                            .primary()
-                            .disabled(active),
-                    )
-                    .child(
-                        act("stop", self.tr("Stop", "Stoppen"), Do::Act(Act::Stop))
-                            .disabled(!active || state == State::Stopping),
-                    )
-                    .child(
-                        act(
-                            "restart",
-                            self.tr("Restart", "Neu starten"),
-                            Do::Act(Act::Restart),
-                        )
-                        .disabled(!active || state == State::Stopping),
-                    )
-                    .child(
-                        act("copy", self.tr("Copy output", "Ausgabe kopieren"), Do::Copy)
-                            .disabled(server.lines.is_empty()),
-                    )
-                    .child(
-                        act("clear", self.tr("Clear", "Leeren"), Do::Clear)
-                            .disabled(server.lines.is_empty()),
-                    )
-                    .child({
-                        let p = project.clone();
-                        input(format!("filter {}", path.display()))
-                            .placeholder(self.tr("Filter output", "Ausgabe filtern"))
-                            .value(self.filters.get(path).cloned().unwrap_or_default())
-                            .on_change(move |t| Msg::Filter(p.clone(), t))
-                    })
-                    .child({
-                        let p = project.clone();
-                        input(format!("label {}", path.display()))
-                            .placeholder(self.tr("Own name", "Eigener Name"))
-                            .value(entry.label.clone().unwrap_or_default())
-                            .on_change(move |t| Msg::Label(p.clone(), t))
-                    }),
+                panel()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.console("console", path, SHOWN)),
             )
-            .child(self.console("console", path, SHOWN))
     }
 
     /// The servers of a group side by side, as tiles of at most three columns.
     fn group_page(&self, name: &str) -> Element<Msg> {
         let Some(group) = self.data.groups.iter().find(|g| g.name == name) else {
             return text(self.tr("This group does not exist.", "Diese Gruppe gibt es nicht."));
-        };
-        let act = |id: &str, label: String, what: Act| {
-            let name = group.name.clone();
-            button(format!("{id} {name}"))
-                .small()
-                .label(label)
-                .on_click(Msg::Group(name, what))
         };
         let columns = match group.servers.len() {
             0..=1 => 1,
@@ -638,24 +653,44 @@ impl Dotnets {
             .size_full()
             .gap(px(8.))
             .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(act("g-start", self.tr("Start", "Starten"), Act::Start).primary())
-                    .child(act("g-stop", self.tr("Stop", "Stoppen"), Act::Stop))
-                    .child(act(
-                        "g-restart",
-                        self.tr("Restart", "Neu starten"),
-                        Act::Restart,
-                    ))
-                    .child(
-                        button(format!("g-delete {name}"))
-                            .small()
-                            .danger()
-                            .label(self.tr("Delete group", "Gruppe löschen"))
+                panel().child(
+                    action_bar(format!("bar {name}"))
+                        .child(
+                            icon_button(
+                                format!("g-start {name}"),
+                                "play",
+                                self.tr("Start", "Starten"),
+                            )
+                            .primary()
+                            .on_click(Msg::Group(name.to_owned(), Act::Start)),
+                        )
+                        .child(
+                            icon_button(
+                                format!("g-stop {name}"),
+                                "square",
+                                self.tr("Stop", "Stoppen"),
+                            )
+                            .on_click(Msg::Group(name.to_owned(), Act::Stop)),
+                        )
+                        .child(
+                            icon_button(
+                                format!("g-restart {name}"),
+                                "rotate-cw",
+                                self.tr("Restart", "Neu starten"),
+                            )
+                            .on_click(Msg::Group(name.to_owned(), Act::Restart)),
+                        )
+                        .child(
+                            icon_button(
+                                format!("g-delete {name}"),
+                                "trash",
+                                self.tr("Delete group", "Gruppe löschen"),
+                            )
                             .on_click(Msg::DeleteGroup(group.name.clone())),
-                    ),
+                        ),
+                ),
             )
-            .child(rows)
+            .child(panel().flex_1().min_h_0().child(rows))
     }
 }
 
@@ -668,6 +703,7 @@ impl Plugin for Dotnets {
 
     fn pages(&self) -> Vec<Item> {
         let section = ".NET";
+        let folded = self.data.folded_sections.iter().any(|name| name == section);
         let mut pages = vec![Item::new("servers", self.tr("Servers", "Server"))];
         for entry in &self.data.servers {
             let server = self.servers.get(&entry.path);
@@ -675,7 +711,8 @@ impl Plugin for Dotnets {
             let active = server.is_some_and(|s| s.state.active());
             let mut item = Item::new(format!("s:{path}"), entry.name())
                 .section(section)
-                .section_icon("square-terminal");
+                .section_icon("square-terminal")
+                .section_collapsed(folded);
             if let Some(tone) = self.server_tone(&entry.path) {
                 item = item.tone(tone);
             }
@@ -692,13 +729,23 @@ impl Plugin for Dotnets {
         for group in &self.data.groups {
             let mut item = Item::new(format!("g:{}", group.name), &group.name)
                 .section(section)
-                .section_icon("square-terminal");
+                .section_icon("square-terminal")
+                .section_collapsed(folded);
             if let Some(tone) = self.group_tone(group) {
                 item = item.tone(tone);
             }
             pages.push(item);
         }
         pages
+    }
+
+    /// The servers as a side of Keel's overview, with how many run.
+    fn overview(&self) -> Vec<Item> {
+        let running = self.servers.values().filter(|s| s.state.active()).count();
+        vec![
+            Item::new("overview", self.tr("Servers", "Server"))
+                .detail(self.tr(&format!("{running} running"), &format!("{running} laufen"))),
+        ]
     }
 
     /// For the command center: start, stop and restart each server.
@@ -766,6 +813,61 @@ impl Plugin for Dotnets {
                 }
             }
         });
+    }
+
+    fn section(&mut self, section: &str, collapsed: bool, cx: &mut Context<Msg>) {
+        self.data.folded_sections.retain(|name| name != section);
+        if collapsed {
+            self.data.folded_sections.push(section.to_owned());
+        }
+        self.save(cx);
+    }
+
+    fn settings(&self) -> Vec<Setting> {
+        vec![
+            Setting::text(
+                "dotnet",
+                self.tr("dotnet program", "dotnet-Programm"),
+                self.data.dotnet.clone().unwrap_or_default(),
+            )
+            .placeholder("dotnet")
+            .description(self.tr(
+                "Empty: found through the PATH.",
+                "Leer: wird über den PATH gefunden.",
+            )),
+            Setting::number(
+                "lines",
+                self.tr("Lines of output kept", "Zeilen Ausgabe, die bleiben"),
+                self.data.max_lines() as f64,
+            )
+            .range(100., 1_000_000.),
+            Setting::number(
+                "grace",
+                self.tr(
+                    "Seconds to stop a server",
+                    "Sekunden zum Stoppen eines Servers",
+                ),
+                self.data.grace().as_secs() as f64,
+            )
+            .range(0., 60.),
+        ]
+    }
+
+    fn setting(&mut self, id: &str, value: Value, cx: &mut Context<Msg>) {
+        let word = value
+            .as_str()
+            .map(str::trim)
+            .filter(|word| !word.is_empty())
+            .map(str::to_owned);
+        let number = value.as_f64().map(|n| n.max(0.) as u64);
+        match id {
+            "dotnet" => self.data.dotnet = word,
+            "lines" => self.data.console_lines = number.map(|n| n as usize),
+            "grace" => self.data.stop_grace = number,
+            _ => return,
+        }
+        self.sync_servers();
+        self.save(cx);
     }
 
     fn closed(&mut self) {
@@ -974,17 +1076,6 @@ impl Plugin for Dotnets {
                 self.ask = None;
                 self.save(cx);
             }
-            Msg::OpenSettings => self.ask = Some(Ask::Settings),
-            Msg::Field(field, text) => {
-                let word = (!text.trim().is_empty()).then(|| text.trim().to_owned());
-                match field {
-                    Field::Dotnet => self.data.dotnet = word,
-                    Field::Lines => self.data.console_lines = word.and_then(|w| w.parse().ok()),
-                    Field::Grace => self.data.stop_grace = word.and_then(|w| w.parse().ok()),
-                }
-                self.sync_servers();
-                self.save(cx);
-            }
             Msg::Close => self.ask = None,
         }
         self.settle(cx);
@@ -997,7 +1088,7 @@ impl Plugin for Dotnets {
         if let Some(name) = page.strip_prefix("g:") {
             return self.group_page(name);
         }
-        self.servers_page()
+        self.servers_page(page == "overview")
     }
 
     fn dialog(&self) -> Option<Dialog<Msg>> {
@@ -1006,7 +1097,8 @@ impl Plugin for Dotnets {
 }
 
 impl Dotnets {
-    fn servers_page(&self) -> Element<Msg> {
+    /// `flat`: Keel shows it inside a panel already (as a side of the overview).
+    fn servers_page(&self, flat: bool) -> Element<Msg> {
         let rows = self.data.servers.iter().map(|entry| {
             let server = self.servers.get(&entry.path);
             let state = server.map_or(State::Stopped, |s| s.state);
@@ -1052,67 +1144,63 @@ impl Dotnets {
             .size_full()
             .gap(px(8.))
             .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(
-                        button("start")
-                            .small()
-                            .primary()
-                            .label(self.tr("Start", "Starten"))
-                            .disabled(none)
-                            .on_click(Msg::Start),
-                    )
-                    .child(
-                        button("stop")
-                            .small()
-                            .label(self.tr("Stop", "Stoppen"))
-                            .disabled(none)
-                            .on_click(Msg::Stop),
-                    )
-                    .child(
-                        button("restart")
-                            .small()
-                            .label(self.tr("Restart", "Neu starten"))
-                            .disabled(none)
-                            .on_click(Msg::Restart),
-                    )
-                    .child(
-                        input("root")
-                            .placeholder(self.tr(
-                                "Folder to search for projects",
-                                "Ordner, in dem Projekte gesucht werden",
-                            ))
-                            .value(self.root_input.clone())
-                            .on_change(Msg::RootInput),
-                    )
-                    .child(
-                        button("pick-root")
-                            .small()
-                            .label(self.tr("Choose folder…", "Ordner wählen…"))
+                panel().flat(flat).child(
+                    action_bar("servers-bar")
+                        .child(
+                            icon_button("start", "play", self.tr("Start", "Starten"))
+                                .primary()
+                                .disabled(none)
+                                .on_click(Msg::Start),
+                        )
+                        .child(
+                            icon_button("stop", "square", self.tr("Stop", "Stoppen"))
+                                .disabled(none)
+                                .on_click(Msg::Stop),
+                        )
+                        .child(
+                            icon_button("restart", "rotate-cw", self.tr("Restart", "Neu starten"))
+                                .disabled(none)
+                                .on_click(Msg::Restart),
+                        )
+                        .child(
+                            icon_button(
+                                "pick-root",
+                                "folder-open",
+                                self.tr("Choose folder…", "Ordner wählen…"),
+                            )
                             .on_click(Msg::PickRoot),
-                    )
-                    .child(
-                        button("add-root")
-                            .small()
-                            .label(self.tr("Add and search", "Hinzufügen und suchen"))
+                        )
+                        .child(
+                            icon_button(
+                                "add-root",
+                                "folder-plus",
+                                self.tr("Add and search", "Hinzufügen und suchen"),
+                            )
                             .on_click(Msg::AddRoot),
-                    )
-                    .child(
-                        button("new-group")
-                            .small()
-                            .label(self.tr("New group…", "Neue Gruppe…"))
+                        )
+                        .child(
+                            icon_button(
+                                "new-group",
+                                "folder-tree",
+                                self.tr("New group…", "Neue Gruppe…"),
+                            )
                             .on_click(Msg::NewGroup),
-                    )
-                    .child(
-                        button("settings")
-                            .small()
-                            .ghost()
-                            .label(self.tr("Settings…", "Einstellungen…"))
-                            .on_click(Msg::OpenSettings),
-                    ),
+                        )
+                        .child(
+                            input("root")
+                                .prefix("folder-search")
+                                .placeholder(self.tr(
+                                    "Folder to search for projects",
+                                    "Ordner, in dem Projekte gesucht werden",
+                                ))
+                                .value(self.root_input.clone())
+                                .on_change(Msg::RootInput),
+                        ),
+                ),
             )
             .child(
-                div().h(px(220.)).child(
+                panel().flat(flat).id("drop").gap(px(8.)).flex_1().min_h_0().on_drop_files(Msg::Dropped).child(
+                div().flex_1().min_h_0().child(
                     table("servers")
                         .columns([
                             self.tr("Server", "Server"),
@@ -1126,17 +1214,11 @@ impl Dotnets {
                         .selected(self.selected.clone())
                         .on_select(Msg::Select)
                         .menu(menu, Msg::Menu),
-                ),
-            )
-            .child(
-                text(self.tr(
+                ))
+                .child(text(self.tr(
                     "Open a server or group from the sidebar. Drop a folder here to look for projects in it.",
                     "Öffne einen Server oder eine Gruppe in der Seitenleiste. Ziehe einen Ordner hierher, um darin nach Projekten zu suchen.",
-                ))
-                .id("drop")
-                .p(px(8.))
-                .border(px(1.))
-                .on_drop_files(Msg::Dropped),
+                ))),
             )
     }
 
@@ -1167,46 +1249,6 @@ impl Dotnets {
                     Dialog::new(self.tr("New group", "Neue Gruppe"), Msg::Close, body)
                         .ok(self.tr("Create", "Anlegen"), Msg::GroupSave),
                 )
-            }
-            Ask::Settings => {
-                let field = |id: &str, label: String, value: String, field: Field| {
-                    v_flex().gap(px(4.)).child(text(label)).child(
-                        input(id)
-                            .value(value)
-                            .on_change(move |t| Msg::Field(field, t)),
-                    )
-                };
-                let body = v_flex()
-                    .gap(px(8.))
-                    .child(field(
-                        "dotnet",
-                        self.tr(
-                            "dotnet program (empty: from the PATH)",
-                            "dotnet-Programm (leer: aus dem PATH)",
-                        ),
-                        self.data.dotnet.clone().unwrap_or_default(),
-                        Field::Dotnet,
-                    ))
-                    .child(field(
-                        "lines",
-                        self.tr("Lines of output kept", "Zeilen Ausgabe, die bleiben"),
-                        self.data.max_lines().to_string(),
-                        Field::Lines,
-                    ))
-                    .child(field(
-                        "grace",
-                        self.tr(
-                            "Seconds to stop a server",
-                            "Sekunden zum Stoppen eines Servers",
-                        ),
-                        self.data.grace().as_secs().to_string(),
-                        Field::Grace,
-                    ));
-                Some(Dialog::new(
-                    self.tr("Settings", "Einstellungen"),
-                    Msg::Close,
-                    body,
-                ))
             }
         }
     }
@@ -1250,7 +1292,6 @@ mod tests {
         });
         plugin.sync_servers();
         plugin.selected = vec!["/s/a.csproj".into()];
-        plugin.ask = Some(Ask::Settings);
         // Drawing needs no process; the SDK turns these into the tree.
         let _ = (plugin.view("servers"), plugin.dialog(), plugin.pages());
         assert_eq!(plugin.targets(None), [PathBuf::from("/s/a.csproj")]);
@@ -1303,5 +1344,66 @@ mod tests {
             register["pages"][1]["action"]["command"],
             "start:/s/Api/Api.csproj"
         );
+        assert_eq!(register["overview"][0]["id"], "overview");
+        assert_eq!(register["overview"][0]["detail"], "0 laufen");
+    }
+
+    /// Keel says a section was folded; the plugin keeps it and registers it so.
+    #[test]
+    fn keeps_a_folded_section_and_says_so() {
+        let data = json!({"servers": [{"path": "/s/Api/Api.csproj", "root": "/s"}]});
+        let input = format!(
+            "{}\n{}\n{}\n",
+            json!({"type": "hello", "protocol": "1.2", "language": "en"}),
+            json!({"type": "ready", "data": data}),
+            json!({"type": "section", "section": ".NET", "collapsed": true}),
+        );
+        let mut out = Vec::new();
+        run_on(
+            Dotnets::new(),
+            std::io::Cursor::new(input.into_bytes()),
+            &mut out,
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let last = text.lines().rfind(|l| l.contains("\"register\"")).unwrap();
+        let register: Value = serde_json::from_str(last).unwrap();
+        assert_eq!(register["pages"][1]["section_collapsed"], true);
+        let saved = text.lines().rfind(|l| l.contains("\"save\"")).unwrap();
+        let saved: Value = serde_json::from_str(saved).unwrap();
+        assert_eq!(saved["data"]["folded_sections"], json!([".NET"]));
+    }
+
+    /// Settings are on Keel's settings page; a change comes as a message.
+    #[test]
+    fn takes_its_settings_from_keels_settings_page() {
+        let input = format!(
+            "{}\n{}\n{}\n{}\n",
+            json!({"type": "hello", "protocol": "1.2", "language": "en"}),
+            json!({"type": "ready", "data": json!({})}),
+            json!({"type": "setting", "id": "grace", "value": 12.0}),
+            json!({"type": "setting", "id": "dotnet", "value": " /opt/dotnet "}),
+        );
+        let mut out = Vec::new();
+        run_on(
+            Dotnets::new(),
+            std::io::Cursor::new(input.into_bytes()),
+            &mut out,
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let first = text.lines().find(|l| l.contains("\"register\"")).unwrap();
+        let first: Value = serde_json::from_str(first).unwrap();
+        let ids: Vec<&str> = first["settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["dotnet", "lines", "grace"]);
+        let saved = text.lines().rfind(|l| l.contains("\"save\"")).unwrap();
+        let saved: Value = serde_json::from_str(saved).unwrap();
+        assert_eq!(saved["data"]["stop_grace"], 12);
+        assert_eq!(saved["data"]["dotnet"], "/opt/dotnet");
     }
 }
