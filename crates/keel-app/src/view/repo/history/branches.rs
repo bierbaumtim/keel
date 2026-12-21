@@ -99,7 +99,7 @@ impl RepoView {
                     .text_color(cx.theme().muted_foreground)
                     .child(format!("{} · {}", reference.author, age(reference.time))),
             )
-            .children((!reference.head).then(|| {
+            .children((!reference.head && !self.remote).then(|| {
                 let (full, name) = (reference.full.clone(), reference.name.clone());
                 self.xsmall(("merge", index), "Merge…".into())
                     .icon(icon(Lucide::GitMerge))
@@ -107,7 +107,7 @@ impl RepoView {
                         this.open_merge(full.clone(), name.clone(), cx);
                     }))
             }))
-            .children((!reference.head).then(|| {
+            .children((!reference.head && !self.remote).then(|| {
                 let (full, name) = (reference.full.clone(), reference.name.clone());
                 self.xsmall(("rebase", index), "Rebase".into())
                     .icon(icon(Lucide::GitCompareArrows))
@@ -116,35 +116,35 @@ impl RepoView {
                         cx.notify();
                     }))
             }))
-            .children((!reference.head).then(|| {
+            .children((!reference.head && !self.remote).then(|| {
                 self.xsmall(("switch", index), t!("switch").into())
                     .icon(icon(Lucide::GitBranch))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.run(Action::Switch(target.clone()), cx);
                     }))
             }))
-            .child(
+            .children((!self.remote).then(|| {
                 self.xsmall(("branch-from", index), t!("new_from_here").into())
                     .icon(icon(Lucide::GitBranchPlus))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.ask(Purpose::Branch(start.clone()), window, cx);
-                    })),
-            )
-            .children(local.then(|| {
+                    }))
+            }))
+            .children((local && !self.remote).then(|| {
                 self.xsmall(("rename", index), t!("rename").into())
                     .icon(icon(Lucide::Pencil))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.ask(Purpose::Rename(rename.clone()), window, cx);
                     }))
             }))
-            .children(local.then(|| {
+            .children((local && !self.remote).then(|| {
                 self.xsmall(("upstream", index), "Upstream".into())
                     .icon(icon(Lucide::Link))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.ask(Purpose::Upstream(up.clone()), window, cx);
                     }))
             }))
-            .children((local && !reference.head).then(|| {
+            .children((local && !reference.head && !self.remote).then(|| {
                 self.xsmall(("delete", index), t!("delete").into())
                     .icon(icon(Lucide::Trash))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -190,13 +190,13 @@ impl RepoView {
             .child(
                 h_flex()
                     .gap_2()
-                    .child(
+                    .children((!self.remote).then(|| {
                         self.xsmall("new-branch", t!("new_branch").into())
                             .icon(icon(Lucide::GitBranchPlus))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.ask(Purpose::Branch("HEAD".into()), window, cx);
-                            })),
-                    )
+                            }))
+                    }))
                     .child(
                         div()
                             .text_sm()

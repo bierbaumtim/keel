@@ -32,7 +32,7 @@ Only `keel-app` depends on UI crates. `keel-app` does not depend on `keel-dotnet
 
 ## Safety rules
 
-- Removing a repository or project from Keel must not delete files on disk.
+- Removing a repository or project from Keel must not delete files on disk, with one exception: the cache Keel itself made of a remote repository (a bare folder below its own `remote` folder, `remote::is_ours`).
 - Scanning only reads files. Building or starting a project runs its code, so it happens only on an explicit user action.
 - Run git through `keel_git::Git`, with arguments as a list, never through a shell. Reject names from outside that start with `-`.
 - Parse only machine-readable git output (`--porcelain`, `-z`, `--format`), never translated messages.

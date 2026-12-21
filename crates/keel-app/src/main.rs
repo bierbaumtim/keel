@@ -9,6 +9,7 @@ mod config;
 mod model;
 mod plugin;
 mod redact;
+mod remote;
 mod view;
 
 rust_i18n::i18n!("locales", fallback = "en");

@@ -2,7 +2,7 @@
 
 use super::style::OffIf as _;
 use crate::view::style::clickable;
-use crate::view::style::{Lucide, icon};
+use crate::view::style::{Lucide, icon, loading};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -20,8 +20,12 @@ use super::Keel;
 use super::modal::{action, frame};
 use super::shell::Tab;
 use crate::config::RepoEntry;
+use crate::remote::{Refused, cache_path};
 
 pub struct CloneDialog {
+    /// Adds a read-only cache of a repository that stays where it is, instead of
+    /// a clone in a folder.
+    remote: bool,
     url: Entity<InputState>,
     /// The folder the clone is put into.
     folder: Entity<InputState>,
@@ -29,6 +33,22 @@ pub struct CloneDialog {
     name: Entity<InputState>,
     cancel: Option<Arc<AtomicBool>>,
     error: String,
+}
+
+/// Clones `url` as a cache at `target`, or finds it there already. Whether it
+/// holds no file contents is told too: not every server can filter.
+fn add_cache(
+    git: &keel_git::Git,
+    url: &str,
+    target: &std::path::Path,
+) -> Result<(PathBuf, bool), String> {
+    let path = if keel_git::is_cache(target) {
+        keel_git::normalize(target)
+    } else {
+        git.clone_bare_cache(url, target)?
+    };
+    let partial = git.cache_is_partial(&path);
+    Ok((path, partial))
 }
 
 /// `keel` for `git@host:team/keel.git` or `https://host/team/keel/`.
@@ -41,8 +61,22 @@ pub fn folder_name(url: &str) -> String {
 
 impl Keel {
     pub(super) fn open_clone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_clone_dialog(false, window, cx);
+    }
+
+    pub(super) fn open_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_clone_dialog(true, window, cx);
+    }
+
+    /// Where the caches of remote repositories live: beside the settings.
+    pub(super) fn cache_root(&self) -> Option<PathBuf> {
+        Some(self.config_path.as_ref()?.with_file_name("remote"))
+    }
+
+    fn open_clone_dialog(&mut self, remote: bool, window: &mut Window, cx: &mut Context<Self>) {
         let url = cx.new(|cx| InputState::new(window, cx));
         self.clone = Some(CloneDialog {
+            remote,
             url,
             folder: cx.new(|cx| InputState::new(window, cx)),
             name: cx.new(|cx| InputState::new(window, cx)),
@@ -142,6 +176,7 @@ impl Keel {
         let Some(git) = self.git().cloned() else {
             return;
         };
+        let cache_root = self.cache_root();
         let Some(dialog) = &mut self.clone else {
             return;
         };
@@ -154,10 +189,34 @@ impl Keel {
         if name.is_empty() {
             name = folder_name(&url);
         }
-        if url.is_empty() || !folder.is_dir() {
+        let remote = dialog.remote;
+        let (folder, name) = if remote {
+            let target = cache_root
+                .ok_or(Refused::Address)
+                .and_then(|root| cache_path(&root, &url));
+            match target {
+                Ok(target) => (target.parent().map(PathBuf::from).unwrap_or_default(), {
+                    target
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned()
+                }),
+                Err(refused) => {
+                    dialog.error = match refused {
+                        Refused::Address => t!("remote_needs"),
+                        Refused::Credentials => t!("remote_credentials"),
+                    }
+                    .into();
+                    return cx.notify();
+                }
+            }
+        } else if url.is_empty() || !folder.is_dir() {
             dialog.error = t!("clone_needs").into();
             return cx.notify();
-        }
+        } else {
+            (folder, name)
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         dialog.cancel = Some(cancel.clone());
         let over = cancel.clone();
@@ -167,7 +226,13 @@ impl Keel {
             .with_asker(self.prompts.asker(cancel));
         let (sender, receiver) = async_channel::bounded(1);
         thread::spawn(move || {
-            drop(sender.send_blocking(git.clone_repository(&url, &folder, &name)));
+            let result = if remote {
+                add_cache(&git, &url, &folder.join(&name))
+            } else {
+                git.clone_repository(&url, &folder, &name)
+                    .map(|path| (path, true))
+            };
+            drop(sender.send_blocking(result));
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(result) = receiver.recv().await else {
@@ -176,11 +241,15 @@ impl Keel {
             this.update_in(cx, |this, window, cx| {
                 this.prompts.end(&over);
                 match result {
-                    Ok(path) => {
+                    Ok((path, partial)) => {
                         this.clone = None;
                         let repo = path.display().to_string();
                         this.toasts
                             .push(Notification::success(t!("cloned", repo = repo)));
+                        if !partial {
+                            this.toasts
+                                .push(Notification::warning(t!("remote_not_partial")));
+                        }
                         this.add_and_open(path, window, cx);
                     }
                     Err(error) => {
@@ -222,8 +291,14 @@ impl Keel {
         let body = v_flex()
             .gap_3()
             .child(field(t!("clone_url").into(), &dialog.url))
-            .child(field(t!("clone_folder").into(), &dialog.folder))
-            .child(
+            .children(dialog.remote.then(|| {
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!("remote_hint").to_string())
+            }))
+            .children((!dialog.remote).then(|| field(t!("clone_folder").into(), &dialog.folder)))
+            .children((!dialog.remote).then(|| {
                 h_flex().child(
                     clickable("clone-pick")
                         .icon(icon(Lucide::FolderOpen))
@@ -232,9 +307,9 @@ impl Keel {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.pick_clone_folder(window, cx);
                         })),
-                ),
-            )
-            .child(field(t!("clone_name").into(), &dialog.name))
+                )
+            }))
+            .children((!dialog.remote).then(|| field(t!("clone_name").into(), &dialog.name)))
             .children((!dialog.error.is_empty()).then(|| {
                 div()
                     .id("clone-error")
@@ -244,7 +319,7 @@ impl Keel {
                     .text_color(cx.theme().danger)
                     .child(dialog.error.clone())
             }))
-            .children(running.then(|| t!("running").to_string()));
+            .children(running.then(|| loading(t!("running")).into_any_element()));
         let actions = vec![
             action(
                 Button::new("clone-cancel").label(t!("cancel").to_string()),
@@ -256,13 +331,20 @@ impl Keel {
                 Button::new("clone-run")
                     .icon(icon(Lucide::Download))
                     .primary()
-                    .label("Clone"),
+                    .label(match dialog.remote {
+                        true => t!("remote_add").to_string(),
+                        false => "Clone".to_string(),
+                    }),
                 running || self.git().is_none(),
                 |this: &mut Self, window, cx| this.run_clone(window, cx),
                 cx,
             ),
         ];
-        let title = t!("clone_title").into();
+        let title = match dialog.remote {
+            true => t!("remote_title"),
+            false => t!("clone_title"),
+        }
+        .into();
         let cancel = |this: &mut Self, cx: &mut Context<Self>| this.cancel_clone(cx);
         frame(frame_of, title, body, actions, cancel, cx).w(px(560.))
     }

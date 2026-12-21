@@ -62,10 +62,13 @@ impl RepoView {
         self.file = Some(path.clone());
         self.content_generation += 1;
         let generation = self.content_generation;
-        let (git, repo) = (self.git.clone(), self.path.clone());
+        let (git, repo, remote) = (self.git.clone(), self.path.clone(), self.remote);
         background(
             cx,
-            move || viewer::load_file(&git, &repo, &path),
+            move || match remote {
+                true => viewer::load_blob(&git, &repo, "HEAD", &path),
+                false => viewer::load_file(&git, &repo, &path),
+            },
             move |this, content, cx| {
                 if this.content_generation == generation {
                     this.show(content, cx);
@@ -170,6 +173,20 @@ impl RepoView {
 
     /// Which folders are checked out, and the way to change that.
     fn sparse_bar(&self, cx: &mut Context<Self>) -> Div {
+        if self.remote {
+            return h_flex()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t!("remote_files_note").to_string()),
+                )
+                .child(self.view_toggle(cx));
+        }
         let folders = self.sparse_folders();
         let note = folders.as_ref().map(|folders| {
             t!(

@@ -2,6 +2,7 @@
 
 mod actions;
 mod askpass;
+mod cache;
 mod conflict;
 mod env;
 mod extra;
@@ -22,6 +23,7 @@ mod work;
 
 pub use actions::{Action, Outcome, PullMode, Skip};
 pub use askpass::{Asker, Question, askpass_program};
+pub use cache::is_cache;
 pub use conflict::{Choice, Part, has_conflict_markers, parse_conflicts, resolve};
 pub use extra::{BlameLine, IGNORED_REVS, Submodule, SubmoduleState, Worktree};
 pub use forge::{ReleaseText, TextSource};

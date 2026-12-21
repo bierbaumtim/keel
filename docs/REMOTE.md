@@ -79,14 +79,28 @@ and `--` before the host so a host cannot be an option.
 ## Plan
 
 1. (done) `clone_bare_cache` + test.
-2. `fetch_cache(path)` refresh; `RemoteRepo { url, kind, cache }` in settings
-   (url only, no credentials); cache path from a sanitised host/owner/repo.
-3. keel-app: "Add remote repository" dialog (URL; optional `gh repo list` picker);
-   repo view opens the cache with working-tree panels hidden and write actions
-   refused; a refresh button and "last fetched" label.
-4. File tree and blame at a ref via `ls-tree`/`blame <rev>` (the local explorer
-   reads the disk; it needs a revision-based source, the main refactor).
-5. SSH via option 2, then option 1 if wanted.
+2. (done) `fetch_cache`, `tree_files`, `Git::cache()`, bare-aware `inspect`/`snapshot`.
+   No settings entry: a repository is a cache when its folder is bare
+   (`keel_git::is_cache`, files only); the address lives in the clone's own
+   config, so Keel stores nothing twice. Cache folder from `remote::cache_path`.
+3. (done) "Add remote repository" (sidebar button, command palette). It is the clone
+   dialog with only the address, so login questions, cancel and the spinner are the
+   ones of a clone. The page shows History, Files, Branches, Tags; Fetch refreshes
+   and says when it last did.
+4. (done, files at `HEAD` only) The explorer lists `ls-tree` and opens `cat-file`
+   of `HEAD:<path>`. Blame, file history and commit diffs already took a revision.
+   Still open: choosing another branch or tag for the file tree.
+5. SSH via option 2 works already (`ssh://` and `git@host:path` addresses are
+   cached like any other). Option 1 (git over `ssh` per read) is not built.
+
+## How reads work
+
+`Git::cache()` marks a runner: its reads run like network commands (askpass, the
+network time limit) because git fetches missing file contents while a diff, file
+or blame runs. Writing is refused twice: `RepoView::act` (every action of the page,
+`run` excepted) and `Git::perform` (`Skip::ReadOnly`; only a fetch is done, as
+`fetch_cache`). Removing a remote repository from Keel deletes its cache folder,
+and only that, only below Keel's own `remote` folder.
 
 ## Risks / open questions
 

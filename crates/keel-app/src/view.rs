@@ -801,6 +801,17 @@ impl Keel {
         for path in &removed {
             self.close_repo_tab(path, window, cx);
         }
+        // The one thing deleted: the copy Keel made of a remote repository.
+        if let Some(root) = self.cache_root() {
+            for path in removed
+                .iter()
+                .filter(|path| crate::remote::is_ours(&root, path))
+            {
+                if let Err(error) = std::fs::remove_dir_all(path) {
+                    self.notice = Some(error.to_string());
+                }
+            }
+        }
         self.rows.retain(|row| !row.checked || row.busy());
         // A scan folder none of whose repositories is left is forgotten.
         let rows = &self.rows;

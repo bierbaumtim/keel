@@ -1376,3 +1376,33 @@ quit:
 plugin_shortcut:
   en: "The keys %{keys} are taken or need Cmd or Ctrl."
   de: "Die Tasten %{keys} sind belegt oder brauchen Cmd oder Strg."
+remote_read_only:
+  en: "This is a copy of a repository somewhere else. It can only be read."
+  de: "Das ist eine Kopie eines Repositorys an anderer Stelle. Es kann nur gelesen werden."
+remote_files_note:
+  en: "Files of the default branch"
+  de: "Dateien des Standard-Branches"
+skip_read_only:
+  en: "only read, a copy of a remote repository"
+  de: "nur lesbar, Kopie eines entfernten Repositorys"
+add_remote_action:
+  en: "Add remote repository…"
+  de: "Entferntes Repository hinzufügen …"
+remote_title:
+  en: "Add a remote repository"
+  de: "Entferntes Repository hinzufügen"
+remote_hint:
+  en: "Keel keeps a copy of the history and loads file contents when you open them. Nothing is checked out and nothing can be changed. Logins are asked for like for a clone."
+  de: "Keel behält eine Kopie der Historie und lädt Dateiinhalte, wenn du sie öffnest. Nichts wird ausgecheckt und nichts kann geändert werden. Anmeldungen werden wie beim Klonen erfragt."
+remote_add:
+  en: "Add"
+  de: "Hinzufügen"
+remote_needs:
+  en: "An address of a repository is needed, like https://host/owner/repo or git@host:owner/repo."
+  de: "Die Adresse eines Repositorys wird gebraucht, etwa https://host/owner/repo oder git@host:owner/repo."
+remote_credentials:
+  en: "Leave user name, password and token out of the address. Keel stores no credentials; git asks for them, or uses its credential helper or the SSH agent."
+  de: "Benutzername, Passwort und Token gehören nicht in die Adresse. Keel speichert keine Zugangsdaten; git fragt danach oder nutzt seinen Credential-Helper oder den SSH-Agent."
+remote_not_partial:
+  en: "The server cannot send history without file contents, so everything was copied. This may take a lot of disk space."
+  de: "Der Server kann die Historie nicht ohne Dateiinhalte senden, daher wurde alles kopiert. Das kann viel Speicherplatz brauchen."

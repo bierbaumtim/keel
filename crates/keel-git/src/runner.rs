@@ -100,6 +100,9 @@ pub struct Git {
     locks: Arc<Locks>,
     /// Seconds, shared by all clones; 0 is [`NETWORK_TIMEOUT`].
     network: Arc<AtomicU64>,
+    /// Reads a cache of a remote repository: git may fetch file contents while it
+    /// runs, so every read may ask for a login and may take as long as a fetch.
+    cache: bool,
 }
 
 #[derive(Default)]
@@ -155,6 +158,14 @@ impl Git {
 
     pub(crate) fn can_cancel(&self) -> bool {
         self.cancel.is_some()
+    }
+
+    /// A runner for the cache of a remote repository ([`Git::clone_bare_cache`]).
+    pub fn cache(&self) -> Self {
+        Self {
+            cache: true,
+            ..self.clone()
+        }
     }
 
     /// A runner that asks for SSH and GPG key passphrases instead of refusing them.
@@ -255,6 +266,14 @@ impl Git {
         env: &[(String, String)],
         timeout: Duration,
     ) -> Result<GitOutput, GitError> {
+        if self.cache {
+            let env: Vec<(&str, &OsStr)> = env
+                .iter()
+                .map(|(name, value)| (name.as_str(), OsStr::new(value)))
+                .collect();
+            let args: Vec<&OsStr> = args.iter().map(AsRef::as_ref).collect();
+            return self.remote_with_os(repo, &args, input, &env, self.network_timeout());
+        }
         let mut command = self.command(Some(repo), args);
         command.envs(env.iter().map(|(name, value)| (name, value)));
         self.exec_asking(command, input, timeout, None)
@@ -265,6 +284,17 @@ impl Git {
         &self,
         repo: &Path,
         args: &[&str],
+        input: Option<Vec<u8>>,
+        env: &[(&str, &OsStr)],
+        timeout: Duration,
+    ) -> Result<GitOutput, GitError> {
+        self.remote_with_os(repo, args, input, env, timeout)
+    }
+
+    fn remote_with_os(
+        &self,
+        repo: &Path,
+        args: &[impl AsRef<OsStr>],
         input: Option<Vec<u8>>,
         env: &[(&str, &OsStr)],
         timeout: Duration,

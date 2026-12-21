@@ -209,63 +209,88 @@ impl RepoView {
             .unwrap_or_default();
         let button =
             |id: &'static str, label: String| clickable(id).small().label(label).off_if(self.busy);
-        Toolbar::new("repo-bar")
+        let bar = Toolbar::new("repo-bar")
             .with_size(Size::Small)
             .p_0()
             .min_h_8()
-            .content(branch)
-            .contents((ahead > 0).then(|| {
-                div()
-                    .text_color(tone(Tone::Good, cx))
-                    .child(format!("↑{ahead}"))
-                    .into_any_element()
-            }))
-            .contents((behind > 0).then(|| {
-                div()
-                    .text_color(tone(Tone::Bad, cx))
-                    .child(format!("↓{behind}"))
-                    .into_any_element()
-            }))
-            .content(div().flex_1())
-            .contents(self.busy.then(|| loading(t!("running")).into_any_element()))
-            .child(
-                button("repo-fetch", t!("fetch").into())
-                    .icon(icon(Lucide::CloudDownload))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let prune = this.prune;
-                        this.run(Action::Fetch { prune }, cx)
-                    })),
-            )
-            .content(
-                Badge::new()
-                    .count(behind as usize)
-                    .child(self.pull_button(cx)),
-            )
-            .content(
-                Badge::new().count(ahead as usize).child(
-                    button("repo-push", t!("push").into())
-                        .icon(icon(Lucide::ArrowUpFromLine))
+            .content(branch);
+        if self.remote {
+            let fetched = status
+                .is_some()
+                .then(|| self.state.as_ref()?.snapshot.as_ref().ok()?.last_fetch)
+                .flatten()
+                .map(|time| format!("{}: {}", t!("last_fetch"), crate::view::render::age(time)));
+            return bar
+                .content(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(fetched.unwrap_or_default()),
+                )
+                .content(div().flex_1())
+                .contents(self.busy.then(|| loading(t!("running")).into_any_element()))
+                .child(
+                    button("repo-fetch", t!("fetch").into())
+                        .icon(icon(Lucide::CloudDownload))
                         .primary()
-                        .on_click(cx.listener(|this, _, _, cx| this.push(false, cx))),
-                ),
-            )
-            .child(
-                button("repo-force-push", t!("force_push").into())
-                    .icon(icon(Lucide::CloudUpload))
-                    .ghost()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.confirm = Some(Confirm::ForcePush);
-                        cx.notify();
-                    })),
-            )
-            .child(open_folder("repo-open-folder", self.path.clone()))
-            .child(
-                clickable("repo-refresh")
-                    .icon(icon(Lucide::RefreshCw))
-                    .small()
-                    .label(t!("refresh").to_string())
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-            )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let prune = this.prune;
+                            this.run(Action::Fetch { prune }, cx)
+                        })),
+                );
+        }
+        bar.contents((ahead > 0).then(|| {
+            div()
+                .text_color(tone(Tone::Good, cx))
+                .child(format!("↑{ahead}"))
+                .into_any_element()
+        }))
+        .contents((behind > 0).then(|| {
+            div()
+                .text_color(tone(Tone::Bad, cx))
+                .child(format!("↓{behind}"))
+                .into_any_element()
+        }))
+        .content(div().flex_1())
+        .contents(self.busy.then(|| loading(t!("running")).into_any_element()))
+        .child(
+            button("repo-fetch", t!("fetch").into())
+                .icon(icon(Lucide::CloudDownload))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let prune = this.prune;
+                    this.run(Action::Fetch { prune }, cx)
+                })),
+        )
+        .content(
+            Badge::new()
+                .count(behind as usize)
+                .child(self.pull_button(cx)),
+        )
+        .content(
+            Badge::new().count(ahead as usize).child(
+                button("repo-push", t!("push").into())
+                    .icon(icon(Lucide::ArrowUpFromLine))
+                    .primary()
+                    .on_click(cx.listener(|this, _, _, cx| this.push(false, cx))),
+            ),
+        )
+        .child(
+            button("repo-force-push", t!("force_push").into())
+                .icon(icon(Lucide::CloudUpload))
+                .ghost()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.confirm = Some(Confirm::ForcePush);
+                    cx.notify();
+                })),
+        )
+        .child(open_folder("repo-open-folder", self.path.clone()))
+        .child(
+            clickable("repo-refresh")
+                .icon(icon(Lucide::RefreshCw))
+                .small()
+                .label(t!("refresh").to_string())
+                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+        )
     }
 
     /// Pull with the default mode; the arrow offers each mode once.

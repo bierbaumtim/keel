@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use keel_git::{Action, Outcome, SubmoduleState};
 
 mod common;
@@ -215,4 +217,52 @@ fn caches_a_remote_as_a_bare_clone_without_blobs() {
             .is_err()
     );
     assert!(!f.root.join("bad").exists());
+}
+
+#[test]
+fn reads_a_cache_and_never_changes_it() {
+    let f = Fixture::new("readcache");
+    let (origin, _) = f.origin_and_clone();
+    f.git(&origin, &["config", "uploadpack.allowFilter", "true"]);
+    std::fs::create_dir(origin.join("src")).unwrap();
+    f.commit(&origin, "src/main.rs", "fn main() {}");
+    let git = f.runner().cache();
+    let url = format!("file://{}", origin.display());
+    let cache = f.root.join("cache");
+    git.clone_bare_cache(&url, &cache).unwrap();
+    assert!(keel_git::is_cache(&cache) && !keel_git::is_cache(&origin));
+    assert!(git.cache_is_partial(&cache));
+
+    // The overview and the page read it like any repository.
+    let snapshot = git.snapshot(&cache).unwrap();
+    assert_eq!(snapshot.status.head, keel_git::Head::Branch("main".into()));
+    assert_eq!(snapshot.branches, ["main"]);
+    assert!(snapshot.last_fetch.is_some());
+    let now = git.inspect(&cache);
+    assert!(now.snapshot.is_ok() && now.changes.unwrap().is_empty());
+    assert!(now.references.unwrap().iter().any(|r| r.name == "main"));
+
+    // Files come from the tree, their contents are fetched when asked for.
+    let files = git.tree_files(&cache, "HEAD").unwrap();
+    assert_eq!(files, [PathBuf::from("file"), PathBuf::from("src/main.rs")]);
+    assert!(git.tree_files(&cache, "--all").is_err());
+    let blob = git.blob(&cache, "HEAD", "src/main.rs".as_ref()).unwrap();
+    assert_eq!(blob.as_deref(), Some(b"fn main() {}".as_slice()));
+
+    // Blame and the changes of a commit need file contents, fetched on demand.
+    let (lines, _) = git.blame(&cache, "src/main.rs".as_ref(), None).unwrap();
+    assert_eq!(lines.len(), 1);
+    let head = f.git(&cache, &["rev-parse", "HEAD"]);
+    let changes = git.revision_changes(&cache, None, &head).unwrap();
+    assert_eq!(changes.len(), 1);
+
+    // New commits arrive with a fetch; writing is refused.
+    f.commit(&origin, "later", "two");
+    let outcome = git.perform(&cache, &Action::Fetch { prune: true });
+    assert!(matches!(outcome, Outcome::Done(_)), "{outcome:?}");
+    assert_eq!(f.git(&cache, &["log", "--format=%s", "-1"]), "two");
+    assert_eq!(
+        git.perform(&cache, &Action::Switch("main".into())),
+        Outcome::Skipped(keel_git::Skip::ReadOnly)
+    );
 }

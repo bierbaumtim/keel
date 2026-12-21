@@ -27,7 +27,11 @@ impl RepoEntry {
 
     pub fn name(&self) -> String {
         match self.path.file_name() {
-            Some(name) => name.to_string_lossy().into_owned(),
+            // The copy of a remote repository is called `repo.git`.
+            Some(name) => {
+                let name = name.to_string_lossy();
+                name.strip_suffix(".git").unwrap_or(&name).to_owned()
+            }
             None => self.path.display().to_string(),
         }
     }

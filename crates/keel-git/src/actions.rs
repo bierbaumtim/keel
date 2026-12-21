@@ -43,6 +43,8 @@ pub enum Skip {
     /// Several remotes have the branch and none of them is `origin`.
     AmbiguousBranch,
     InvalidBranchName,
+    /// The repository is a cache of a remote one, which is only read.
+    ReadOnly,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +104,15 @@ fn finish(output: GitOutput) -> Outcome {
 
 impl Git {
     pub fn perform(&self, repo: &Path, action: &Action) -> Outcome {
+        if crate::cache::is_cache(repo) {
+            return match action {
+                Action::Fetch { .. } => match self.fetch_cache(repo) {
+                    Ok(text) => Outcome::Done(text),
+                    Err(error) => Outcome::Failed(error),
+                },
+                _ => Outcome::Skipped(Skip::ReadOnly),
+            };
+        }
         let _lock = self.lock(repo);
         let result = match action {
             Action::Fetch { prune } => self.fetch_all(repo, *prune),

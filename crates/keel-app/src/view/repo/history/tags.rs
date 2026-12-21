@@ -107,22 +107,22 @@ impl RepoView {
             .child(div().font_weight(FontWeight::BOLD).child(tag.name.clone()))
             .child(div().flex_1())
             .child(tabs)
-            .child(
+            .children((!self.remote).then(|| {
                 self.button("push-tag", t!("push").into())
                     .icon(icon(Lucide::ArrowUpFromLine))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let name = push.clone();
                         this.act(cx, move |git, repo| git.push_tag(repo, &name), |_, _, _| {});
-                    })),
-            )
-            .child(
+                    }))
+            }))
+            .children((!self.remote).then(|| {
                 self.button("delete-tag", t!("delete").into())
                     .icon(icon(Lucide::Trash))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.confirm = Some(Confirm::DeleteTag(delete.clone()));
                         cx.notify();
-                    })),
-            );
+                    }))
+            }));
         let body = match selected {
             0 => self.release_notes(&tag.name, release, cx),
             _ => self.release_list(&tag.name, release, cx),
@@ -365,13 +365,13 @@ impl RepoView {
             .with_size(Size::XSmall)
             .p_0()
             .min_h_7()
-            .child(
+            .children((!self.remote).then(|| {
                 self.xsmall("new-tag", t!("new_tag").into())
                     .icon(icon(Lucide::TagPlus))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.ask(Purpose::Tag("HEAD".into()), window, cx);
-                    })),
-            )
+                    }))
+            }))
             .child(
                 clickable("releases")
                     .icon(icon(Lucide::RefreshCw))

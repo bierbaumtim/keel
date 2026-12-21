@@ -5,7 +5,7 @@ use gpui_kit::*;
 use keel_git::{Action, Area, Kind, RefKind};
 
 use super::history::PAGE;
-use super::history::{PAGES, Page};
+use super::history::Page;
 use super::render::Entry;
 use super::tree::Node;
 use super::{RepoModal, RepoView};
@@ -67,7 +67,7 @@ impl RepoView {
     }
 
     pub(in crate::view) fn go_to_page(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(page) = PAGES.get(index) {
+        if let Some(page) = self.pages().get(index) {
             self.show_page(*page, cx);
         }
     }

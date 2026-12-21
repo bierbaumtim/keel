@@ -568,7 +568,7 @@ impl RepoView {
 
     /// Titles of the pages, in the order of [`PAGES`].
     pub(super) fn page_labels(&self) -> Vec<String> {
-        [
+        let labels = [
             t!("page_changes", n = self.changes().len()),
             t!("page_history"),
             t!("page_files"),
@@ -579,13 +579,28 @@ impl RepoView {
             t!("page_worktrees", n = self.worktrees().len()),
             t!("page_submodules", n = self.submodules().len()),
             t!("page_reflog"),
-        ]
-        .map(|label| label.to_string())
-        .to_vec()
+        ];
+        let pages = self.pages();
+        PAGES
+            .iter()
+            .zip(labels)
+            .filter(|(page, _)| pages.contains(page))
+            .map(|(_, label)| label.to_string())
+            .collect()
+    }
+
+    /// The pages shown. A cache of a remote repository has no working tree, so
+    /// nothing that is about one.
+    pub(super) fn pages(&self) -> Vec<Page> {
+        match self.remote {
+            true => vec![Page::History, Page::Files, Page::Branches, Page::Tags],
+            false => PAGES.to_vec(),
+        }
     }
 
     pub(super) fn page_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let selected = PAGES
+        let pages = self.pages();
+        let selected = pages
             .iter()
             .position(|page| *page == self.history.page)
             .unwrap_or_default();
@@ -595,7 +610,7 @@ impl RepoView {
             .w_full()
             .selected_index(selected)
             .on_click(cx.listener(|this, index: &usize, _, cx| {
-                if let Some(page) = PAGES.get(*index) {
+                if let Some(page) = this.pages().get(*index) {
                     this.show_page(*page, cx);
                 }
             }))
@@ -669,6 +684,7 @@ impl RepoView {
         let (subject, merge) = (commit.subject.clone(), commit.parents.len() > 1);
         let view = cx.entity().downgrade();
         let menu_oid = commit.oid.clone();
+        let remote = self.remote;
         let cell = |width: f32, text: String| {
             div()
                 .w(px(width))
@@ -729,6 +745,10 @@ impl RepoView {
                     this.toggle_commit(oid.clone(), title.clone(), cx);
                 }))
                 .context_menu(move |menu, _, _| {
+                    // A cache of a remote repository is only read.
+                    if remote {
+                        return menu;
+                    }
                     let item = |label: String, purpose: Option<fn(String) -> Purpose>| {
                         let (view, oid) = (view.clone(), menu_oid.clone());
                         PopupMenuItem::new(label).on_click(move |_, window, cx| {

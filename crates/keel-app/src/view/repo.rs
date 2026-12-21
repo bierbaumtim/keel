@@ -178,6 +178,8 @@ enum Confirm {
 }
 
 pub struct RepoView {
+    /// The cache of a repository somewhere else: no working tree, only read.
+    remote: bool,
     /// As chosen in the overview.
     pub pull_mode: PullMode,
     /// From the settings, like `pull_mode`.
@@ -278,6 +280,9 @@ fn background<T: Send + 'static>(
 
 impl RepoView {
     pub fn new(git: Git, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let remote = keel_git::is_cache(&path);
+        // Its reads may fetch file contents: they may ask for a login and take long.
+        let git = if remote { git.cache() } else { git };
         let message = cx.new(|cx| TextareaState::new(window, cx));
         let events = cx.subscribe(&message, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -285,6 +290,7 @@ impl RepoView {
             }
         });
         let mut this = Self {
+            remote,
             pull_mode: PullMode::FfOnly,
             signoff_default: false,
             prune: true,
@@ -336,6 +342,9 @@ impl RepoView {
             prefilled: None,
             _message_events: events,
         };
+        if remote {
+            this.history.page = history::Page::History;
+        }
         this.refresh(cx);
         this
     }
@@ -369,7 +378,7 @@ impl RepoView {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
-        let (git, path) = (self.git.clone(), self.path.clone());
+        let (git, path, remote) = (self.git.clone(), self.path.clone(), self.remote);
         let query = self.history.query(cx);
         let explore = self.history.page == history::Page::Files;
         let moves = self.history.page == history::Page::Reflog;
@@ -385,12 +394,31 @@ impl RepoView {
                     squash: now.squash,
                     refs: now.references,
                     submodules: now.submodules,
-                    stashes: git.stashes(&path),
-                    remotes: git.remotes(&path),
-                    worktrees: git.worktrees(&path),
-                    files: explore.then(|| git.files(&path)),
+                    stashes: if remote {
+                        Ok(Vec::new())
+                    } else {
+                        git.stashes(&path)
+                    },
+                    remotes: if remote {
+                        Ok(Vec::new())
+                    } else {
+                        git.remotes(&path)
+                    },
+                    worktrees: if remote {
+                        Ok(Vec::new())
+                    } else {
+                        git.worktrees(&path)
+                    },
+                    files: explore.then(|| {
+                        // The files of the default branch; nothing is checked out.
+                        if remote {
+                            git.tree_files(&path, "HEAD")
+                        } else {
+                            git.files(&path)
+                        }
+                    }),
                     reflog: moves.then(|| git.reflog(&path, history::REFLOG)),
-                    sparse: explore.then(|| git.sparse_folders(&path)),
+                    sparse: (explore && !remote).then(|| git.sparse_folders(&path)),
                     commits: query.map(|query| {
                         let commits = git.log(&path, &query.refs, &query.search, query.limit)?;
                         // Search results are not connected, so they get no graph.
@@ -661,6 +689,26 @@ impl RepoView {
         if self.busy {
             return;
         }
+        // Enforced here, not only by leaving the buttons out. `run` is fine: git
+        // refuses everything but a fetch on a cache.
+        if self.remote {
+            self.output = t!("remote_read_only").into();
+            self.announce(false, cx);
+            return cx.notify();
+        }
+        self.act_anyway(cx, work, done);
+    }
+
+    /// [`RepoView::act`] without the check for a cache.
+    fn act_anyway(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce(&Git, &PathBuf) -> Result<String, String> + Send + 'static,
+        done: impl FnOnce(&mut Self, bool, &mut Context<Self>) + 'static,
+    ) {
+        if self.busy {
+            return;
+        }
         self.busy = true;
         self.output.clear();
         cx.notify();
@@ -869,7 +917,7 @@ impl RepoView {
             Action::PullHere { mode, .. } => Some(mode),
             _ => None,
         };
-        self.act(
+        self.act_anyway(
             cx,
             move |git, repo| {
                 let outcome = git.perform(repo, &action);

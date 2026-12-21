@@ -66,12 +66,15 @@ pub struct Inspection {
 }
 
 /// The git directory and the one all worktrees share.
-type Dirs = (PathBuf, PathBuf);
+pub(crate) type Dirs = (PathBuf, PathBuf);
 
 impl Git {
     /// Everything the overview shows about one repository. The error is git's text.
     pub fn snapshot(&self, repo: &Path) -> Result<Snapshot, String> {
-        let dirs = self.dirs(repo)?;
+        let (dirs, bare) = self.layout(repo)?;
+        if bare {
+            return self.cache_snapshot(repo, &dirs);
+        }
         let branches = self.refs(repo)?.into_iter().map(|r| r.branch).collect();
         let status = self.status(repo).map_err(|error| error.to_string())??;
         // A broken `.gitmodules` must not hide the rest of the repository.
@@ -85,8 +88,20 @@ impl Git {
     /// each thing once. Untracked files are counted one by one here, not by
     /// folder.
     pub fn inspect(&self, repo: &Path) -> Inspection {
-        let dirs = self.dirs(repo);
+        let layout = self.layout(repo);
         let references = self.references(repo);
+        if let Ok((dirs, true)) = &layout {
+            return Inspection {
+                snapshot: self.cache_snapshot(repo, dirs),
+                changes: Ok(Vec::new()),
+                sides: None,
+                pending: None,
+                squash: false,
+                references,
+                submodules: Ok(Vec::new()),
+            };
+        }
+        let dirs = layout.map(|(dirs, _)| dirs);
         let output = self
             .read_status(repo, &["--branch", "--untracked-files=all"])
             .map_err(|error| error.to_string())
@@ -136,19 +151,23 @@ impl Git {
         }
     }
 
-    fn dirs(&self, repo: &Path) -> Result<Dirs, String> {
+    /// The directories, and whether the repository is bare.
+    fn layout(&self, repo: &Path) -> Result<(Dirs, bool), String> {
         let dirs = self.read(
             repo,
             &[
                 "rev-parse",
                 "--path-format=absolute",
+                "--is-bare-repository",
                 "--git-dir",
                 "--git-common-dir",
             ],
         )?;
-        let mut dirs = dirs.lines().map(PathBuf::from);
+        let mut dirs = dirs.lines();
+        let bare = dirs.next() == Some("true");
+        let mut dirs = dirs.map(PathBuf::from);
         match (dirs.next(), dirs.next()) {
-            (Some(git_dir), Some(common_dir)) => Ok((git_dir, common_dir)),
+            (Some(git_dir), Some(common_dir)) => Ok(((git_dir, common_dir), bare)),
             _ => Err("unexpected rev-parse output".into()),
         }
     }
@@ -230,7 +249,7 @@ impl Ref {
     }
 }
 
-fn snapshot(
+pub(crate) fn snapshot(
     (git_dir, common_dir): &Dirs,
     status: Status,
     mut branches: Vec<String>,

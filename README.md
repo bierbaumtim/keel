@@ -8,7 +8,8 @@ Early stage (0.1.0), for personal use. Developed on macOS; Windows is a target b
 
 **Git**, through the installed `git` command line:
 
-- Overview of all repositories with bulk fetch, pull, branch switch and submodule update
+- Add single folders or scan a folder for repositories; clone and init
+- Browse a repository that is not on the disk (any address git can clone, over HTTPS or SSH) read-only: history, branches, tags, files, blame
 - Add single folders or scan a folder for repositories; clone and init
 - Staging by file, hunk and line, commit, push
 - History graph, branches, tags, stashes, remotes, blame and file history

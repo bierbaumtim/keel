@@ -71,6 +71,7 @@ pub(super) fn outcome_name(outcome: &Outcome) -> String {
                 Skip::NoSuchBranch => t!("skip_no_branch"),
                 Skip::AmbiguousBranch => t!("skip_ambiguous"),
                 Skip::InvalidBranchName => t!("skip_invalid_name"),
+                Skip::ReadOnly => t!("skip_read_only"),
             };
             t!("skipped", reason = reason)
         }
@@ -102,7 +103,7 @@ pub(super) fn outcome_detail(outcome: &Outcome) -> String {
     }
 }
 
-fn age(time: SystemTime) -> String {
+pub(super) fn age(time: SystemTime) -> String {
     let seconds = time.elapsed().map_or(0, |elapsed| elapsed.as_secs());
     match seconds {
         0..60 => t!("just_now"),
@@ -167,6 +168,14 @@ impl Keel {
                 .accessibility_label(t!("clone_action").to_string())
                 .off_if(self.git().is_none())
                 .on_click(cx.listener(|this, _, window, cx| this.open_clone(window, cx))),
+        )
+        .child(
+            clickable("add-remote")
+                .icon(icon(Lucide::Cloud))
+                .tooltip(t!("add_remote_action").to_string())
+                .accessibility_label(t!("add_remote_action").to_string())
+                .off_if(self.git().is_none())
+                .on_click(cx.listener(|this, _, window, cx| this.open_remote(window, cx))),
         )
         .child(
             clickable("init")

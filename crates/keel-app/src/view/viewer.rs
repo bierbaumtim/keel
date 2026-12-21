@@ -194,7 +194,17 @@ pub fn load(
 
 /// Reads a file of the working tree to be looked at. Not on the UI thread.
 pub fn load_file(git: &Git, repo: &Path, path: &Path) -> Content {
-    match git.working_file(repo, path) {
+    shown(path, git.working_file(repo, path))
+}
+
+/// A file as it is at `rev`, for a repository without a working tree. May fetch
+/// it from the remote, so not on the UI thread.
+pub fn load_blob(git: &Git, repo: &Path, rev: &str, path: &Path) -> Content {
+    shown(path, git.blob(repo, rev, path))
+}
+
+fn shown(path: &Path, read: Result<Option<Vec<u8>>, String>) -> Content {
+    match read {
         Err(error) => Content::Message(error),
         Ok(None) => Content::Message(rust_i18n::t!("file_missing").into()),
         Ok(Some(bytes)) => match image_format(path) {

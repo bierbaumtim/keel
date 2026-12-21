@@ -28,6 +28,7 @@ pub(super) enum Cmd {
     FetchAll,
     PullAll,
     Clone,
+    AddRemote,
     CleanUp,
     AddFolders,
     Rescan,
@@ -125,6 +126,7 @@ impl Keel {
             add(t!("fetch_all").into(), None, Cmd::FetchAll);
             add(t!("pull_all").into(), None, Cmd::PullAll);
             add(t!("clone_action").into(), None, Cmd::Clone);
+            add(t!("add_remote_action").into(), None, Cmd::AddRemote);
             add(t!("cleanup_branches").into(), None, Cmd::CleanUp);
         }
         add(t!("add_folders").into(), None, Cmd::AddFolders);
@@ -225,6 +227,7 @@ impl Keel {
                 self.run_checked(Action::Pull(mode), self.every_repo(), cx);
             }
             Cmd::Clone => self.open_clone(window, cx),
+            Cmd::AddRemote => self.open_remote(window, cx),
             Cmd::CleanUp => self.open_cleanup(cx),
             Cmd::AddFolders => {
                 if !self.scanning && self.pending.is_none() {
