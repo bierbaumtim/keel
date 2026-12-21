@@ -1,1 +1,6 @@
 {"type":"busy","count":2}
+{"type":"busy","count":2,"paths":["/s/Api.csproj"]}
+{"type":"open_url","url":"http://localhost:5000"}
+{"type":"copy","text":"x"}
+{"type":"pick_folder","id":"root"}
+{"type":"register","protocol":"1.2","name":"N","commands":[],"pages":[{"id":"s:a","title":"A","tone":"good","detail":":5000","section":"Servers","action":{"icon":"play","label":"Start","command":"start:a"}}]}

@@ -42,6 +42,8 @@ pub enum ToPlugin {
         #[serde(default)]
         value: Value,
     },
+    /// A folder chosen after `pick_folder`. Since 1.2.
+    Folder { id: String, path: String },
     #[serde(other)]
     Unknown,
 }
@@ -55,6 +57,30 @@ pub struct Item {
     /// on macOS and Ctrl elsewhere. Since 1.1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
+    /// How a page is marked in the sidebar and its tab: `good`, `warn`, `bad` or
+    /// `info`, drawn as a colored dot. Since 1.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<String>,
+    /// A short text after the title of a page in the sidebar. Since 1.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Pages with the same section are listed together under its name. Since 1.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    /// A button after the title of a page in the sidebar; it runs the command
+    /// of this id. `play`, `square` and `rotate-cw` are known icons. Since 1.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<ItemAction>,
+}
+
+/// A button of a page in the sidebar.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ItemAction {
+    pub icon: String,
+    /// What it is called for those who cannot see the icon.
+    pub label: String,
+    /// The id of the command it runs.
+    pub command: String,
 }
 
 impl Item {
@@ -63,7 +89,40 @@ impl Item {
             id: id.into(),
             title: title.into(),
             shortcut: None,
+            tone: None,
+            detail: None,
+            section: None,
+            action: None,
         }
+    }
+
+    pub fn tone(mut self, tone: impl Into<String>) -> Self {
+        self.tone = Some(tone.into());
+        self
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn section(mut self, section: impl Into<String>) -> Self {
+        self.section = Some(section.into());
+        self
+    }
+
+    pub fn action(
+        mut self,
+        icon: impl Into<String>,
+        label: impl Into<String>,
+        command: impl Into<String>,
+    ) -> Self {
+        self.action = Some(ItemAction {
+            icon: icon.into(),
+            label: label.into(),
+            command: command.into(),
+        });
+        self
     }
 
     pub fn shortcut(mut self, keys: impl Into<String>) -> Self {
@@ -158,6 +217,22 @@ pub enum FromPlugin {
     /// and gives the plugin time to stop them. Since 1.2.
     Busy {
         count: u32,
+        /// Files or folders the running things belong to; Keel warns before a
+        /// change under one of them, such as a pull.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paths: Vec<String>,
+    },
+    /// Opens an `http` or `https` address in the browser. Since 1.2.
+    OpenUrl {
+        url: String,
+    },
+    /// Puts text on the clipboard. Since 1.2.
+    Copy {
+        text: String,
+    },
+    /// Asks the user for folders; each one chosen comes back as `folder`. Since 1.2.
+    PickFolder {
+        id: String,
     },
     /// Opens the tab of a repository Keel lists.
     OpenRepo {

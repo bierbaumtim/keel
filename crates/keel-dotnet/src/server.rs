@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use keel_dotnet::{Dotnet, Group, Task};
 
-use crate::ansi::plain;
+use crate::ansi::{Line, parse};
 
 /// A process without a port counts as running after this long.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -40,7 +40,7 @@ pub struct Server {
     pub state: State,
     task: Option<Task>,
     output: (Sender<String>, Receiver<String>),
-    pub lines: VecDeque<String>,
+    pub lines: VecDeque<Line>,
     pub max_lines: usize,
     pub ports: BTreeSet<u16>,
     /// Ports the output named with `https`.
@@ -255,10 +255,10 @@ impl Server {
     }
 
     fn append(&mut self, raw: &str) {
-        let text = plain(raw);
-        self.secure.extend(secure_ports(&text));
-        if let Some((error, build)) = issue(&text)
-            && !(build && self.repeated(text.trim()))
+        let line = parse(raw);
+        self.secure.extend(secure_ports(&line.text));
+        if let Some((error, build)) = issue(&line.text)
+            && !(build && self.repeated(line.text.trim()))
         {
             if error {
                 self.errors += 1;
@@ -269,7 +269,7 @@ impl Server {
         while self.lines.len() >= self.max_lines.max(1) {
             self.lines.pop_front();
         }
-        self.lines.push_back(text);
+        self.lines.push_back(line);
     }
 
     /// Whether the build reported `message` before. Only the build's messages
@@ -345,6 +345,7 @@ mod tests {
         for line in ["a", "b", "c"] {
             server.append(line);
         }
-        assert_eq!(server.lines, ["b", "c"]);
+        let texts: Vec<_> = server.lines.iter().map(|l| l.text.as_str()).collect();
+        assert_eq!(texts, ["b", "c"]);
     }
 }

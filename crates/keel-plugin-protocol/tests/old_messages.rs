@@ -14,7 +14,11 @@ fn earlier_versions_are_still_read() {
         let message: FromPlugin = serde_json::from_str(line).expect(line);
         assert_ne!(message, FromPlugin::Unknown, "{line}");
     }
-    for line in include_str!("1.0-to-plugin.jsonl").lines() {
+    let to_plugin = [
+        include_str!("1.0-to-plugin.jsonl"),
+        include_str!("1.2-to-plugin.jsonl"),
+    ];
+    for line in to_plugin.into_iter().flat_map(str::lines) {
         let message: ToPlugin = serde_json::from_str(line).expect(line);
         assert_ne!(message, ToPlugin::Unknown, "{line}");
     }

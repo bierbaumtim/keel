@@ -229,6 +229,28 @@ pub fn log<M: 'static>(
     Element::new("log", id).set("lines", lines)
 }
 
+/// Like [`log`], with colors: each line is its text and the parts of it that
+/// are not plain. A part is a byte range of the text, a color of the 16 of a
+/// terminal (0 to 15) and whether it is bold. Ranges off a character are dropped.
+pub fn colored_log<M: 'static>(
+    id: impl Into<String>,
+    lines: impl IntoIterator<Item = (String, Vec<(usize, usize, u8, bool)>)>,
+) -> Element<M> {
+    let (mut texts, mut spans) = (Vec::new(), Vec::new());
+    for (line, parts) in lines {
+        let parts: Vec<Value> = parts
+            .into_iter()
+            .filter(|&(from, to, _, _)| {
+                from < to && line.is_char_boundary(from) && line.is_char_boundary(to.min(line.len()))
+            })
+            .map(|(from, to, color, bold)| json!([from, to, color, bold]))
+            .collect();
+        texts.push(Value::from(line));
+        spans.push(Value::from(parts));
+    }
+    Element::new("log", id).set("lines", texts).set("spans", spans)
+}
+
 widget!(Input Select Table);
 
 /// A text field. Keel holds what is typed and reports it.

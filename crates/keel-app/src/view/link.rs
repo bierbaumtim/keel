@@ -88,6 +88,16 @@ impl Keel {
                     .is_some_and(|repo| targets.contains(&repo))
             })
             .count();
+        // Servers of plugins say which projects they run.
+        let servers = servers
+            + self
+                .busy_plugin_paths()
+                .iter()
+                .filter(|path| {
+                    self.repo_of(path)
+                        .is_some_and(|repo| targets.contains(&repo))
+                })
+                .count();
         if !changes_files || servers == 0 {
             return self.run(action, targets, true, cx);
         }

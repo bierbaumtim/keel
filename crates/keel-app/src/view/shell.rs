@@ -368,8 +368,68 @@ impl Keel {
         }
     }
 
+    /// A page of a plugin with what it asks for: a dot, a short text, a button.
+    fn plugin_sidebar_item(
+        &self,
+        item: keel_plugin_protocol::Item,
+        tab: Tab,
+        plugin: String,
+        shown: Option<&Tab>,
+        cx: &mut Context<Self>,
+    ) -> SidebarMenuItem {
+        let shade = self.plugin_tone(&plugin, &item.id);
+        let view = cx.entity().downgrade();
+        let open = tab.clone();
+        let id = SharedString::from(format!("{plugin} {}", item.id));
+        SidebarMenuItem::new(item.title.clone())
+            .cursor_pointer()
+            .active(shown == Some(&tab))
+            .id(id.clone())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open_tab(open.clone(), window, cx);
+            }))
+            .suffix(move |_, cx| {
+                let button = item.action.clone().map(|action| {
+                    let glyph = match action.icon.as_str() {
+                        "square" => Lucide::Square,
+                        "rotate-cw" => Lucide::RotateCw,
+                        _ => Lucide::Play,
+                    };
+                    let (view, plugin) = (view.clone(), plugin.clone());
+                    clickable(SharedString::from(format!("act {id}")))
+                        .ghost()
+                        .xsmall()
+                        .icon(icon(glyph))
+                        .accessibility_label(action.label.clone())
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            let command = action.command.clone();
+                            let _ = view.update(cx, |this, cx| this.plugin_command(&plugin, command, cx));
+                        })
+                });
+                h_flex()
+                    .gap_1()
+                    .text_xs()
+                    .children(item.detail.clone())
+                    .children(shade.map(|shade| div().text_color(tone(shade, cx)).child("●")))
+                    .children(button)
+            })
+    }
+
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let shown = self.tabs.get(self.active);
+        let (plain_pages, sections) = self.plugin_sidebar();
+        let plugin_items: Vec<SidebarMenuItem> = sections
+            .into_iter()
+            .flat_map(|(name, pages)| {
+                let header = SidebarMenuItem::new(name).icon(IconName::SquareTerminal);
+                let items: Vec<_> = pages
+                    .into_iter()
+                    .map(|(item, tab, plugin)| self.plugin_sidebar_item(item, tab, plugin, shown, cx))
+                    .collect();
+                std::iter::once(header).chain(items)
+            })
+            .collect();
         let entry = |label: String, icon: IconName, tab: Tab| {
             SidebarMenuItem::new(label)
                 .cursor_pointer()
@@ -410,7 +470,7 @@ impl Keel {
                     })),
             );
         let menu = menu.children(
-            self.plugin_pages()
+            plain_pages
                 .into_iter()
                 .map(|(title, tab)| entry(title, IconName::LayoutDashboard, tab)),
         );
@@ -622,7 +682,8 @@ impl Keel {
                     menu.child(header)
                         .children(repos.filter(|_| !collapsed))
                         .child(servers_header)
-                        .children(server_items.filter(|_| !collapsed_servers)),
+                        .children(server_items.filter(|_| !collapsed_servers))
+                        .children(plugin_items),
                 ),
             )
     }

@@ -111,13 +111,20 @@ enum Msg {
     Ports(Vec<(u32, BTreeSet<u16>)>),
     Scanned(Vec<(PathBuf, Vec<PathBuf>)>),
     Select(Vec<String>),
-    Filter(String),
+    /// The filter of a server's page.
+    Filter(PathBuf, String),
+    Label(PathBuf, String),
+    /// A server's page: start, stop, restart, copy and clear its output.
+    Do(PathBuf, Do),
+    OpenUrl(String),
+    OpenRepo(PathBuf),
+    PickRoot,
+    Dropped(Vec<String>),
     RootInput(String),
     AddRoot,
     Start,
     Stop,
     Restart,
-    Clear,
     /// An entry of a row's menu, and the row.
     Menu(String, String),
     /// Start, stop or restart the servers of a group.
@@ -130,6 +137,13 @@ enum Msg {
     OpenSettings,
     Field(Field, String),
     Close,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Do {
+    Act(Act),
+    Copy,
+    Clear,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -159,11 +173,12 @@ struct Dotnets {
     data: Data,
     servers: BTreeMap<PathBuf, Server>,
     selected: Vec<String>,
-    filter: String,
+    filters: BTreeMap<PathBuf, String>,
     root_input: String,
     ask: Option<Ask>,
     /// Asked of Keel last, so that it is only told when it changes.
     busy: u32,
+    busy_paths: Vec<String>,
     /// Whether anything needs the ticks.
     active: Arc<AtomicBool>,
     ticks: u64,
@@ -178,10 +193,11 @@ impl Dotnets {
             data: Data::default(),
             servers: BTreeMap::new(),
             selected: Vec::new(),
-            filter: String::new(),
+            filters: BTreeMap::new(),
             root_input: String::new(),
             ask: None,
             busy: 0,
+            busy_paths: Vec::new(),
             active: Arc::default(),
             ticks: 0,
             polling: false,
@@ -315,11 +331,27 @@ impl Dotnets {
     fn settle(&mut self, cx: &mut Context<Msg>) {
         self.build_next(cx);
         let running = self.servers.values().filter(|s| s.state.active()).count() as u32;
-        if running != self.busy {
+        let paths: Vec<String> = self
+            .servers
+            .iter()
+            .filter(|(_, server)| server.state.active())
+            .map(|(path, _)| path.to_string_lossy().into_owned())
+            .collect();
+        if (running, &paths) != (self.busy, &self.busy_paths) {
             self.busy = running;
-            cx.busy(running);
+            self.busy_paths = paths.clone();
+            cx.busy(running, paths);
         }
         self.active.store(running > 0, Ordering::Relaxed);
+    }
+
+    /// Remembers a folder to look for projects in, and looks.
+    fn add_root(&mut self, root: PathBuf, cx: &mut Context<Msg>) {
+        if !self.data.roots.contains(&root) {
+            self.data.roots.push(root);
+            self.save(cx);
+        }
+        self.scan(cx);
     }
 
     fn scan(&mut self, cx: &mut Context<Msg>) {
@@ -361,95 +393,263 @@ impl Dotnets {
         }
     }
 
-    fn group_view(&self, group: &Grouping) -> Element<Msg> {
-        let name = group.name.clone();
-        let act = |id: &str, label: String, act: Act| {
-            let name = name.clone();
-            button(format!("{id} {name}"))
-                .small()
-                .label(label)
-                .on_click(Msg::Group(name, act))
-        };
-        let states: Vec<String> = group
-            .servers
-            .iter()
-            .filter_map(|path| self.servers.get(path))
-            .map(|s| self.state_text(s.state))
-            .collect();
-        h_flex()
-            .gap(px(8.))
-            .child(text(format!("{}: {}", group.name, states.join(", "))))
-            .child(act("g-start", self.tr("Start", "Starten"), Act::Start))
-            .child(act("g-stop", self.tr("Stop", "Stoppen"), Act::Stop))
-            .child(act(
-                "g-restart",
-                self.tr("Restart", "Neu starten"),
-                Act::Restart,
-            ))
-            .child(
-                button(format!("g-delete {}", group.name))
-                    .small()
-                    .danger()
-                    .label(self.tr("Delete group", "Gruppe löschen"))
-                    .on_click(Msg::DeleteGroup(group.name.clone())),
-            )
+    /// The colour of a state, for the dot in the sidebar and the text.
+    fn tone(servers: impl IntoIterator<Item = (State, usize)>) -> Option<&'static str> {
+        servers
+            .into_iter()
+            .filter(|&(state, _)| state != State::Stopped)
+            .map(|(state, warnings)| match state {
+                State::Failed(_) => (2, "bad"),
+                State::Running if warnings == 0 => (0, "good"),
+                _ => (1, "warn"),
+            })
+            .max_by_key(|&(rank, _)| rank)
+            .map(|(_, tone)| tone)
     }
 
-    fn console(&self) -> Element<Msg> {
-        let Some(server) = self
-            .selected
-            .first()
-            .and_then(|path| self.servers.get(Path::new(path)))
-        else {
-            return text(self.tr(
-                "Tick a server to see its output.",
-                "Wähle einen Server, um seine Ausgabe zu sehen.",
-            ));
+    fn server_tone(&self, path: &Path) -> Option<&'static str> {
+        let server = self.servers.get(path)?;
+        Self::tone([(server.state, server.warnings)])
+    }
+
+    fn group_tone(&self, group: &Grouping) -> Option<&'static str> {
+        Self::tone(
+            group
+                .servers
+                .iter()
+                .filter_map(|path| self.servers.get(path))
+                .map(|server| (server.state, server.warnings)),
+        )
+    }
+
+    /// The nearest folder above the project with a `.git`.
+    fn repo_of(project: &Path) -> Option<PathBuf> {
+        project
+            .ancestors()
+            .skip(1)
+            .find(|folder| folder.join(".git").exists())
+            .map(Path::to_path_buf)
+    }
+
+    /// The output of a server: only what matches the filter, colored.
+    fn console(&self, id: &str, path: &Path, shown: usize) -> Element<Msg> {
+        let Some(server) = self.servers.get(path) else {
+            return text("");
         };
-        let needle = self.filter.to_lowercase();
-        let matching: Vec<&String> = server
+        let needle = self
+            .filters
+            .get(path)
+            .map_or(String::new(), |f| f.to_lowercase());
+        let matching: Vec<_> = server
             .lines
             .iter()
-            .filter(|line| needle.is_empty() || line.to_lowercase().contains(&needle))
+            .filter(|line| needle.is_empty() || line.text.to_lowercase().contains(&needle))
             .collect();
-        let skip = matching.len().saturating_sub(SHOWN);
-        let urls: Vec<String> = server.ports.iter().map(|&p| server.url(p)).collect();
-        v_flex()
-            .gap(px(4.))
-            .size_full()
-            .child(text(format!(
-                "{} · {} · {}",
+        let skip = matching.len().saturating_sub(shown);
+        let lines = matching.into_iter().skip(skip).map(|line| {
+            let spans = line
+                .spans
+                .iter()
+                .filter_map(|(range, style)| {
+                    Some((range.start, range.end, style.color?, style.bold))
+                })
+                .collect();
+            (line.text.clone(), spans)
+        });
+        colored_log(id, lines).flex_1().min_h(px(80.))
+    }
+
+    fn state_line(&self, server: &Server) -> String {
+        self.tr(
+            &format!(
+                "{} · {} errors, {} warnings",
                 self.state_text(server.state),
-                urls.join("  "),
-                self.tr(
-                    &format!("{} errors, {} warnings", server.errors, server.warnings),
-                    &format!("{} Fehler, {} Warnungen", server.errors, server.warnings)
-                )
-            )))
+                server.errors,
+                server.warnings
+            ),
+            &format!(
+                "{} · {} Fehler, {} Warnungen",
+                self.state_text(server.state),
+                server.errors,
+                server.warnings
+            ),
+        )
+    }
+
+    fn tone_color(tone: Option<&str>) -> Color {
+        match tone {
+            Some("good") => rgb(0x2e9d57),
+            Some("warn") => rgb(0xd9a21b),
+            Some("bad") => rgb(0xd03030),
+            _ => rgb(0x888888),
+        }
+    }
+
+    /// One server in full: state, ports, buttons, filter and output.
+    fn server_page(&self, path: &Path) -> Element<Msg> {
+        let (Some(server), Some(entry)) = (self.servers.get(path), self.entry(path)) else {
+            return text(self.tr(
+                "This server is not in the list.",
+                "Dieser Server ist nicht in der Liste.",
+            ));
+        };
+        let state = server.state;
+        let project = path.to_path_buf();
+        let act = |id: &str, label: String, what: Do| {
+            let p = project.clone();
+            button(format!("{id} {}", path.display()))
+                .small()
+                .label(label)
+                .on_click(Msg::Do(p, what))
+        };
+        let ports = server.ports.iter().map(|&port| {
+            button(format!("port {port} {}", path.display()))
+                .small()
+                .link()
+                .label(format!(":{port}"))
+                .on_click(Msg::OpenUrl(server.url(port)))
+        });
+        let repo = Self::repo_of(path).map(|repo| {
+            let name = repo
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            button(format!("repo {}", path.display()))
+                .small()
+                .ghost()
+                .label(self.tr(
+                    &format!("Open repository {name}"),
+                    &format!("Repository {name} öffnen"),
+                ))
+                .on_click(Msg::OpenRepo(repo))
+        });
+        let active = state.active();
+        v_flex()
+            .size_full()
+            .gap(px(8.))
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(text(entry.name()).text_color(Self::tone_color(self.server_tone(path))))
+                    .child(text(self.state_line(server)))
+                    .children(ports)
+                    .child(div().flex_1())
+                    .children(repo),
+            )
             .child(
                 h_flex()
                     .gap(px(8.))
                     .child(
-                        input("filter")
-                            .placeholder(self.tr("Filter output", "Ausgabe filtern"))
-                            .value(self.filter.clone())
-                            .on_change(Msg::Filter),
+                        act("start", self.tr("Start", "Starten"), Do::Act(Act::Start))
+                            .primary()
+                            .disabled(active),
                     )
                     .child(
-                        button("clear")
+                        act("stop", self.tr("Stop", "Stoppen"), Do::Act(Act::Stop))
+                            .disabled(!active || state == State::Stopping),
+                    )
+                    .child(
+                        act(
+                            "restart",
+                            self.tr("Restart", "Neu starten"),
+                            Do::Act(Act::Restart),
+                        )
+                        .disabled(!active || state == State::Stopping),
+                    )
+                    .child(
+                        act("copy", self.tr("Copy output", "Ausgabe kopieren"), Do::Copy)
+                            .disabled(server.lines.is_empty()),
+                    )
+                    .child(
+                        act("clear", self.tr("Clear", "Leeren"), Do::Clear)
+                            .disabled(server.lines.is_empty()),
+                    )
+                    .child({
+                        let p = project.clone();
+                        input(format!("filter {}", path.display()))
+                            .placeholder(self.tr("Filter output", "Ausgabe filtern"))
+                            .value(self.filters.get(path).cloned().unwrap_or_default())
+                            .on_change(move |t| Msg::Filter(p.clone(), t))
+                    })
+                    .child({
+                        let p = project.clone();
+                        input(format!("label {}", path.display()))
+                            .placeholder(self.tr("Own name", "Eigener Name"))
+                            .value(entry.label.clone().unwrap_or_default())
+                            .on_change(move |t| Msg::Label(p.clone(), t))
+                    }),
+            )
+            .child(self.console("console", path, SHOWN))
+    }
+
+    /// The servers of a group side by side, as tiles of at most three columns.
+    fn group_page(&self, name: &str) -> Element<Msg> {
+        let Some(group) = self.data.groups.iter().find(|g| g.name == name) else {
+            return text(self.tr("This group does not exist.", "Diese Gruppe gibt es nicht."));
+        };
+        let act = |id: &str, label: String, what: Act| {
+            let name = group.name.clone();
+            button(format!("{id} {name}"))
+                .small()
+                .label(label)
+                .on_click(Msg::Group(name, what))
+        };
+        let columns = match group.servers.len() {
+            0..=1 => 1,
+            2..=4 => 2,
+            _ => 3,
+        };
+        let tiles: Vec<Element<Msg>> = group
+            .servers
+            .iter()
+            .filter_map(|path| {
+                let server = self.servers.get(path)?;
+                let entry = self.entry(path)?;
+                Some(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(4.))
+                        .border(px(1.))
+                        .p(px(6.))
+                        .child(
+                            text(entry.name()).text_color(Self::tone_color(self.server_tone(path))),
+                        )
+                        .child(text(self.state_line(server)))
+                        .child(self.console(&format!("tile {}", path.display()), path, 200)),
+                )
+            })
+            .collect();
+        let mut rows = v_flex().flex_1().min_h_0().gap(px(8.));
+        let mut tiles = tiles.into_iter().peekable();
+        while tiles.peek().is_some() {
+            let mut row = h_flex().flex_1().min_h_0().gap(px(8.));
+            for tile in tiles.by_ref().take(columns) {
+                row = row.child(tile);
+            }
+            rows = rows.child(row);
+        }
+        v_flex()
+            .size_full()
+            .gap(px(8.))
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(act("g-start", self.tr("Start", "Starten"), Act::Start).primary())
+                    .child(act("g-stop", self.tr("Stop", "Stoppen"), Act::Stop))
+                    .child(act(
+                        "g-restart",
+                        self.tr("Restart", "Neu starten"),
+                        Act::Restart,
+                    ))
+                    .child(
+                        button(format!("g-delete {name}"))
                             .small()
-                            .label(self.tr("Clear", "Leeren"))
-                            .on_click(Msg::Clear),
+                            .danger()
+                            .label(self.tr("Delete group", "Gruppe löschen"))
+                            .on_click(Msg::DeleteGroup(group.name.clone())),
                     ),
             )
-            .child(
-                log(
-                    "console",
-                    matching.into_iter().skip(skip).cloned().collect::<Vec<_>>(),
-                )
-                .flex_1()
-                .min_h(px(120.)),
-            )
+            .child(rows)
     }
 }
 
@@ -461,7 +661,50 @@ impl Plugin for Dotnets {
     }
 
     fn pages(&self) -> Vec<Item> {
-        vec![Item::new("servers", self.tr("Servers", "Server"))]
+        let section = ".NET";
+        let mut pages = vec![Item::new("servers", self.tr("Servers", "Server"))];
+        for entry in &self.data.servers {
+            let server = self.servers.get(&entry.path);
+            let path = entry.path.to_string_lossy();
+            let active = server.is_some_and(|s| s.state.active());
+            let mut item = Item::new(format!("s:{path}"), entry.name()).section(section);
+            if let Some(tone) = self.server_tone(&entry.path) {
+                item = item.tone(tone);
+            }
+            if let Some(port) = server.and_then(|s| s.ports.first()) {
+                item = item.detail(format!(":{port}"));
+            }
+            let (icon, label, command) = if active {
+                ("square", self.tr("Stop", "Stoppen"), format!("stop:{path}"))
+            } else {
+                ("play", self.tr("Start", "Starten"), format!("start:{path}"))
+            };
+            pages.push(item.action(icon, label, command));
+        }
+        for group in &self.data.groups {
+            let mut item = Item::new(format!("g:{}", group.name), &group.name).section(section);
+            if let Some(tone) = self.group_tone(group) {
+                item = item.tone(tone);
+            }
+            pages.push(item);
+        }
+        pages
+    }
+
+    /// The button of a page in Keel's sidebar.
+    fn command(&mut self, command: &str, cx: &mut Context<Msg>) {
+        let (act, path) = match command.split_once(':') {
+            Some(("start", path)) => (Act::Start, path),
+            Some(("stop", path)) => (Act::Stop, path),
+            _ => return,
+        };
+        self.act(vec![PathBuf::from(path)], act, cx);
+        self.settle(cx);
+    }
+
+    fn folder(&mut self, _id: &str, path: PathBuf, cx: &mut Context<Msg>) {
+        self.add_root(path, cx);
+        self.settle(cx);
     }
 
     fn load(&mut self, data: Value, cx: &mut Context<Msg>) {
@@ -554,17 +797,45 @@ impl Plugin for Dotnets {
                 cx.notify(Level::Info, text);
             }
             Msg::Select(keys) => self.selected = keys,
-            Msg::Filter(text) => self.filter = text,
+            Msg::Filter(project, text) => {
+                self.filters.insert(project, text);
+            }
+            Msg::Label(project, text) => {
+                let label = (!text.trim().is_empty()).then(|| text.trim().to_owned());
+                if let Some(entry) = self.data.servers.iter_mut().find(|e| e.path == project) {
+                    entry.label = label;
+                    self.save(cx);
+                }
+            }
+            Msg::Do(project, what) => match what {
+                Do::Act(act) => self.act(vec![project], act, cx),
+                Do::Copy => {
+                    if let Some(server) = self.servers.get(&project) {
+                        let lines: Vec<&str> =
+                            server.lines.iter().map(|l| l.text.as_str()).collect();
+                        cx.copy(lines.join("\n"));
+                    }
+                }
+                Do::Clear => {
+                    if let Some(server) = self.servers.get_mut(&project) {
+                        server.lines.clear();
+                    }
+                }
+            },
+            Msg::OpenUrl(url) => cx.open_url(url),
+            Msg::OpenRepo(path) => cx.open_repo(path),
+            Msg::PickRoot => cx.pick_folder("root"),
+            Msg::Dropped(paths) => {
+                for path in paths.into_iter().map(PathBuf::from).filter(|p| p.is_dir()) {
+                    self.add_root(path, cx);
+                }
+            }
             Msg::RootInput(text) => self.root_input = text,
             Msg::AddRoot => {
                 let root = PathBuf::from(self.root_input.trim());
                 if root.is_dir() {
-                    if !self.data.roots.contains(&root) {
-                        self.data.roots.push(root);
-                    }
                     self.root_input.clear();
-                    self.save(cx);
-                    self.scan(cx);
+                    self.add_root(root, cx);
                 } else {
                     cx.notify(
                         Level::Error,
@@ -578,15 +849,6 @@ impl Plugin for Dotnets {
             Msg::Start => self.act(self.targets(None), Act::Start, cx),
             Msg::Stop => self.act(self.targets(None), Act::Stop, cx),
             Msg::Restart => self.act(self.targets(None), Act::Restart, cx),
-            Msg::Clear => {
-                if let Some(server) = self
-                    .selected
-                    .first()
-                    .and_then(|p| self.servers.get_mut(Path::new(p)))
-                {
-                    server.lines.clear();
-                }
-            }
             Msg::Menu(entry, row) => match entry.as_str() {
                 "start" => self.act(self.targets(Some(row)), Act::Start, cx),
                 "stop" => self.act(self.targets(Some(row)), Act::Stop, cx),
@@ -682,7 +944,23 @@ impl Plugin for Dotnets {
         self.settle(cx);
     }
 
-    fn view(&self, _page: &str) -> Element<Msg> {
+    fn view(&self, page: &str) -> Element<Msg> {
+        if let Some(path) = page.strip_prefix("s:") {
+            return self.server_page(Path::new(path));
+        }
+        if let Some(name) = page.strip_prefix("g:") {
+            return self.group_page(name);
+        }
+        self.servers_page()
+    }
+
+    fn dialog(&self) -> Option<Dialog<Msg>> {
+        self.ask_dialog()
+    }
+}
+
+impl Dotnets {
+    fn servers_page(&self) -> Element<Msg> {
         let rows = self.data.servers.iter().map(|entry| {
             let server = self.servers.get(&entry.path);
             let state = server.map_or(State::Stopped, |s| s.state);
@@ -762,6 +1040,12 @@ impl Plugin for Dotnets {
                             .on_change(Msg::RootInput),
                     )
                     .child(
+                        button("pick-root")
+                            .small()
+                            .label(self.tr("Choose folder…", "Ordner wählen…"))
+                            .on_click(Msg::PickRoot),
+                    )
+                    .child(
                         button("add-root")
                             .small()
                             .label(self.tr("Add and search", "Hinzufügen und suchen"))
@@ -798,11 +1082,19 @@ impl Plugin for Dotnets {
                         .menu(menu, Msg::Menu),
                 ),
             )
-            .children(self.data.groups.iter().map(|g| self.group_view(g)))
-            .child(div().flex_1().min_h_0().child(self.console()))
+            .child(
+                text(self.tr(
+                    "Open a server or group from the sidebar. Drop a folder here to look for projects in it.",
+                    "Öffne einen Server oder eine Gruppe in der Seitenleiste. Ziehe einen Ordner hierher, um darin nach Projekten zu suchen.",
+                ))
+                .id("drop")
+                .p(px(8.))
+                .border(px(1.))
+                .on_drop_files(Msg::Dropped),
+            )
     }
 
-    fn dialog(&self) -> Option<Dialog<Msg>> {
+    fn ask_dialog(&self) -> Option<Dialog<Msg>> {
         match self.ask.as_ref()? {
             Ask::Group {
                 name,
@@ -916,5 +1208,54 @@ mod tests {
         // Drawing needs no process; the SDK turns these into the tree.
         let _ = (plugin.view("servers"), plugin.dialog(), plugin.pages());
         assert_eq!(plugin.targets(None), [PathBuf::from("/s/a.csproj")]);
+    }
+
+    #[test]
+    fn marks_a_page_by_its_worst_server() {
+        use State::{Building, Failed, Running, Stopped};
+        assert_eq!(Dotnets::tone([]), None);
+        assert_eq!(Dotnets::tone([(Stopped, 3)]), None);
+        assert_eq!(Dotnets::tone([(Running, 0)]), Some("good"));
+        assert_eq!(Dotnets::tone([(Running, 1)]), Some("warn"));
+        assert_eq!(Dotnets::tone([(Running, 0), (Building, 0)]), Some("warn"));
+        assert_eq!(
+            Dotnets::tone([(Running, 0), (Failed(None), 0)]),
+            Some("bad")
+        );
+    }
+
+    /// Keel's side of a start: hello, the saved data, the end of the input.
+    #[test]
+    fn registers_a_page_for_each_server_and_group() {
+        let data = json!({
+            "servers": [{"path": "/s/Api/Api.csproj", "root": "/s"}],
+            "groups": [{"name": "all", "servers": ["/s/Api/Api.csproj"]}],
+        });
+        let input = format!(
+            "{}\n{}\n",
+            json!({"type": "hello", "protocol": "1.2", "language": "de"}),
+            json!({"type": "ready", "data": data}),
+        );
+        let mut out = Vec::new();
+        run_on(
+            Dotnets::new(),
+            std::io::Cursor::new(input.into_bytes()),
+            &mut out,
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let last = text.lines().rfind(|l| l.contains("\"register\"")).unwrap();
+        let register: Value = serde_json::from_str(last).unwrap();
+        let ids: Vec<&str> = register["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|page| page["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["servers", "s:/s/Api/Api.csproj", "g:all"]);
+        assert_eq!(
+            register["pages"][1]["action"]["command"],
+            "start:/s/Api/Api.csproj"
+        );
     }
 }

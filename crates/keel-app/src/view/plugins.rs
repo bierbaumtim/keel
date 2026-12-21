@@ -28,7 +28,7 @@ use serde_json::Value;
 use self::surface::{Surface, SurfaceEvent, dialog_button};
 use super::Keel;
 use super::modal::{action, frame};
-use super::style::{Lucide, nothing, waiting};
+use super::style::{Lucide, Tone, nothing, waiting};
 use crate::config::{PluginEntry, PluginSource, Tab};
 use crate::plugin::{self, Output, Process};
 
@@ -39,6 +39,12 @@ const HELLO: Duration = Duration::from_secs(10);
 const SAVE_EVERY: Duration = Duration::from_secs(1);
 
 /// How many toasts a plugin may show in `TOAST_SPAN`.
+/// An address a plugin opens, at most this often.
+const URL_EVERY: Duration = Duration::from_secs(1);
+
+/// Text a plugin puts on the clipboard, at most.
+const MAX_COPY: usize = 8 * 1024 * 1024;
+
 const TOASTS: usize = 5;
 const TOAST_SPAN: Duration = Duration::from_secs(10);
 
@@ -73,8 +79,11 @@ pub(super) struct Loaded {
     toasted: Option<(Instant, usize)>,
     /// Shortcuts already reported as unusable, so that each is said once.
     refused: Vec<String>,
-    /// What it keeps running, as it said last.
+    /// What it keeps running, as it said last, and what that belongs to.
     busy: u32,
+    busy_paths: Vec<PathBuf>,
+    /// When it last opened an address: they are not for flooding.
+    opened_url: Option<Instant>,
 }
 
 impl Loaded {
@@ -165,6 +174,53 @@ impl Keel {
         self.plugins.remove(id);
         self.set_menus(cx);
         cx.notify();
+    }
+
+    /// The projects plugins run servers from, which a pull may change under them.
+    pub(super) fn busy_plugin_paths(&self) -> Vec<PathBuf> {
+        self.plugins
+            .values()
+            .flat_map(|loaded| loaded.busy_paths.iter().cloned())
+            .collect()
+    }
+
+    /// The colour a page asked for.
+    pub(super) fn plugin_tone(&self, id: &str, page: &str) -> Option<Tone> {
+        let item = self.plugins.get(id)?.pages.iter().find(|i| i.id == page)?;
+        match item.tone.as_deref()? {
+            "good" => Some(Tone::Good),
+            "warn" => Some(Tone::Warn),
+            "bad" => Some(Tone::Bad),
+            "info" => Some(Tone::Info),
+            _ => None,
+        }
+    }
+
+    /// Pages without a section, and those with one, by section.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn plugin_sidebar(
+        &self,
+    ) -> (Vec<(String, Tab)>, Vec<(String, Vec<(Item, Tab, String)>)>) {
+        let (mut plain, mut sections): (_, Vec<(String, Vec<(Item, Tab, String)>)>) =
+            (Vec::new(), Vec::new());
+        for (id, loaded) in &self.plugins {
+            for item in &loaded.pages {
+                let tab = Tab::Plugin {
+                    plugin: id.clone(),
+                    page: item.id.clone(),
+                };
+                let Some(section) = item.section.clone() else {
+                    plain.push((item.title.clone(), tab));
+                    continue;
+                };
+                let entry = (item.clone(), tab, id.clone());
+                match sections.iter_mut().find(|(name, _)| *name == section) {
+                    Some((_, items)) => items.push(entry),
+                    None => sections.push((section, vec![entry])),
+                }
+            }
+        }
+        (plain, sections)
     }
 
     /// How many things plugins keep running, which quitting has to stop first.
@@ -387,12 +443,54 @@ impl Keel {
                     });
                 }
             }
-            FromPlugin::Busy { count } => {
+            FromPlugin::Busy { count, paths } => {
                 loaded.busy = count;
+                loaded.busy_paths = paths.into_iter().map(PathBuf::from).collect();
                 if let Some(process) = &mut loaded.process {
                     process.set_busy(count > 0);
                 }
                 cx.notify();
+            }
+            FromPlugin::OpenUrl { url } => {
+                let now = Instant::now();
+                let fresh = loaded
+                    .opened_url
+                    .is_none_or(|last| now.duration_since(last) >= URL_EVERY);
+                // Only web addresses: a plugin does not get to start other programs.
+                if fresh && (url.starts_with("http://") || url.starts_with("https://")) {
+                    loaded.opened_url = Some(now);
+                    cx.open_url(&url);
+                }
+            }
+            FromPlugin::Copy { text } => {
+                if text.len() <= MAX_COPY {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }
+            FromPlugin::PickFolder { id: pick } => {
+                let paths = cx.prompt_for_paths(PathPromptOptions {
+                    files: false,
+                    directories: true,
+                    multiple: true,
+                    prompt: None,
+                });
+                let plugin = id.to_owned();
+                cx.spawn(async move |this, cx| {
+                    let Ok(Ok(Some(paths))) = paths.await else {
+                        return Ok(());
+                    };
+                    this.update(cx, |this, cx| {
+                        for path in paths {
+                            let path = path.to_string_lossy().into_owned();
+                            let message = ToPlugin::Folder {
+                                id: pick.clone(),
+                                path,
+                            };
+                            this.plugin_send(&plugin, message, cx);
+                        }
+                    })
+                })
+                .detach();
             }
             FromPlugin::OpenRepo { path } => {
                 let path = PathBuf::from(path);

@@ -295,7 +295,10 @@ impl Surface {
             .min_h(px(60.))
             .font_family(cx.theme().mono_font_family.clone())
             .text_size(cx.theme().mono_font_size)
-            .children(lines.into_iter().skip(skip).map(|line| div().child(line)));
+            .children(lines.into_iter().enumerate().skip(skip).map(|(at, line)| {
+                let marks = log_marks(node, at, &line, cx);
+                div().child(StyledText::new(line).with_highlights(marks))
+            }));
         element.style().refine(&style(&node.style));
         element.into_any_element()
     }
@@ -409,6 +412,62 @@ fn emit(cx: &mut Context<Surface>, node: &str, name: &'static str, value: Value)
 }
 
 /// The strings of a property that is a list.
+/// The colored parts of line `at` of a log, as far as they fit the text.
+fn log_marks(
+    node: &Node,
+    at: usize,
+    line: &str,
+    cx: &App,
+) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let theme = cx.theme();
+    // The 8 colors of a terminal; the bright ones look like the others.
+    let palette = [
+        theme.muted_foreground,
+        theme.red,
+        theme.green,
+        theme.yellow,
+        theme.blue,
+        theme.magenta,
+        theme.cyan,
+        theme.foreground,
+    ];
+    let parts = node
+        .props
+        .get("spans")
+        .and_then(Value::as_array)
+        .and_then(|lines| lines.get(at))
+        .and_then(Value::as_array);
+    let mut marks = Vec::new();
+    for part in parts.into_iter().flatten() {
+        let number = |index: usize| part.get(index).and_then(Value::as_u64);
+        let (Some(from), Some(to)) = (number(0), number(1)) else {
+            continue;
+        };
+        let (from, to) = (from as usize, (to as usize).min(line.len()));
+        if from >= to || !line.is_char_boundary(from) || !line.is_char_boundary(to) {
+            continue;
+        }
+        let bold = part.get(3).and_then(Value::as_bool) == Some(true);
+        marks.push((
+            from..to,
+            HighlightStyle {
+                color: number(2).map(|color| palette[(color % 8) as usize]),
+                font_weight: bold.then_some(FontWeight::BOLD),
+                ..Default::default()
+            },
+        ));
+    }
+    // Keeps them in order and apart, as the highlighter needs.
+    marks.sort_by_key(|(range, _)| range.start);
+    let mut end = 0;
+    marks.retain(|(range, _)| {
+        let keep = range.start >= end;
+        end = end.max(range.end);
+        keep
+    });
+    marks
+}
+
 fn strings(node: &Node, name: &str) -> Vec<String> {
     let list = node.props.get(name).and_then(Value::as_array);
     list.into_iter()

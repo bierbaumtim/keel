@@ -121,6 +121,7 @@ impl Keel {
     /// The dot of a server's or a group's tab.
     pub(super) fn tab_health(&self, tab: &Tab, cx: &App) -> Option<Tone> {
         let paths = match tab {
+            Tab::Plugin { plugin, page } => return self.plugin_tone(plugin, page),
             Tab::Server(path) => std::slice::from_ref(path),
             Tab::Group(name) => &self.group(name)?.servers,
             _ => return None,

@@ -33,6 +33,9 @@ pub trait Plugin {
 
     fn command(&mut self, _command: &str, _cx: &mut Context<Self::Msg>) {}
 
+    /// A folder the user chose after [`Context::pick_folder`].
+    fn folder(&mut self, _id: &str, _path: PathBuf, _cx: &mut Context<Self::Msg>) {}
+
     /// Keel closed the input: stop what runs, then return. Keel waits for this
     /// as long as the last [`Context::busy`] said it must.
     fn closed(&mut self) {}
@@ -116,8 +119,23 @@ impl<M> Context<M> {
 
     /// Tells Keel how many things run that must be stopped in order, such as
     /// servers. Keel asks before quitting while it is not 0.
-    pub fn busy(&mut self, count: u32) {
-        self.out.push(FromPlugin::Busy { count });
+    /// `paths` are what they belong to: Keel warns before a change under them.
+    pub fn busy(&mut self, count: u32, paths: Vec<String>) {
+        self.out.push(FromPlugin::Busy { count, paths });
+    }
+
+    /// Opens an `http` or `https` address in the browser.
+    pub fn open_url(&mut self, url: impl Into<String>) {
+        self.out.push(FromPlugin::OpenUrl { url: url.into() });
+    }
+
+    pub fn copy(&mut self, text: impl Into<String>) {
+        self.out.push(FromPlugin::Copy { text: text.into() });
+    }
+
+    /// Asks the user for folders; [`Plugin::folder`] gets each one with this `id`.
+    pub fn pick_folder(&mut self, id: impl Into<String>) {
+        self.out.push(FromPlugin::PickFolder { id: id.into() });
     }
 
     pub fn open_page(&mut self, page: impl Into<String>) {
@@ -228,6 +246,9 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                 }
                 Incoming::Keel(ToPlugin::Command { command }) => {
                     self.plugin.command(&command, &mut self.context)
+                }
+                Incoming::Keel(ToPlugin::Folder { id, path }) => {
+                    self.plugin.folder(&id, PathBuf::from(path), &mut self.context)
                 }
                 Incoming::Keel(ToPlugin::Show { page }) => {
                     self.pages.insert(page, None);
