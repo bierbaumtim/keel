@@ -21,7 +21,7 @@ Keel ist eine zentrale Desktop-App für Entwickler. Das erste Modul ist ein voll
 - Keine Hosting-Integration (Pull Requests, Issues, CI).
 - Keine eigene Zugangsdatenverwaltung, kein eigener SSH-Client.
 - Keine IDE: Editiert wird nur im Kontext von Git (Diff, Konflikt, Working Tree).
-- Weitere eingebaute Dev-Module über das Server-Modul hinaus kommen später und werden dann entworfen. Zusätzliche, auch private Funktionen kommen als Plugins, die zur Laufzeit geladen werden (`PLUGINS.md`). Git- und Server-Modul bleiben eingebaut.
+- Weitere eingebaute Dev-Module über das Server-Modul hinaus kommen später und werden dann entworfen. Zusätzliche, auch private Funktionen kommen als Plugins, die zur Laufzeit geladen werden (`PLUGINS.md`). Das Git-Modul bleibt eingebaut; das Server-Modul ist seit 2026-12-21 das mitgelieferte Plugin `keel-dotnet` (`PLUGINS.md`, Abschnitt 10).
 
 ## 2. Funktionale Anforderungen
 
@@ -206,7 +206,7 @@ Aus der Bibliothek kommen Tabellen, virtuelle Listen, Dock-Layout, Editor und Di
 Cargo-Workspace mit diesen Crates:
 
 - `keel-git`: Runner, Parser, Repo-Scan, Operationen. Ohne UI-Abhängigkeit, gegen echte temporäre Repos testbar.
-- `keel-dotnet`: Projekt-Scan, Streaming-Prozess, Port-Abfrage für das Server-Modul (8.5). Ohne UI-Abhängigkeit.
+- `keel-dotnet`: Projekt-Scan, Streaming-Prozess, Port-Abfrage für das Server-Modul (8.5), und das Programm `keel-dotnet`, das daraus ein Plugin macht. Ohne UI-Abhängigkeit. Abschnitt 8 beschreibt das Verhalten; die Oberfläche zeichnet jetzt das Plugin über das Protokoll.
 - `keel-process`: Prozessgruppe und Baum-Stopp, gemeinsam genutzt von `keel-git` und `keel-dotnet`.
 - `keel-app`: GPUI-Oberfläche, Zustand, Einstellungen. Dasselbe Binary dient als Askpass- und Sequence-Editor-Hilfsprogramm (interaktiver Rebase).
 

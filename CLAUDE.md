@@ -14,10 +14,11 @@ Desktop app (Rust, GPUI) for working with many Git repositories and running ASP.
 
 - `crates/keel-app`: GPUI interface (`src/view/`), state, settings.
 - `crates/keel-git`: runs the installed `git` CLI, parsers, scan and operations.
-- `crates/keel-dotnet`: project scan, build and run, ports.
+- `crates/keel-dotnet`: project scan, build and run, ports, and the `keel-dotnet` program: the .NET servers as a plugin (bundled; Keel adds it once when an old config had servers).
+- `crates/keel-plugin-protocol`, `keel-plugin-sdk`, `keel-ui-codegen`: the plugin system (`docs/PLUGINS.md`).
 - `crates/keel-process`: process trees, shared by the two above.
 
-Only `keel-app` depends on UI crates.
+Only `keel-app` depends on UI crates. `keel-app` does not depend on `keel-dotnet`; it only starts the plugin program.
 
 ## UI
 

@@ -21,13 +21,14 @@ Early stage (0.1.0), for personal use. Developed on macOS; Windows is a target b
 
 Keel stores no credentials. It uses your existing credential helpers, SSH agent and signing setup, and passes an SSH or GPG key passphrase through when one is asked for.
 
-**Servers** (ASP.NET):
+**Servers** (ASP.NET), as the bundled `keel-dotnet` plugin (an older Keel's server list is handed over on the first start):
 
 - Finds `.csproj` files under a folder
 - Builds, runs, restarts and stops them, with coloured, filterable console output
 - Shows the ports each server is actually listening on
-- Saved groups that show several consoles in one tab
-- Links a server to its repository and warns before a bulk pull or switch under a running server
+- Saved groups that show several consoles in one tab; a page and a status dot in the sidebar for each server
+- Opens a server's repository and warns before a bulk pull or switch under a running server
+- The overview no longer has a servers side; the plugin's Servers page lists them
 
 The interface is available in English and German, with a light and a dark theme. `Cmd+K` (`Ctrl+K` on Windows) opens the command palette.
 

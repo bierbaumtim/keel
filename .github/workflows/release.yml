@@ -74,7 +74,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build
-        run: cargo build --release -p keel-app --target x86_64-pc-windows-msvc
+        run: cargo build --release -p keel-app -p keel-dotnet --target x86_64-pc-windows-msvc
 
       - name: Archive
         shell: bash
@@ -82,7 +82,7 @@ jobs:
           VERSION="${GITHUB_REF#refs/tags/}"
           dir="Keel-$VERSION-x86_64-pc-windows-msvc"
           mkdir "$dir"
-          cp target/x86_64-pc-windows-msvc/release/keel.exe assets/keel.ico "$dir/"
+          cp target/x86_64-pc-windows-msvc/release/keel.exe target/x86_64-pc-windows-msvc/release/keel-dotnet.exe assets/keel.ico "$dir/"
           7z a "$dir.zip" "$dir"
 
       - name: Upload

@@ -8,7 +8,7 @@ Stand: 2026-12-20. Umgesetzt; Abweichungen und Offenes stehen in Abschnitt 9. Ei
 - Änderungen an internen Funktionen erfordern **keinen Neubau von Keel**. Plugins werden zur Laufzeit geladen.
 - Plugins liefern eigene Logik, eigene Oberfläche und Einträge in Sidebar, Command Center und Menüs.
 - Plugins werden in Rust geschrieben. Die Oberfläche ist in Rust definiert und soll sich an `gpui-component` anlehnen.
-- Git und .NET bleiben fest eingebaut. Sie enthalten nichts Privates, und ein Auslagern würde das Protokoll zwingen, ihre gesamte Oberfläche abzubilden.
+- Git bleibt fest eingebaut: Ein Auslagern würde das Protokoll zwingen, die gesamte Oberfläche abzubilden. Das .NET-Server-Modul ist seit 2026-12-21 ein Plugin (Abschnitt 10).
 
 ## 2. Architektur
 
@@ -178,7 +178,7 @@ Code-Editor oder Commit-Graph eines Plugins sind damit nicht sinnvoll umsetzbar.
 
 ## 9. Stand der Umsetzung
 
-Protokollversion 1.1. Die Ergänzungen gegenüber 1.0 sind nur optionale Felder.
+Protokollversion 1.2. Die Ergänzungen gegenüber 1.0 sind nur optionale Felder und neue Nachrichten, die ältere Fassungen ignorieren.
 
 ### Menüs, Tasten, Ziehen
 
@@ -205,6 +205,22 @@ Die von Hand geschriebenen Komponenten gelten als experimentell: Der Generator p
 - Tastenkürzel, die Keel oder ein Eingabefeld schon belegt, werden bei jeder Anmeldung entfernt und einmal gemeldet.
 - Ereignisse tragen ID und Name statt der Nachricht; Zusatztasten und Klickzahl werden nicht übertragen.
 - Ein Programm, das erneut hinzugefügt wird, bekommt seine alte ID und damit seine Daten. Entfernen löscht weder Programm noch Daten.
+
+## 10. Das Server-Modul als Plugin (1.2)
+
+Das Programm `keel-dotnet` (Crate `keel-dotnet`, `src/main.rs`) ersetzt das eingebaute Server-Modul. Dafür kamen in 1.2 hinzu:
+
+| Ergänzung | Zweck |
+|---|---|
+| `Item.tone`, `detail`, `section`, `action` | Seiten in der Seitenleiste mit Farbpunkt, Kurztext (Port), Abschnitt und Knopf (Start/Stopp); der Punkt steht auch im Tab |
+| `log` mit `spans` (`colored_log`) | farbige Konsole |
+| `open_url`, `copy`, `pick_folder` / `folder` | Browser, Zwischenablage, Ordnerauswahl. `open_url` nur `http(s)`, höchstens einmal pro Sekunde |
+| `busy { count, paths }` | Das Plugin meldet, was läuft. Keel fragt vor dem Beenden und gibt dem Plugin bis zu 30 Sekunden, und es warnt vor Pull und Wechsel unter einem laufenden Server |
+| `Plugin::closed` im SDK | Keel schließt stdin, das Plugin stoppt seine Server und endet. Ein Signal würde sie zurücklassen, denn sie laufen in eigenen Sitzungen |
+
+**Einmalige Übernahme.** Beim Laden einer alten `config.toml` mit Servern schreibt Keel die Server, Gruppen, Ordner und Einstellungen in die Daten des Plugins `dotnet` und trägt das mitgelieferte Programm neben der App-Datei ein. Das ist die **einzige Ausnahme** von „Ein Plugin startet nur durch eine ausdrückliche Handlung“ (Abschnitt 7): Der Nutzer hat die Server selbst angelegt, und das Programm gehört zur App. Tabs `Server` und `Group` werden zu Seiten `s:<Projekt>` und `g:<Name>` des Plugins. Bei Neuinstallationen trägt der Nutzer `keel-dotnet` selbst ein.
+
+**Weggefallen:** die Server-Seite der Übersicht, das Ziehen von Ordnern auf die Server-Übersicht (stattdessen auf die Seite „Server“ des Plugins), Umbenennen in der Seitenleiste (Feld „Eigener Name“ auf der Server-Seite), Port-Klick zeigt im Plugin als Knopf. Die Konsole zeigt die letzten 500 Zeilen; der Filter durchsucht alle gehaltenen.
 
 ## Verworfen
 

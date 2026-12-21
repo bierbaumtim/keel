@@ -67,8 +67,15 @@ echo "[sign-macos] Writing the App Store Connect API key"
 API_KEY_PATH="$WORKDIR/AuthKey_${APPLE_API_KEY_ID}.p8"
 echo "$APPLE_API_KEY_BASE64" | base64 --decode -o "$API_KEY_PATH"
 
+# Inside out and one by one, not with --deep: notarization wants every program signed
+# with the hardened runtime and a timestamp.
+echo "[sign-macos] Codesigning the programs in $APP_PATH"
+for program in "$APP_PATH"/Contents/MacOS/*; do
+  codesign --force --sign "$APPLE_SIGNING_IDENTITY" --keychain "$KEYCHAIN_PATH" \
+    --options runtime --timestamp "$program"
+done
 echo "[sign-macos] Codesigning $APP_PATH"
-codesign --force --deep --sign "$APPLE_SIGNING_IDENTITY" --keychain "$KEYCHAIN_PATH" \
+codesign --force --sign "$APPLE_SIGNING_IDENTITY" --keychain "$KEYCHAIN_PATH" \
   --options runtime --timestamp "$APP_PATH"
 codesign --verify --strict --verbose=2 "$APP_PATH"
 
