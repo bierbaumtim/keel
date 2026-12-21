@@ -4,6 +4,7 @@ mod clone;
 mod command;
 mod link;
 mod modal;
+mod notifications;
 mod outline;
 mod peek;
 mod plugin_install;
@@ -140,6 +141,7 @@ pub struct Keel {
     plugin_install: Option<plugin_install::PluginInstall>,
     /// Search and activity over all repositories.
     across: across::Across,
+    notifications: notifications::Notifications,
     /// What the repository tab about to be shown should show.
     reveal: Option<(PathBuf, repo::Reveal)>,
     /// The branches offered for deletion, while asked.
@@ -338,6 +340,7 @@ impl Keel {
             clone: None,
             plugin_install: None,
             across: across::Across::new(query),
+            notifications: Default::default(),
             reveal: None,
             cleanup: None,
             generation: 0,

@@ -21,6 +21,8 @@ Early stage (0.1.0), for personal use. Developed on macOS; Windows is a target b
 
 Keel stores no credentials. It uses your existing credential helpers, SSH agent and signing setup, and passes an SSH or GPG key passphrase through when one is asked for.
 
+**Notifications** from GitHub and GitLab, read through the `gh` and `glab` CLIs with their own login (install and log in to them first; Keel stores nothing). The sidebar shows the unread count.
+
 **Servers** (ASP.NET), as the bundled `keel-dotnet` plugin (an older Keel's server list is handed over on the first start):
 
 - Finds `.csproj` files under a folder

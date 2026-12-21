@@ -107,6 +107,11 @@ impl Keel {
         );
         add(t!("search_all_title").into(), None, Cmd::Open(Tab::Search));
         add(t!("activity").into(), None, Cmd::Open(Tab::Activity));
+        add(
+            t!("notifications").into(),
+            None,
+            Cmd::Open(Tab::Notifications),
+        );
         for (title, tab) in self.plugin_pages() {
             add(title, None, Cmd::Open(tab));
         }

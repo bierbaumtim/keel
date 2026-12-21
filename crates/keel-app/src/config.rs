@@ -71,6 +71,8 @@ pub enum Tab {
     Search,
     /// Recent commits of all repositories.
     Activity,
+    /// What GitHub and GitLab want you to look at.
+    Notifications,
 }
 
 /// A tab as it may be stored, with those of earlier versions. An unknown one
@@ -89,6 +91,7 @@ enum TabRepr {
     },
     Search,
     Activity,
+    Notifications,
 }
 
 impl From<TabRepr> for Tab {
@@ -106,6 +109,7 @@ impl From<TabRepr> for Tab {
             TabRepr::Plugin { plugin, page } => Tab::Plugin { plugin, page },
             TabRepr::Search => Tab::Search,
             TabRepr::Activity => Tab::Activity,
+            TabRepr::Notifications => Tab::Notifications,
         }
     }
 }
@@ -411,6 +415,7 @@ mod tests {
             pull: "rebase".into(),
             tabs: vec![
                 Tab::Overview,
+                Tab::Notifications,
                 Tab::Repo("/a b/ü".into()),
                 Tab::Plugin {
                     plugin: "demo".into(),

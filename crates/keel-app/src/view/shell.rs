@@ -129,6 +129,7 @@ impl Keel {
             Some(Tab::Search) => self.across.query.focus_handle(cx).focus(window, cx),
             // Read again when it is shown next: things were committed since.
             Some(Tab::Activity) => self.across.commits = None,
+            Some(Tab::Notifications) => self.notifications.age(),
             _ => {}
         }
         // Saved at once: quitting from the Dock asks nobody.
@@ -334,6 +335,7 @@ impl Keel {
             Tab::Settings => t!("settings").into(),
             Tab::Search => t!("search_all_title").into(),
             Tab::Activity => t!("activity").into(),
+            Tab::Notifications => t!("notifications").into(),
             Tab::Plugin { plugin, page } => self.plugin_title(plugin, page),
             Tab::Repo(path) => path
                 .file_name()
@@ -393,6 +395,7 @@ impl Keel {
 
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let shown = self.tabs.get(self.active);
+        let unread = self.notifications.unread();
         let (plain_pages, sections) = self.plugin_sidebar();
         let plugin_items: Vec<SidebarMenuItem> = sections
             .into_iter()
@@ -437,6 +440,18 @@ impl Keel {
                 IconName::Calendar,
                 Tab::Activity,
             ))
+            .child(
+                entry(
+                    t!("notifications").into(),
+                    IconName::Bell,
+                    Tab::Notifications,
+                )
+                .suffix(move |_, _| {
+                    div()
+                        .text_xs()
+                        .children((unread > 0).then(|| unread.to_string()))
+                }),
+            )
             .child(
                 SidebarMenuItem::new(t!("command_center").to_string())
                     .cursor_pointer()
@@ -817,6 +832,7 @@ impl Render for Keel {
             Some(Tab::Settings) => self.settings(window, cx),
             Some(Tab::Search) => self.search_page(cx),
             Some(Tab::Activity) => self.activity_page(cx),
+            Some(Tab::Notifications) => self.notifications_page(cx),
             Some(Tab::Plugin { plugin, page }) => {
                 let (plugin, page) = (plugin.clone(), page.clone());
                 self.plugin_page(&plugin, &page, cx)

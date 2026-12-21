@@ -18,7 +18,7 @@ Keel ist eine zentrale Desktop-App für Entwickler. Das erste Modul ist ein voll
 ### Nicht-Ziele (erste Version)
 
 - Kein Linux-Build (nicht angefragt, wird aber auch nicht aktiv verbaut).
-- Keine Hosting-Integration (Pull Requests, Issues, CI).
+- Keine Hosting-Integration (Pull Requests, Issues, CI). Ausnahme: Die Seite „Benachrichtigungen“ liest GitHub-Benachrichtigungen und GitLab-To-dos über `gh` und `glab` mit deren Anmeldung (nur lesen, nichts gespeichert).
 - Keine eigene Zugangsdatenverwaltung, kein eigener SSH-Client.
 - Keine IDE: Editiert wird nur im Kontext von Git (Diff, Konflikt, Working Tree).
 - Weitere eingebaute Dev-Module über das Server-Modul hinaus kommen später und werden dann entworfen. Zusätzliche, auch private Funktionen kommen als Plugins, die zur Laufzeit geladen werden (`PLUGINS.md`). Das Git-Modul bleibt eingebaut; das Server-Modul ist seit 2026-12-21 das mitgelieferte Plugin `keel-dotnet` (`PLUGINS.md`, Abschnitt 10).
