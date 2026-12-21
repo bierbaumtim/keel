@@ -162,9 +162,11 @@ impl RepoView {
             },
         );
         let (git, repo, file) = (self.git.clone(), self.path.clone(), path.clone());
+        // A remote repository shows the past of the branch chosen in the explorer.
+        let rev = self.rev.clone();
         background(
             cx,
-            move || git.file_history(&repo, &file, HISTORY),
+            move || git.file_history(&repo, &file, rev.as_deref(), HISTORY),
             move |this, result, cx| {
                 if let Some(inspect) = &mut this.inspect
                     && inspect.path == path

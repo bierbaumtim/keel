@@ -89,7 +89,7 @@ and `--` before the host so a host cannot be an option.
    and says when it last did.
 4. (done) The explorer lists `ls-tree` and opens `cat-file`
    of `HEAD:<path>`. Blame, file history and commit diffs already took a revision.
-   A picker above the file tree chooses the branch or tag (`RepoView::rev`); blame follows it, file history still starts at the default branch.
+   A picker above the file tree chooses the branch or tag (`RepoView::rev`); blame and file history follow it.
 5. SSH via option 2 works already (`ssh://` and `git@host:path` addresses are
    cached like any other). Option 1 (git over `ssh` per read) is not built.
 

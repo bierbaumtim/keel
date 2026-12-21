@@ -85,7 +85,9 @@ fn follows_a_renamed_file_and_blames_its_lines() {
     f.git(&repo, &["commit", "-q", "-m", "rename"]);
     f.commit(&repo, "new name", "1\n2\n3\nfour\n");
 
-    let history = git.file_history(&repo, "new name".as_ref(), 50).unwrap();
+    let history = git
+        .file_history(&repo, "new name".as_ref(), None, 50)
+        .unwrap();
     let subjects: Vec<&str> = history.iter().map(|(c, _)| c.subject.as_str()).collect();
     assert_eq!(subjects.len(), 3, "{subjects:?}");
     assert_eq!(history[1].1.original.as_deref(), Some("old".as_ref()));
@@ -284,6 +286,16 @@ fn a_lean_cache_fetches_trees_when_they_are_needed() {
     );
     let files = git.tree_files(&cache, "HEAD").unwrap();
     assert_eq!(files, [std::path::PathBuf::from("file")]);
-    let history = git.file_history(&cache, "file".as_ref(), 10).unwrap();
+    let history = git.file_history(&cache, "file".as_ref(), None, 10).unwrap();
     assert_eq!(history.len(), 2);
+    // From an older commit, only what led to it.
+    let first = f.git(&cache, &["rev-list", "--max-parents=0", "HEAD"]);
+    let history = git
+        .file_history(&cache, "file".as_ref(), Some(&first), 10)
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert!(
+        git.file_history(&cache, "file".as_ref(), Some("--all"), 10)
+            .is_err()
+    );
 }

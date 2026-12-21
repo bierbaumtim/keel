@@ -258,13 +258,18 @@ impl crate::Git {
     }
 
     /// The commits that touched the file, newest first, following renames; each
-    /// with what it did to the file under the name it had then.
+    /// with what it did to the file under the name it had then. From `HEAD`, or
+    /// from `rev`.
     pub fn file_history(
         &self,
         repo: &Path,
         path: &Path,
+        rev: Option<&str>,
         limit: usize,
     ) -> Result<Vec<(Commit, Change)>> {
+        if rev.is_some_and(|rev| rev.is_empty() || rev.starts_with('-')) {
+            return Err("invalid revision".into());
+        }
         let mut command = args(&[
             "--literal-pathspecs",
             "-c",
@@ -277,6 +282,7 @@ impl crate::Git {
             "--format=%x01%H%x00%P%x00%an%x00%ae%x00%at%x00%s",
         ]);
         command.push(format!("--max-count={limit}").into());
+        command.extend(rev.map(Into::into));
         command.push("--".into());
         command.push(path.into());
         let output = self.checked(repo, &command)?.stdout;
