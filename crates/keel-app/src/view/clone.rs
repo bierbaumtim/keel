@@ -9,6 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::thread;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::notification::Notification;
@@ -26,6 +27,8 @@ pub struct CloneDialog {
     /// Adds a read-only cache of a repository that stays where it is, instead of
     /// a clone in a folder.
     remote: bool,
+    /// For a remote repository: no directory listings either, for huge ones.
+    lean: bool,
     url: Entity<InputState>,
     /// The folder the clone is put into.
     folder: Entity<InputState>,
@@ -41,11 +44,12 @@ fn add_cache(
     git: &keel_git::Git,
     url: &str,
     target: &std::path::Path,
+    lean: bool,
 ) -> Result<(PathBuf, bool), String> {
     let path = if keel_git::is_cache(target) {
         keel_git::normalize(target)
     } else {
-        git.clone_bare_cache(url, target)?
+        git.clone_bare_cache(url, target, lean)?
     };
     let partial = git.cache_is_partial(&path);
     Ok((path, partial))
@@ -77,6 +81,7 @@ impl Keel {
         let url = cx.new(|cx| InputState::new(window, cx));
         self.clone = Some(CloneDialog {
             remote,
+            lean: false,
             url,
             folder: cx.new(|cx| InputState::new(window, cx)),
             name: cx.new(|cx| InputState::new(window, cx)),
@@ -189,7 +194,7 @@ impl Keel {
         if name.is_empty() {
             name = folder_name(&url);
         }
-        let remote = dialog.remote;
+        let (remote, lean) = (dialog.remote, dialog.lean);
         let (folder, name) = if remote {
             let target = cache_root
                 .ok_or(Refused::Address)
@@ -227,7 +232,7 @@ impl Keel {
         let (sender, receiver) = async_channel::bounded(1);
         thread::spawn(move || {
             let result = if remote {
-                add_cache(&git, &url, &folder.join(&name))
+                add_cache(&git, &url, &folder.join(&name), lean)
             } else {
                 git.clone_repository(&url, &folder, &name)
                     .map(|path| (path, true))
@@ -296,6 +301,18 @@ impl Keel {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(t!("remote_hint").to_string())
+            }))
+            .children(dialog.remote.then(|| {
+                Checkbox::new("remote-lean")
+                    .cursor_pointer()
+                    .label(t!("remote_lean").to_string())
+                    .checked(dialog.lean)
+                    .on_click(cx.listener(|this, checked, _, cx| {
+                        if let Some(dialog) = this.clone.as_mut().filter(|d| d.cancel.is_none()) {
+                            dialog.lean = *checked;
+                        }
+                        cx.notify();
+                    }))
             }))
             .children((!dialog.remote).then(|| field(t!("clone_folder").into(), &dialog.folder)))
             .children((!dialog.remote).then(|| {

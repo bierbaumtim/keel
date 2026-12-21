@@ -1406,3 +1406,6 @@ remote_credentials:
 remote_not_partial:
   en: "The server cannot send history without file contents, so everything was copied. This may take a lot of disk space."
   de: "Der Server kann die Historie nicht ohne Dateiinhalte senden, daher wurde alles kopiert. Das kann viel Speicherplatz brauchen."
+remote_lean:
+  en: "Very large repository: download only the commits (much smaller; file history, blame and commit files are slower)"
+  de: "Sehr großes Repository: nur Commits laden (viel kleiner; Dateihistorie, Blame und Commit-Dateien sind langsamer)"

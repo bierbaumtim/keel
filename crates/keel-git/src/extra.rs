@@ -368,8 +368,10 @@ impl crate::Git {
 
     /// A bare clone without file contents (`--filter=blob:none`) into `target`,
     /// which must not exist yet: the read-only cache behind a remote repository.
-    /// Blobs are fetched on demand when a diff or file is opened.
-    pub fn clone_bare_cache(&self, url: &str, target: &Path) -> Result<PathBuf> {
+    /// Blobs are fetched on demand when a diff or file is opened. With `lean` the
+    /// directory listings are left out too (`tree:0`): far less to download, but
+    /// file history, blame and a commit's files then fetch trees as they go.
+    pub fn clone_bare_cache(&self, url: &str, target: &Path, lean: bool) -> Result<PathBuf> {
         if url.is_empty() || url.starts_with('-') {
             return Err("an address is needed".into());
         }
@@ -384,7 +386,18 @@ impl crate::Git {
         let result = self
             .remote_with(
                 parent,
-                &["clone", "--bare", "--filter=blob:none", "--", url, &name],
+                &[
+                    "clone",
+                    "--bare",
+                    if lean {
+                        "--filter=tree:0"
+                    } else {
+                        "--filter=blob:none"
+                    },
+                    "--",
+                    url,
+                    &name,
+                ],
                 None,
                 &[],
                 LONG_TIMEOUT,

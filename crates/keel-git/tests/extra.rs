@@ -194,7 +194,7 @@ fn caches_a_remote_as_a_bare_clone_without_blobs() {
     let git = f.runner();
     let url = format!("file://{}", origin.display());
     let cache = f.root.join("cache").join("remote");
-    git.clone_bare_cache(&url, &cache).unwrap();
+    git.clone_bare_cache(&url, &cache, false).unwrap();
     assert_eq!(
         f.git(&cache, &["rev-parse", "--is-bare-repository"]),
         "true"
@@ -205,15 +205,15 @@ fn caches_a_remote_as_a_bare_clone_without_blobs() {
     );
     assert_eq!(f.git(&cache, &["log", "--format=%s", "-1"]), "one");
     assert!(
-        git.clone_bare_cache(&url, &cache).is_err(),
+        git.clone_bare_cache(&url, &cache, false).is_err(),
         "existing target"
     );
     assert!(
-        git.clone_bare_cache("--upload-pack=x", &f.root.join("x"))
+        git.clone_bare_cache("--upload-pack=x", &f.root.join("x"), false)
             .is_err()
     );
     assert!(
-        git.clone_bare_cache("file:///nowhere", &f.root.join("bad"))
+        git.clone_bare_cache("file:///nowhere", &f.root.join("bad"), false)
             .is_err()
     );
     assert!(!f.root.join("bad").exists());
@@ -229,7 +229,7 @@ fn reads_a_cache_and_never_changes_it() {
     let git = f.runner().cache();
     let url = format!("file://{}", origin.display());
     let cache = f.root.join("cache");
-    git.clone_bare_cache(&url, &cache).unwrap();
+    git.clone_bare_cache(&url, &cache, false).unwrap();
     assert!(keel_git::is_cache(&cache) && !keel_git::is_cache(&origin));
     assert!(git.cache_is_partial(&cache));
 
@@ -265,4 +265,25 @@ fn reads_a_cache_and_never_changes_it() {
         git.perform(&cache, &Action::Switch("main".into())),
         Outcome::Skipped(keel_git::Skip::ReadOnly)
     );
+}
+
+#[test]
+fn a_lean_cache_fetches_trees_when_they_are_needed() {
+    let f = Fixture::new("leancache");
+    let (origin, _) = f.origin_and_clone();
+    f.git(&origin, &["config", "uploadpack.allowFilter", "true"]);
+    f.commit(&origin, "file", "two");
+    let git = f.runner().cache();
+    let cache = f.root.join("lean");
+    git.clone_bare_cache(&format!("file://{}", origin.display()), &cache, true)
+        .unwrap();
+    assert!(git.cache_is_partial(&cache));
+    assert_eq!(
+        f.git(&cache, &["config", "remote.origin.partialclonefilter"]),
+        "tree:0"
+    );
+    let files = git.tree_files(&cache, "HEAD").unwrap();
+    assert_eq!(files, [std::path::PathBuf::from("file")]);
+    let history = git.file_history(&cache, "file".as_ref(), 10).unwrap();
+    assert_eq!(history.len(), 2);
 }

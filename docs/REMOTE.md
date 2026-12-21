@@ -111,5 +111,6 @@ and only that, only below Keel's own `remote` folder.
 - Servers that do not support filters (old self-hosted, some SSH hosts) silently
   fall back to a full clone; check `partialclonefilter` after cloning and tell the user.
 - Many repos x big caches: need a size display and "clear cache".
+- `tree:0` is offered as a checkbox in the add dialog ("very large repository"); the default stays `blob:none`.
 - Private repos: the first clone may prompt for login; reuse askpass flow.
 - Cache folder names from hosts/owners must be sanitised (no `..`, separators).
