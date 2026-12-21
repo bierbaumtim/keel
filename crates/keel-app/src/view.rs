@@ -1,13 +1,10 @@
 mod across;
-mod ansi;
 mod cleanup;
 mod clone;
 mod command;
-mod group;
 mod link;
 mod modal;
 mod outline;
-mod overview;
 mod peek;
 mod plugin_install;
 mod plugins;
@@ -15,8 +12,6 @@ mod prompt;
 mod render;
 mod repo;
 mod schema;
-mod server;
-mod servers;
 mod settings;
 mod shell;
 mod style;
@@ -42,7 +37,7 @@ use keel_git::{
 };
 use rust_i18n::t;
 
-use crate::config::{Config, Draft, RepoEntry, ServerEntry, load_drafts};
+use crate::config::{Config, Draft, RepoEntry, load_drafts};
 use crate::model::{Column, Job, Line, Row};
 
 /// File beside the settings that holds unsaved editor text.
@@ -95,14 +90,12 @@ struct Candidate {
 
 enum Found {
     Repo(RepoEntry),
-    Server(ServerEntry),
 }
 
 impl Found {
     fn path(&self) -> &Path {
         match self {
             Found::Repo(entry) => &entry.path,
-            Found::Server(entry) => &entry.path,
         }
     }
 }
@@ -172,28 +165,14 @@ pub struct Keel {
     active: usize,
     /// State of the open repository tabs.
     repo_tabs: std::collections::HashMap<PathBuf, (Entity<repo::RepoView>, [Subscription; 5])>,
-    /// Projects that were opened or started, by project file.
-    servers: std::collections::HashMap<PathBuf, (Entity<server::Server>, Subscription)>,
-    /// Servers ticked for a bulk action, and the one the keys are on.
-    checked_servers: HashSet<PathBuf>,
-    focused_server: Option<PathBuf>,
-    server_scroll: UniformListScrollHandle,
-    /// The server that fills its group's tab for now.
-    maximized: Option<PathBuf>,
-    /// The group being renamed, and the field for it.
-    renaming: Option<(group::Renamed, Entity<InputState>, Subscription)>,
     /// The dialogs on screen.
     modals: modal::OpenModals,
-    /// The servers being chosen for a group.
-    picking: Option<group::Picking>,
     /// The running plugins, by id.
     plugins: BTreeMap<String, plugins::Loaded>,
     /// Tabs a plugin asked for, opened with the next frame.
     plugin_opens: Vec<shell::Tab>,
     /// The menu bar drawn in the title bar, where the system has none.
     menu_bar: Option<Entity<AppMenuBar>>,
-    /// The loop that asks for ports is running.
-    watching_ports: bool,
     /// A bulk action asked about because servers run.
     confirm: Option<link::Confirm>,
     /// The theme's own code font and size.
@@ -218,10 +197,6 @@ fn restore_tabs(config: &Config, there: impl Fn(&Path) -> bool) -> (Vec<shell::T
     for tab in &config.tabs {
         let gone = match tab {
             shell::Tab::Repo(path) => !there(path),
-            shell::Tab::Server(path) => {
-                !config.servers.iter().any(|server| &server.path == path) || !there(path)
-            }
-            shell::Tab::Group(name) => !config.groups.iter().any(|group| &group.name == name),
             shell::Tab::Plugin { plugin, .. } => !config
                 .plugins
                 .iter()
@@ -314,7 +289,6 @@ impl Keel {
             cx.on_app_quit(|this: &mut Self, cx| {
                 this.keep_drafts(cx);
                 // Also when quit from the Dock, which asks nobody.
-                this.stop_servers_now(cx);
                 this.stop_plugins_now();
                 async {}
             }),
@@ -377,18 +351,10 @@ impl Keel {
             tabs,
             active,
             repo_tabs: Default::default(),
-            servers: Default::default(),
-            checked_servers: Default::default(),
-            focused_server: None,
-            server_scroll: UniformListScrollHandle::new(),
-            maximized: None,
-            renaming: None,
             modals: Vec::new(),
-            picking: None,
             plugins: Default::default(),
             plugin_opens: Vec::new(),
             menu_bar: (!cfg!(target_os = "macos")).then(|| AppMenuBar::new(cx)),
-            watching_ports: false,
             confirm: None,
             code_font: None,
             fields: Default::default(),
@@ -747,7 +713,6 @@ impl Keel {
                 this.add(added, cx);
                 if !offered.is_empty() {
                     this.pending = Some(offered);
-                    this.show_side(false, cx);
                 }
                 cx.notify();
             },
@@ -811,107 +776,14 @@ impl Keel {
     }
 
     fn accept_pending(&mut self, cx: &mut Context<Self>) {
-        let (mut repos, mut servers) = (Vec::new(), Vec::new());
+        let mut repos = Vec::new();
         for candidate in self.pending.take().into_iter().flatten() {
             match candidate.found {
                 _ if !candidate.checked => {}
                 Found::Repo(entry) => repos.push(entry),
-                Found::Server(entry) => servers.push(entry),
             }
         }
         self.add(repos, cx);
-        self.add_servers(servers);
-        cx.notify();
-    }
-
-    fn pick_project_folders(&mut self, cx: &mut Context<Self>) {
-        self.pick(Self::scan_projects, cx);
-    }
-
-    /// Offers the projects in these folders that are not listed yet.
-    fn scan_projects(&mut self, folders: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let (depth, skip) = (self.config.depth(), self.config.scan_skip.clone());
-        self.scan_in_background(
-            folders,
-            move |folder| keel_dotnet::projects(folder, depth, &skip),
-            move |this, found, cx| {
-                let mut known: HashSet<PathBuf> = this
-                    .config
-                    .servers
-                    .iter()
-                    .map(|server| server.path.clone())
-                    .collect();
-                let mut offered = Vec::new();
-                for (root, found) in found {
-                    for path in found {
-                        if known.insert(path.clone()) {
-                            let root = root.clone();
-                            offered.push(Candidate {
-                                found: Found::Server(ServerEntry {
-                                    path,
-                                    root,
-                                    label: None,
-                                }),
-                                checked: true,
-                            });
-                        }
-                    }
-                }
-                if offered.is_empty() {
-                    this.notice = Some(t!("no_new_projects").into());
-                } else {
-                    this.pending = Some(offered);
-                    this.show_side(true, cx);
-                }
-                cx.notify();
-            },
-            cx,
-        );
-    }
-
-    fn add_servers(&mut self, entries: Vec<ServerEntry>) {
-        if entries.is_empty() {
-            return;
-        }
-        for entry in entries {
-            if !self.config.server_roots.contains(&entry.root) {
-                self.config.server_roots.push(entry.root.clone());
-            }
-            self.config.servers.push(entry);
-        }
-        self.sort_servers();
-        self.config.servers_collapsed = false;
-        self.save();
-    }
-
-    fn sort_servers(&mut self) {
-        self.config
-            .servers
-            .sort_by_cached_key(|server| (server.name().to_lowercase(), server.path.clone()));
-    }
-
-    /// Takes a project out of the list; no file is touched.
-    fn remove_server(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((server, _)) = self.servers.remove(path) {
-            server.update(cx, |server, cx| server.stop(cx));
-        }
-        let tab = shell::Tab::Server(path.to_owned());
-        if let Some(index) = self.tabs.iter().position(|open| *open == tab) {
-            self.close_tab(index, window, cx);
-        }
-        self.config.servers.retain(|server| server.path != path);
-        self.checked_servers.remove(path);
-        for group in &mut self.config.groups {
-            group.servers.retain(|server| server != path);
-        }
-        // It may have been the one building.
-        self.build_next(cx);
-        // As with repositories, a folder with nothing left in it is forgotten.
-        let servers = &self.config.servers;
-        self.config
-            .server_roots
-            .retain(|root| servers.iter().any(|server| &server.root == root));
-        self.save();
         cx.notify();
     }
 

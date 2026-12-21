@@ -9,7 +9,6 @@ use std::sync::{Arc, LazyLock};
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
@@ -23,11 +22,9 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use super::Keel;
-use super::command::{Cmd, shortcut};
-use super::group::Renamed;
+use super::command::shortcut;
 use super::modal::Modal;
 use super::repo::{Changed, Finished, ListMode, RepoView, Request};
-use super::servers::ServerAction;
 use super::style::{
     Lucide, Panes, Tone, canvas, icon, loading, panel, recolor, split, tab_label, tone, waiting,
 };
@@ -163,7 +160,7 @@ impl Keel {
             view.read(cx).unsaved().map(|_| (index, view.clone()))
         });
         let Some((index, view)) = unsaved else {
-            if self.running_servers(cx) + self.busy_plugins() == 0 {
+            if self.busy_plugins() == 0 {
                 return true;
             }
             self.quit_asked = true;
@@ -331,36 +328,13 @@ impl Keel {
         }
     }
 
-    /// The name of the server's tab, to change, and its repository.
-    fn server_heading(&self, path: &Path, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let target = Renamed::Server(path.to_owned());
-        let name = self.name_field(&target, self.server_name(path), cx);
-        h_flex()
-            .gap_2()
-            .child(name)
-            .child(
-                clickable("rename-server")
-                    .ghost()
-                    .xsmall()
-                    .icon(icon(Lucide::Pencil))
-                    .accessibility_label(t!("rename").to_string())
-                    .tooltip(t!("rename").to_string())
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.start_rename(target.clone(), window, cx)
-                    })),
-            )
-            .children(self.repo_link(path, cx))
-    }
-
     fn tab_title(&self, tab: &Tab) -> String {
         match tab {
             Tab::Overview => t!("overview").into(),
             Tab::Settings => t!("settings").into(),
             Tab::Search => t!("search_all_title").into(),
             Tab::Activity => t!("activity").into(),
-            Tab::Group(name) => name.clone(),
             Tab::Plugin { plugin, page } => self.plugin_title(plugin, page),
-            Tab::Server(path) => self.server_name(path),
             Tab::Repo(path) => path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -404,7 +378,8 @@ impl Keel {
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
                             let command = action.command.clone();
-                            let _ = view.update(cx, |this, cx| this.plugin_command(&plugin, command, cx));
+                            let _ = view
+                                .update(cx, |this, cx| this.plugin_command(&plugin, command, cx));
                         })
                 });
                 h_flex()
@@ -425,7 +400,9 @@ impl Keel {
                 let header = SidebarMenuItem::new(name).icon(IconName::SquareTerminal);
                 let items: Vec<_> = pages
                     .into_iter()
-                    .map(|(item, tab, plugin)| self.plugin_sidebar_item(item, tab, plugin, shown, cx))
+                    .map(|(item, tab, plugin)| {
+                        self.plugin_sidebar_item(item, tab, plugin, shown, cx)
+                    })
                     .collect();
                 std::iter::once(header).chain(items)
             })
@@ -515,163 +492,6 @@ impl Keel {
             )
         });
 
-        let collapsed_servers = self.config.servers_collapsed;
-        let view = cx.entity().downgrade();
-        let servers_header = SidebarMenuItem::new(t!("servers").to_string())
-            .cursor_pointer()
-            .icon(if collapsed_servers {
-                IconName::ChevronRight
-            } else {
-                IconName::ChevronDown
-            })
-            .suffix({
-                let count = self.config.servers.len();
-                move |_, _| div().text_xs().child(count.to_string())
-            })
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.config.servers_collapsed = !this.config.servers_collapsed;
-                this.save();
-                cx.notify();
-            }));
-        let add_projects = SidebarMenuItem::new(t!("add_projects").to_string())
-            .cursor_pointer()
-            .icon(IconName::Plus)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.execute(Cmd::AddProjects, window, cx);
-            }));
-        let servers: Vec<_> = self
-            .config
-            .servers
-            .iter()
-            .map(|server| {
-                let (path, view) = (server.path.clone(), view.clone());
-                let state = self.server_state(&path, cx);
-                let port = self
-                    .servers
-                    .get(&path)
-                    .and_then(|(server, _)| server.read(cx).ports().first().copied());
-                let tab = Tab::Server(path.clone());
-                SidebarMenuItem::new(server.name())
-                    .cursor_pointer()
-                    .active(shown == Some(&tab))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_tab(tab.clone(), window, cx);
-                    }))
-                    .suffix({
-                        let (path, view) = (path.clone(), view.clone());
-                        move |_, cx| {
-                            let (action, glyph, label) = if state.active() {
-                                (ServerAction::Stop, Lucide::Square, t!("stop"))
-                            } else {
-                                (ServerAction::Start, Lucide::Play, t!("start"))
-                            };
-                            let (path, view) = (path.clone(), view.clone());
-                            h_flex()
-                                .gap_1()
-                                .text_xs()
-                                .children(port.map(|port| format!(":{port}")))
-                                .children(
-                                    state
-                                        .tone()
-                                        .map(|shade| div().text_color(tone(shade, cx)).child("●")),
-                                )
-                                .child(
-                                    clickable(SharedString::from(format!(
-                                        "run {}",
-                                        path.display()
-                                    )))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(icon(glyph))
-                                    .accessibility_label(label.to_string())
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            cx.stop_propagation();
-                                            let _ = view.update(cx, |this, cx| {
-                                                this.server_action(&path, action, cx)
-                                            });
-                                        },
-                                    ),
-                                )
-                        }
-                    })
-                    // Two projects may have the same name.
-                    .id(SharedString::from(path.display().to_string()))
-                    .icon(IconName::SquareTerminal)
-                    .context_menu(move |menu, _, _| {
-                        let (path, view) = (path.clone(), view.clone());
-                        let rename = {
-                            let (path, view) = (path.clone(), view.clone());
-                            PopupMenuItem::new(t!("rename").to_string()).on_click(
-                                move |_, window, cx| {
-                                    let _ = view.update(cx, |this, cx| {
-                                        this.open_tab(Tab::Server(path.clone()), window, cx);
-                                        // After the menu has given the focus back,
-                                        // or the field would lose it at once.
-                                        let target = Renamed::Server(path.clone());
-                                        cx.defer_in(window, move |this, window, cx| {
-                                            this.start_rename(target, window, cx)
-                                        });
-                                    });
-                                },
-                            )
-                        };
-                        menu.item(rename).item(
-                            PopupMenuItem::new(t!("remove").to_string()).on_click(
-                                move |_, window, cx| {
-                                    let _ = view.update(cx, |this, cx| {
-                                        this.remove_server(&path, window, cx)
-                                    });
-                                },
-                            ),
-                        )
-                    })
-            })
-            .collect();
-        let new_group = SidebarMenuItem::new(t!("new_group").to_string())
-            .cursor_pointer()
-            .icon(IconName::Plus)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.new_group(window, cx);
-            }));
-        let groups: Vec<_> = self
-            .config
-            .groups
-            .iter()
-            .map(|group| {
-                let tab = Tab::Group(group.name.clone());
-                let (name, view) = (group.name.clone(), view.clone());
-                let total = group.servers.len();
-                let running = group
-                    .servers
-                    .iter()
-                    .filter(|path| self.server_state(path, cx).active())
-                    .count();
-                SidebarMenuItem::new(group.name.clone())
-                    .id(SharedString::from(format!("group {}", group.name)))
-                    .cursor_pointer()
-                    .icon(IconName::LayoutDashboard)
-                    .active(shown == Some(&tab))
-                    .suffix(move |_, _| div().text_xs().child(format!("{running}/{total}")))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_tab(tab.clone(), window, cx);
-                    }))
-                    .context_menu(move |menu, _, _| {
-                        let (name, view) = (name.clone(), view.clone());
-                        menu.item(PopupMenuItem::new(t!("delete_group").to_string()).on_click(
-                            move |_, window, cx| {
-                                let _ = view
-                                    .update(cx, |this, cx| this.delete_group(&name, window, cx));
-                            },
-                        ))
-                    })
-            })
-            .collect();
-        let server_items = std::iter::once(add_projects)
-            .chain(servers)
-            .chain([new_group])
-            .chain(groups);
-
         Sidebar::new("navigation")
             .w_full()
             .border_1()
@@ -681,8 +501,6 @@ impl Keel {
                     // One menu: the group puts no space between two of them.
                     menu.child(header)
                         .children(repos.filter(|_| !collapsed))
-                        .child(servers_header)
-                        .children(server_items.filter(|_| !collapsed_servers))
                         .children(plugin_items),
                 ),
             )
@@ -995,29 +813,10 @@ impl Render for Keel {
         }
         let content = match self.tabs.get(self.active) {
             None => nothing(Lucide::PanelLeft, t!("no_tab")).into_any_element(),
-            Some(Tab::Overview) => self.overview(cx),
+            Some(Tab::Overview) => self.git_overview(cx),
             Some(Tab::Settings) => self.settings(window, cx),
             Some(Tab::Search) => self.search_page(cx),
             Some(Tab::Activity) => self.activity_page(cx),
-            Some(Tab::Group(name)) => {
-                let name = name.clone();
-                self.group_tab(&name, cx)
-            }
-            Some(Tab::Server(path)) => {
-                let path = path.clone();
-                match self.server(&path, cx) {
-                    Some(server) => {
-                        server.update(cx, |server, cx| server.set_bare(false, cx));
-                        v_flex()
-                            .size_full()
-                            .gap_1()
-                            .child(self.server_heading(&path, cx))
-                            .child(div().flex_1().min_h_0().child(server))
-                            .into_any_element()
-                    }
-                    None => waiting(t!("loading_env"), cx).into_any_element(),
-                }
-            }
             Some(Tab::Plugin { plugin, page }) => {
                 let (plugin, page) = (plugin.clone(), page.clone());
                 self.plugin_page(&plugin, &page, cx)
@@ -1075,16 +874,8 @@ impl Render for Keel {
             .text_color(cx.theme().foreground)
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 if this.pending.is_none() {
-                    // Onto the servers, folders are searched for projects.
-                    let servers = this.config.overview_servers
-                        && this.tabs.get(this.active) == Some(&Tab::Overview);
                     this.open_tab(Tab::Overview, window, cx);
-                    if servers {
-                        this.scan_projects(paths.paths().to_vec(), cx);
-                    } else {
-                        this.show_side(false, cx);
-                        this.add_folders(paths.paths().to_vec(), cx);
-                    }
+                    this.add_folders(paths.paths().to_vec(), cx);
                 }
             }))
             .child(self.title_bar(cx))

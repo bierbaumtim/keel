@@ -10,7 +10,6 @@ path = "src/main.rs"
 
 [dependencies]
 keel-git = { path = "../keel-git" }
-keel-dotnet = { path = "../keel-dotnet" }
 keel-plugin-protocol = { path = "../keel-plugin-protocol" }
 keel-process = { path = "../keel-process" }
 jiff = "1"

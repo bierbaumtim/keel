@@ -248,7 +248,8 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                     self.plugin.command(&command, &mut self.context)
                 }
                 Incoming::Keel(ToPlugin::Folder { id, path }) => {
-                    self.plugin.folder(&id, PathBuf::from(path), &mut self.context)
+                    self.plugin
+                        .folder(&id, PathBuf::from(path), &mut self.context)
                 }
                 Incoming::Keel(ToPlugin::Show { page }) => {
                     self.pages.insert(page, None);

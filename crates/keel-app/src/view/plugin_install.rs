@@ -74,7 +74,11 @@ impl Keel {
         let git = git
             .cancellable(cancel.clone())
             .with_asker(self.prompts.asker(cancel.clone()));
-        let env = self.setup.as_ref().map(|setup| setup.env.clone()).unwrap_or_default();
+        let env = self
+            .setup
+            .as_ref()
+            .map(|setup| setup.env.clone())
+            .unwrap_or_default();
         let source = PluginSource {
             url: url.clone(),
             tag: tag.clone(),

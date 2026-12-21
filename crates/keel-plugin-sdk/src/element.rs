@@ -241,14 +241,18 @@ pub fn colored_log<M: 'static>(
         let parts: Vec<Value> = parts
             .into_iter()
             .filter(|&(from, to, _, _)| {
-                from < to && line.is_char_boundary(from) && line.is_char_boundary(to.min(line.len()))
+                from < to
+                    && line.is_char_boundary(from)
+                    && line.is_char_boundary(to.min(line.len()))
             })
             .map(|(from, to, color, bold)| json!([from, to, color, bold]))
             .collect();
         texts.push(Value::from(line));
         spans.push(Value::from(parts));
     }
-    Element::new("log", id).set("lines", texts).set("spans", spans)
+    Element::new("log", id)
+        .set("lines", texts)
+        .set("spans", spans)
 }
 
 widget!(Input Select Table);

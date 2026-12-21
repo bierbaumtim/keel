@@ -21,7 +21,6 @@ pub(super) enum Modal {
     Clone,
     PluginInstall,
     Cleanup,
-    Picker,
     Repo(PathBuf, RepoModal),
     /// The dialog of a plugin, by its id.
     Plugin(String),
@@ -117,7 +116,6 @@ impl Keel {
                 .is_some()
                 .then_some(Modal::PluginInstall),
             self.cleanup.is_some().then_some(Modal::Cleanup),
-            self.picking.is_some().then_some(Modal::Picker),
             repo,
             self.confirm.is_some().then_some(Modal::Confirm),
             self.asking().then_some(Modal::Passphrase),
@@ -184,7 +182,6 @@ impl Keel {
             Modal::Clone => self.clone_dialog(dialog, cx),
             Modal::PluginInstall => self.plugin_install_dialog(dialog, cx),
             Modal::Cleanup => self.cleanup_dialog(dialog, cx),
-            Modal::Picker => self.picking_dialog(dialog, cx),
             Modal::Repo(path, kind) => match self.shown_repo() {
                 Some(view) if view.read(cx).path() == path => {
                     view.update(cx, |view, cx| view.dialog(*kind, dialog, window, cx))

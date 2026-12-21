@@ -425,6 +425,65 @@ async fn refuses_another_major_version_and_reports_what_is_wrong(cx: &mut TestAp
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A plugin that runs servers: its pages are listed by section with a dot, it
+/// says what it runs, and Keel asks before quitting and before a pull.
+#[cfg(unix)]
+#[gpui_kit::test]
+async fn lists_pages_by_section_and_asks_before_quitting(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = std::env::temp_dir().join(format!("keel plugin busy {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let program = root.join("servers");
+    // Ends when its input does, as a plugin that stops what it runs does.
+    script(
+        &program,
+        r#"echo '{"type":"register","protocol":"1.2","name":"Servers","pages":[{"id":"s:a","title":"A","section":".NET","tone":"good","detail":":5000","action":{"icon":"square","label":"Stop","command":"stop:a"}},{"id":"plain","title":"Plain"}]}'
+echo '{"type":"busy","count":1,"paths":["/r/a/a.csproj"]}'
+echo '{"type":"open_url","url":"file:///etc/passwd"}'
+cat > /dev/null"#,
+    );
+    let config = root.join("config.toml");
+    let saved = Config {
+        plugins: vec![PluginEntry {
+            id: "servers".into(),
+            program,
+            enabled: true,
+            source: None,
+        }],
+        ..Default::default()
+    };
+    saved.save(&config).unwrap();
+    let (_, view) = open(cx, config).await;
+    wait(cx, &view, |keel| keel.busy_plugins() == 1);
+    view.read_with(cx, |keel, _| {
+        let (plain, sections) = keel.plugin_sidebar();
+        assert_eq!(plain.len(), 1);
+        assert_eq!(sections.len(), 1);
+        assert_eq!(sections[0].0, ".NET");
+        let (item, _, plugin) = &sections[0].1[0];
+        assert_eq!(
+            (item.detail.as_deref(), plugin.as_str()),
+            (Some(":5000"), "servers")
+        );
+        assert_eq!(
+            keel.plugin_tone("servers", "s:a"),
+            Some(crate::view::style::Tone::Good)
+        );
+        assert_eq!(keel.plugin_tone("servers", "plain"), None);
+        assert_eq!(
+            keel.busy_plugin_paths(),
+            [std::path::PathBuf::from("/r/a/a.csproj")]
+        );
+    });
+    // Quitting asks, as something runs.
+    let allowed = view.update(cx, |keel, cx| keel.may_close(cx));
+    assert!(!allowed);
+    assert!(view.read_with(cx, |keel, _| keel.quit_asked));
+    view.update(cx, |keel, _| keel.stop_plugins_now());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 /// The SDK writes styles without GPUI, so it is held to what GPUI writes.
 #[test]
 fn the_sdk_writes_styles_as_gpui_does() {

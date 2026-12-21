@@ -13,7 +13,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use super::Keel;
-use crate::config::{CONSOLE_LINES, Config, JOBS};
+use crate::config::{Config, JOBS};
 use crate::redact;
 
 pub(super) type Choice = ComboboxState<SearchableVec<SharedString>>;
@@ -31,9 +31,6 @@ pub(super) enum Field {
     Depth,
     Skip,
     Redact,
-    Dotnet,
-    Lines,
-    Grace,
 }
 
 impl Field {
@@ -46,9 +43,6 @@ impl Field {
             Field::Depth => "scan_depth",
             Field::Skip => "scan_skip",
             Field::Redact => "redact_patterns",
-            Field::Dotnet => "dotnet_path",
-            Field::Lines => "console_lines",
-            Field::Grace => "stop_grace",
         }
     }
 
@@ -66,9 +60,6 @@ impl Field {
             Field::Depth => keel_git::MAX_DEPTH.to_string(),
             Field::Skip => t!("scan_skip_example").into(),
             Field::Redact => t!("redact_patterns_example").into(),
-            Field::Dotnet => "dotnet".into(),
-            Field::Lines => CONSOLE_LINES.to_string(),
-            Field::Grace => keel_dotnet::GRACE.as_secs().to_string(),
         }
     }
 }
@@ -85,9 +76,6 @@ impl Keel {
             Field::Depth => number(config.scan_depth.map(|v| v as u64)),
             Field::Skip => Some(config.scan_skip.join(", ")),
             Field::Redact => Some(config.redact_patterns.join(", ")),
-            Field::Dotnet => config.dotnet.clone(),
-            Field::Lines => number(config.console_lines.map(|v| v as u64)),
-            Field::Grace => number(config.stop_grace),
         }
         .unwrap_or_default()
     }
@@ -111,9 +99,6 @@ impl Keel {
             Field::Depth => config.scan_depth = text.parse().ok(),
             Field::Skip => config.scan_skip = list(text),
             Field::Redact => config.redact_patterns = list(text),
-            Field::Dotnet => config.dotnet = word,
-            Field::Lines => config.console_lines = text.parse().ok(),
-            Field::Grace => config.stop_grace = text.parse().ok(),
         }
         self.save();
         match field {
@@ -123,7 +108,6 @@ impl Keel {
                     setup.git.set_network_timeout(self.config.network_seconds());
                 }
             }
-            Field::Dotnet | Field::Lines | Field::Grace => self.configure_servers(cx),
             Field::Jobs | Field::Depth | Field::Skip | Field::Redact => {}
         }
         cx.notify();
@@ -433,13 +417,6 @@ impl Keel {
             Self::number_item(Field::Depth, depth, (1., 32.), cx),
             self.text_item(Field::Skip, window, cx),
         ];
-        let grace = keel_dotnet::GRACE.as_secs() as f64;
-        let lines = CONSOLE_LINES as f64;
-        let servers = [
-            self.text_item(Field::Dotnet, window, cx),
-            Self::number_item(Field::Lines, lines, (100., 1_000_000.), cx),
-            Self::number_item(Field::Grace, grace, (0., 60.), cx),
-        ];
         let secrets = SettingGroup::new()
             .items([self.text_item(Field::Redact, window, cx)])
             .footer(|_, _| {
@@ -460,7 +437,6 @@ impl Keel {
                 page(t!("appearance").into(), appearance.into()),
                 page(t!("git").into(), git.into()),
                 page(t!("scans").into(), scans.into()),
-                page(t!("servers").into(), servers.into()),
                 SettingPage::new(t!("secrets").to_string()).group(secrets),
                 self.plugin_settings(cx),
             ]))

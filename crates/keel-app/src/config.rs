@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use keel_git::PullMode;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoEntry {
@@ -33,41 +33,6 @@ impl RepoEntry {
     }
 }
 
-/// A .NET project that can be run as a server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServerEntry {
-    /// The `.csproj` file.
-    pub path: PathBuf,
-    /// The scanned folder it was found in.
-    pub root: PathBuf,
-    /// A name of the user's own, to tell projects apart.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-}
-
-impl ServerEntry {
-    pub fn name(&self) -> String {
-        self.label.clone().unwrap_or_else(|| self.file_name())
-    }
-
-    /// The name of the project file, without `.csproj`.
-    pub fn file_name(&self) -> String {
-        self.path
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned()
-    }
-}
-
-/// Servers shown together, as one tab.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServerGroup {
-    pub name: String,
-    /// Project files.
-    pub servers: Vec<PathBuf>,
-}
-
 /// A program that adds to Keel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginEntry {
@@ -87,16 +52,16 @@ pub struct PluginSource {
     pub tag: String,
 }
 
+/// The id of the plugin that has the servers, which Keel had built in before.
+pub const DOTNET_PLUGIN: &str = "dotnet";
+
 /// A page open in the window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "TabRepr")]
 pub enum Tab {
     Overview,
     Settings,
     Repo(PathBuf),
-    /// A project file.
-    Server(PathBuf),
-    /// A group of servers, by name.
-    Group(String),
     /// A page of a plugin.
     Plugin {
         plugin: String,
@@ -106,6 +71,43 @@ pub enum Tab {
     Search,
     /// Recent commits of all repositories.
     Activity,
+}
+
+/// A tab as it may be stored, with those of earlier versions. An unknown one
+/// would fail the whole file, and Keel would no longer save.
+#[derive(Deserialize)]
+enum TabRepr {
+    Overview,
+    Settings,
+    Repo(PathBuf),
+    /// Before the plugin: a project file, and a group by name.
+    Server(PathBuf),
+    Group(String),
+    Plugin {
+        plugin: String,
+        page: String,
+    },
+    Search,
+    Activity,
+}
+
+impl From<TabRepr> for Tab {
+    fn from(tab: TabRepr) -> Self {
+        let dotnet = |page: String| Tab::Plugin {
+            plugin: DOTNET_PLUGIN.into(),
+            page,
+        };
+        match tab {
+            TabRepr::Overview => Tab::Overview,
+            TabRepr::Settings => Tab::Settings,
+            TabRepr::Repo(path) => Tab::Repo(path),
+            TabRepr::Server(path) => dotnet(format!("s:{}", path.display())),
+            TabRepr::Group(name) => dotnet(format!("g:{name}")),
+            TabRepr::Plugin { plugin, page } => Tab::Plugin { plugin, page },
+            TabRepr::Search => Tab::Search,
+            TabRepr::Activity => Tab::Activity,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119,11 +121,7 @@ pub struct Config {
     pub file_list: bool,
     /// The repositories in the sidebar are folded away.
     pub repos_collapsed: bool,
-    /// The same for the servers.
-    pub servers_collapsed: bool,
     pub sidebar_hidden: bool,
-    /// The overview shows the servers, not the repositories.
-    pub overview_servers: bool,
     /// `ff-only`, `merge` or `rebase`.
     pub pull: String,
     pub scan_roots: Vec<PathBuf>,
@@ -131,15 +129,23 @@ pub struct Config {
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
     pub repos: Vec<RepoEntry>,
-    /// The folders projects were searched in.
-    pub server_roots: Vec<PathBuf>,
-    pub servers: Vec<ServerEntry>,
-    pub groups: Vec<ServerGroup>,
     /// Programs the user added as plugins.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<PluginEntry>,
-    /// The `dotnet` to use instead of the one on the `PATH`.
-    pub dotnet: Option<String>,
+    // What Keel kept for the servers before the .NET plugin. Read once, handed
+    // to the plugin by `migrate_servers`, and never written again.
+    #[serde(skip_serializing)]
+    pub(crate) server_roots: Option<Value>,
+    #[serde(skip_serializing)]
+    pub(crate) servers: Option<Value>,
+    #[serde(skip_serializing)]
+    pub(crate) groups: Option<Value>,
+    #[serde(skip_serializing)]
+    pub(crate) dotnet: Option<Value>,
+    #[serde(skip_serializing)]
+    pub(crate) console_lines: Option<Value>,
+    #[serde(skip_serializing)]
+    pub(crate) stop_grace: Option<Value>,
     /// The sizes dragged dividers were left at, the same for every repository.
     pub panes: BTreeMap<String, f32>,
     // `None` below follows the built-in default, also one that changes later.
@@ -162,11 +168,6 @@ pub struct Config {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git_jobs: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub console_lines: Option<usize>,
-    /// Seconds.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stop_grace: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub wrap_files: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code_font: Option<String>,
@@ -175,7 +176,6 @@ pub struct Config {
 }
 
 pub const JOBS: usize = 8;
-pub const CONSOLE_LINES: usize = 10_000;
 
 impl Default for Config {
     fn default() -> Self {
@@ -185,19 +185,19 @@ impl Default for Config {
             prune: true,
             file_list: false,
             repos_collapsed: false,
-            servers_collapsed: false,
             sidebar_hidden: false,
-            overview_servers: false,
             pull: "ff-only".into(),
             scan_roots: Vec::new(),
             tabs: Vec::new(),
             active_tab: 0,
             repos: Vec::new(),
-            server_roots: Vec::new(),
-            servers: Vec::new(),
-            groups: Vec::new(),
             plugins: Vec::new(),
+            server_roots: None,
+            servers: None,
+            groups: None,
             dotnet: None,
+            console_lines: None,
+            stop_grace: None,
             panes: BTreeMap::new(),
             scan_depth: None,
             scan_skip: Vec::new(),
@@ -206,8 +206,6 @@ impl Default for Config {
             signoff: None,
             network_timeout: None,
             git_jobs: None,
-            console_lines: None,
-            stop_grace: None,
             wrap_files: None,
             code_font: None,
             code_size: None,
@@ -224,10 +222,71 @@ impl Config {
     /// so that the caller does not overwrite it.
     pub fn load(path: &Path) -> Result<Self, String> {
         match fs::read_to_string(path) {
-            Ok(text) => toml::from_str(&text).map_err(|error| error.to_string()),
+            Ok(text) => {
+                let mut config: Self = toml::from_str(&text).map_err(|error| error.to_string())?;
+                config.migrate_servers(path)?;
+                Ok(config)
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error.to_string()),
         }
+    }
+
+    /// Hands the servers Keel kept itself to the .NET plugin, once: its data
+    /// file is written first, so that nothing is lost if this stops half way.
+    fn migrate_servers(&mut self, path: &Path) -> Result<(), String> {
+        let mut data = serde_json::Map::new();
+        let old = [
+            ("roots", self.server_roots.take()),
+            ("servers", self.servers.take()),
+            ("groups", self.groups.take()),
+            ("dotnet", self.dotnet.take()),
+            ("console_lines", self.console_lines.take()),
+            ("stop_grace", self.stop_grace.take()),
+        ];
+        for (name, value) in old {
+            match value {
+                Some(Value::Null) | None => {}
+                Some(Value::Array(list)) if list.is_empty() => {}
+                Some(value) => {
+                    data.insert(name.into(), value);
+                }
+            }
+        }
+        if data.is_empty() {
+            return Ok(());
+        }
+        // The scan settings are shared with the repositories: copied, not moved.
+        if let Some(depth) = self.scan_depth {
+            data.insert("scan_depth".into(), depth.into());
+        }
+        if !self.scan_skip.is_empty() {
+            data.insert("scan_skip".into(), self.scan_skip.clone().into());
+        }
+        let file = path
+            .with_file_name("plugins")
+            .join(format!("{DOTNET_PLUGIN}.json"));
+        // Data the plugin has saved since is newer than these.
+        if !file.exists() {
+            crate::plugin::save_data(path, DOTNET_PLUGIN, &Value::Object(data))?;
+        }
+        if !self.plugins.iter().any(|plugin| plugin.id == DOTNET_PLUGIN) {
+            let name = if cfg!(windows) {
+                "keel-dotnet.exe"
+            } else {
+                "keel-dotnet"
+            };
+            // Next to the program, where the packages put it.
+            let program = std::env::current_exe()
+                .map_or_else(|_| PathBuf::from(name), |exe| exe.with_file_name(name));
+            self.plugins.push(PluginEntry {
+                id: DOTNET_PLUGIN.into(),
+                program,
+                enabled: true,
+                source: None,
+            });
+        }
+        Ok(())
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -244,19 +303,8 @@ impl Config {
         self.git_jobs.unwrap_or(JOBS).clamp(1, 64)
     }
 
-    pub fn max_lines(&self) -> usize {
-        self.console_lines
-            .unwrap_or(CONSOLE_LINES)
-            .clamp(100, 1_000_000)
-    }
-
     pub fn network_seconds(&self) -> Option<u64> {
         self.network_timeout.map(|s| s.clamp(10, 3600))
-    }
-
-    pub fn grace(&self) -> Duration {
-        self.stop_grace
-            .map_or(keel_dotnet::GRACE, |s| Duration::from_secs(s.min(60)))
     }
 
     pub fn pull_mode(&self) -> PullMode {
@@ -383,17 +431,6 @@ mod tests {
             signoff: Some(true),
             code_size: Some(15.),
             panes: [("sidebar".into(), 312.5)].into(),
-            groups: vec![ServerGroup {
-                name: "All".into(),
-                servers: vec!["/s/Api/Api.csproj".into()],
-            }],
-            servers_collapsed: true,
-            server_roots: vec!["/s".into()],
-            servers: vec![ServerEntry {
-                path: "/s/Api/Api.csproj".into(),
-                root: "/s".into(),
-                label: Some("Shop".into()),
-            }],
             repos: vec![RepoEntry {
                 path: "/a b/ü".into(),
                 main: None,
@@ -410,6 +447,65 @@ mod tests {
         assert_eq!(Config::load(&path).unwrap(), config);
         fs::write(&path, "repos = 3").unwrap();
         assert!(Config::load(&path).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A file of Keel before the plugin: its servers go to the plugin's data,
+    /// its tabs to the plugin's pages, and nothing of it is written again.
+    #[test]
+    fn hands_the_servers_of_an_old_file_to_the_plugin() {
+        let dir = std::env::temp_dir().join(format!("keel config old {}", std::process::id()));
+        let path = dir.join("config.toml");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            &path,
+            r#"
+server_roots = ["/s"]
+dotnet = "/usr/bin/dotnet"
+stop_grace = 5
+servers_collapsed = true
+scan_depth = 3
+tabs = [{ Server = "/s/Api/Api.csproj" }, { Group = "All" }, "Overview"]
+
+[[servers]]
+path = "/s/Api/Api.csproj"
+root = "/s"
+label = "Shop"
+
+[[groups]]
+name = "All"
+servers = ["/s/Api/Api.csproj"]
+"#,
+        )
+        .unwrap();
+        let config = Config::load(&path).unwrap();
+        let page = |page: &str| Tab::Plugin {
+            plugin: "dotnet".into(),
+            page: page.into(),
+        };
+        assert_eq!(
+            config.tabs,
+            [page("s:/s/Api/Api.csproj"), page("g:All"), Tab::Overview]
+        );
+        assert_eq!(config.plugins.len(), 1);
+        assert_eq!(config.plugins[0].id, "dotnet");
+        let data = crate::plugin::load_data(&path, "dotnet").unwrap();
+        assert_eq!(data["roots"][0], "/s");
+        assert_eq!(data["servers"][0]["label"], "Shop");
+        assert_eq!(data["groups"][0]["name"], "All");
+        assert_eq!(data["stop_grace"], 5);
+        assert_eq!(data["scan_depth"], 3);
+        // Saved and read again: nothing is handed over twice.
+        config.save(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("servers") && !text.contains("stop_grace"));
+        crate::plugin::save_data(&path, "dotnet", &serde_json::json!({"roots": ["/new"]})).unwrap();
+        let again = Config::load(&path).unwrap();
+        assert_eq!(again.plugins.len(), 1);
+        assert_eq!(
+            crate::plugin::load_data(&path, "dotnet").unwrap()["roots"][0],
+            "/new"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 }

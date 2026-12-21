@@ -691,12 +691,48 @@ impl Plugin for Dotnets {
         pages
     }
 
-    /// The button of a page in Keel's sidebar.
+    /// For the command center: start, stop and restart each server.
+    fn commands(&self) -> Vec<Item> {
+        let mut commands = Vec::new();
+        for entry in &self.data.servers {
+            let path = entry.path.to_string_lossy();
+            let active = self
+                .servers
+                .get(&entry.path)
+                .is_some_and(|s| s.state.active());
+            let name = entry.name();
+            if active {
+                let title = self.tr(&format!("Stop {name}"), &format!("{name} stoppen"));
+                commands.push(Item::new(format!("stop:{path}"), title));
+                let title = self.tr(&format!("Restart {name}"), &format!("{name} neu starten"));
+                commands.push(Item::new(format!("restart:{path}"), title));
+            } else {
+                let title = self.tr(&format!("Start {name}"), &format!("{name} starten"));
+                commands.push(Item::new(format!("start:{path}"), title));
+            }
+        }
+        if !self.data.roots.is_empty() {
+            let title = self.tr(
+                "Search the folders for new projects",
+                "Ordner nach neuen Projekten durchsuchen",
+            );
+            commands.push(Item::new("scan", title));
+        }
+        commands
+    }
+
+    /// The button of a page in Keel's sidebar, or an entry of the command center.
     fn command(&mut self, command: &str, cx: &mut Context<Msg>) {
         let (act, path) = match command.split_once(':') {
             Some(("start", path)) => (Act::Start, path),
             Some(("stop", path)) => (Act::Stop, path),
-            _ => return,
+            Some(("restart", path)) => (Act::Restart, path),
+            _ => {
+                if command == "scan" {
+                    self.scan(cx);
+                }
+                return;
+            }
         };
         self.act(vec![PathBuf::from(path)], act, cx);
         self.settle(cx);

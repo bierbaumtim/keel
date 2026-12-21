@@ -822,10 +822,7 @@ impl Keel {
             .flex_1()
             .min_h_0()
             .gap_2()
-            .child(match candidates.first().map(|c| &c.found) {
-                Some(Found::Server(_)) => t!("found_projects", n = candidates.len()).to_string(),
-                _ => t!("found", n = candidates.len()).to_string(),
-            })
+            .child(t!("found", n = candidates.len()).to_string())
             .child(
                 h_flex()
                     .gap_2()

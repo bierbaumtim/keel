@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::setting::{SettingField, SettingGroup, SettingItem, SettingPage};
@@ -176,6 +176,63 @@ impl Keel {
         cx.notify();
     }
 
+    /// The dot of a tab.
+    pub(super) fn tab_health(&self, tab: &Tab, _cx: &App) -> Option<Tone> {
+        match tab {
+            Tab::Plugin { plugin, page } => self.plugin_tone(plugin, page),
+            _ => None,
+        }
+    }
+
+    /// Quits after the plugins have stopped what they run, which `on_app_quit`
+    /// waits for.
+    fn quit_with_plugins(&mut self, cx: &mut Context<Self>) {
+        self.quitting = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            // After a frame, so that the dialog says what is going on.
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            this.update(cx, |_, cx| cx.quit())
+        })
+        .detach();
+    }
+
+    pub(super) fn quit_dialog(&self, dialog: Dialog, cx: &mut Context<Self>) -> Dialog {
+        let quitting = self.quitting;
+        let text = if quitting {
+            t!("stopping_servers").to_string()
+        } else {
+            t!("quit_servers", n = self.busy_plugins()).to_string()
+        };
+        let stay = |this: &mut Self, cx: &mut Context<Self>| {
+            if !this.quitting {
+                this.quit_asked = false;
+                cx.notify();
+            }
+        };
+        let actions = vec![
+            action(
+                Button::new("quit-cancel").label(t!("cancel").to_string()),
+                quitting,
+                move |this, _, cx| stay(this, cx),
+                cx,
+            ),
+            action(
+                Button::new("quit-stop")
+                    .primary()
+                    .label(t!("stop_and_quit").to_string()),
+                quitting,
+                |this: &mut Self, _, cx| this.quit_with_plugins(cx),
+                cx,
+            ),
+        ];
+        frame(dialog, t!("quit_title").into(), text, actions, stay, cx)
+            .w(px(440.))
+            .close_button(!quitting)
+    }
+
     /// The projects plugins run servers from, which a pull may change under them.
     pub(super) fn busy_plugin_paths(&self) -> Vec<PathBuf> {
         self.plugins
@@ -225,7 +282,10 @@ impl Keel {
 
     /// How many things plugins keep running, which quitting has to stop first.
     pub(super) fn busy_plugins(&self) -> usize {
-        self.plugins.values().map(|loaded| loaded.busy as usize).sum()
+        self.plugins
+            .values()
+            .map(|loaded| loaded.busy as usize)
+            .sum()
     }
 
     /// Also waits for them to be gone, for quitting.

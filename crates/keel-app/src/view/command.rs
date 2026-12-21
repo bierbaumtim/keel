@@ -10,7 +10,6 @@ use rust_i18n::t;
 use super::Keel;
 use super::modal::Modal;
 use super::repo::{RepoView, moved};
-use super::servers::ServerAction;
 use crate::config::Tab;
 use crate::model::Line;
 
@@ -33,13 +32,6 @@ pub(super) enum Cmd {
     AddFolders,
     Rescan,
     ToggleRepositories,
-    AddProjects,
-    RescanProjects,
-    Server(std::path::PathBuf, ServerAction),
-    NewGroup,
-    Group(String, ServerAction),
-    /// The overview, with the servers or the repositories.
-    Side(bool),
     /// A command of a plugin.
     Plugin(String, String),
 }
@@ -137,38 +129,6 @@ impl Keel {
             Some(shortcut("B")),
             Cmd::ToggleRepositories,
         );
-        add(t!("add_projects").into(), None, Cmd::AddProjects);
-        if !self.config.server_roots.is_empty() {
-            add(t!("rescan_projects").into(), None, Cmd::RescanProjects);
-        }
-        for server in &self.config.servers {
-            let name = server.name();
-            let command = |action| Cmd::Server(server.path.clone(), action);
-            if self.server_state(&server.path, cx).active() {
-                let label = t!("stop_server", name = name).into();
-                add(label, None, command(ServerAction::Stop));
-                let label = t!("restart_server", name = name).into();
-                add(label, None, command(ServerAction::Restart));
-            } else {
-                let label = t!("start_server", name = name).into();
-                add(label, None, command(ServerAction::Start));
-            }
-            let label = t!("open_server", name = name).into();
-            add(label, None, Cmd::Open(Tab::Server(server.path.clone())));
-        }
-        add(t!("overview_git").into(), None, Cmd::Side(false));
-        add(t!("overview_servers").into(), None, Cmd::Side(true));
-        add(t!("new_group").into(), None, Cmd::NewGroup);
-        for group in &self.config.groups {
-            let name = &group.name;
-            let command = |action| Cmd::Group(name.clone(), action);
-            let label = t!("open_server", name = name).into();
-            add(label, None, Cmd::Open(Tab::Group(name.clone())));
-            let label = t!("start_server", name = name).into();
-            add(label, None, command(ServerAction::Start));
-            let label = t!("stop_server", name = name).into();
-            add(label, None, command(ServerAction::Stop));
-        }
         entries
     }
 
@@ -264,41 +224,17 @@ impl Keel {
             Cmd::AddFolders => {
                 if !self.scanning && self.pending.is_none() {
                     self.open_tab(Tab::Overview, window, cx);
-                    self.show_side(false, cx);
                     self.pick_folders(cx);
                 }
             }
             Cmd::Rescan => {
                 if !self.scanning && self.pending.is_none() {
                     self.open_tab(Tab::Overview, window, cx);
-                    self.show_side(false, cx);
                     self.rescan(cx);
                 }
             }
             Cmd::ToggleRepositories => self.toggle_repositories(cx),
-            // What was found is shown on the servers side of the overview.
-            Cmd::Server(path, action) => self.server_action(&path, action, cx),
-            Cmd::NewGroup => {
-                self.new_group(window, cx);
-            }
-            Cmd::Side(servers) => {
-                self.open_tab(Tab::Overview, window, cx);
-                self.show_side(servers, cx);
-            }
-            Cmd::Group(name, action) => self.group_action(&name, action, cx),
             Cmd::Plugin(plugin, command) => self.plugin_command(&plugin, command, cx),
-            Cmd::AddProjects => {
-                if !self.scanning && self.pending.is_none() {
-                    self.open_tab(Tab::Overview, window, cx);
-                    self.pick_project_folders(cx);
-                }
-            }
-            Cmd::RescanProjects => {
-                if !self.scanning && self.pending.is_none() {
-                    self.open_tab(Tab::Overview, window, cx);
-                    self.scan_projects(self.config.server_roots.clone(), cx);
-                }
-            }
         }
     }
 
@@ -403,9 +339,6 @@ impl Keel {
             .context_stack()
             .iter()
             .any(|context| context.contains("Input"));
-        if key == "escape" && self.maximized.take().is_some() {
-            cx.notify();
-        }
         match repo {
             Some(view) if key == "escape" => {
                 view.update(cx, |view, cx| view.escape(cx));
@@ -422,11 +355,7 @@ impl Keel {
                 cx.stop_propagation();
             }
             None if self.tabs.get(self.active) == Some(&Tab::Overview) => {
-                if !self.config.overview_servers {
-                    self.overview_key(key, window, cx);
-                } else if self.pending.is_none() {
-                    self.server_overview_key(key, window, cx);
-                }
+                self.overview_key(key, window, cx);
             }
             None => {}
         }

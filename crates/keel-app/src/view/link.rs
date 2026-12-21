@@ -1,20 +1,16 @@
 //! Where servers and repositories meet: the repository a project lies in, and
 //! the question before git changes the files under a running server.
 
-use crate::view::style::clickable;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
-use gpui_kit::component::{Sizable as _, h_flex};
 use gpui_kit::*;
 use keel_git::Action;
 use rust_i18n::t;
 
 use super::Keel;
 use super::modal::{action, frame};
-use super::shell::{Tab, badge};
-use super::style::tone;
 
 /// A bulk action that waits to be confirmed.
 pub(super) struct Confirm {
@@ -33,42 +29,6 @@ impl Keel {
             .max_by_key(|&index| self.rows[index].entry.path.components().count())
     }
 
-    /// Branch and changes of the project's repository, leading to it.
-    pub(super) fn repo_link(&self, project: &Path, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let row = &self.rows[self.repo_of(project)?];
-        let path = row.entry.path.clone();
-        let branch = row.branch();
-        let label = if branch.is_empty() {
-            row.entry.name()
-        } else {
-            format!("{} · {branch}", row.entry.name())
-        };
-        let marks: Vec<_> = badge(row)
-            .into_iter()
-            .map(|(text, shade)| div().text_color(tone(shade, cx)).child(text))
-            .collect();
-        let open = cx.listener(move |this: &mut Self, _: &ClickEvent, window, cx| {
-            // Not also the row it is in.
-            cx.stop_propagation();
-            this.open_tab(Tab::Repo(path.clone()), window, cx);
-        });
-        Some(
-            h_flex()
-                .gap_1()
-                .min_w_0()
-                .text_xs()
-                .child(
-                    clickable(SharedString::from(format!("repo {}", project.display())))
-                        .link()
-                        .xsmall()
-                        .label(label)
-                        .on_click(open),
-                )
-                .children(marks)
-                .into_any_element(),
-        )
-    }
-
     /// Like [`Keel::run`] for several repositories, but asks first if a pull or
     /// switch would change files under a running server.
     pub(super) fn run_checked(
@@ -78,26 +38,15 @@ impl Keel {
         cx: &mut Context<Self>,
     ) {
         let changes_files = matches!(action, Action::Pull(_) | Action::Switch(_));
+        // Plugins say which projects they run.
         let servers = self
-            .config
-            .servers
+            .busy_plugin_paths()
             .iter()
-            .filter(|server| self.server_state(&server.path, cx).active())
-            .filter(|server| {
-                self.repo_of(&server.path)
+            .filter(|path| {
+                self.repo_of(path)
                     .is_some_and(|repo| targets.contains(&repo))
             })
             .count();
-        // Servers of plugins say which projects they run.
-        let servers = servers
-            + self
-                .busy_plugin_paths()
-                .iter()
-                .filter(|path| {
-                    self.repo_of(path)
-                        .is_some_and(|repo| targets.contains(&repo))
-                })
-                .count();
         if !changes_files || servers == 0 {
             return self.run(action, targets, true, cx);
         }
