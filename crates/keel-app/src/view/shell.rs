@@ -27,7 +27,7 @@ use super::modal::Modal;
 use super::plugins::lucide;
 use super::repo::{Changed, Finished, ListMode, RepoView, Request};
 use super::style::{
-    Lucide, Panes, Tone, canvas, icon, loading, panel, recolor, split, tab_label, tone, waiting,
+    Lucide, Panes, Tone, canvas, icon, loading, panel, recolor, split, tone, waiting,
 };
 use crate::config::RepoEntry;
 use crate::model::Row;
@@ -122,6 +122,25 @@ impl Keel {
         if self.active > index || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
+        self.activated(window, cx);
+    }
+
+    /// Moves a tab by drag; `to` is where it sits once taken out of `from`.
+    pub(super) fn move_tab(
+        &mut self,
+        from: usize,
+        to: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return;
+        }
+        let shown = self.tabs[self.active].clone();
+        let moved = self.tabs.remove(from);
+        self.tabs.insert(to, moved);
+        // The same tab stays shown, wherever it went.
+        self.active = self.tabs.iter().position(|tab| *tab == shown).unwrap_or(0);
         self.activated(window, cx);
     }
 
@@ -646,11 +665,15 @@ impl Keel {
     }
 
     pub(super) fn tab_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let keel = cx.weak_entity();
         TabBar::new("tabs")
-            .segmented()
+            .folder()
             .w_full()
             .min_w_0()
             .selected_index(self.active)
+            .on_reorder(move |from, to, window, cx| {
+                let _ = keel.update(cx, |this, cx| this.move_tab(from, to, window, cx));
+            })
             .on_click(cx.listener(|this, index: &usize, window, cx| {
                 if *index < this.tabs.len() {
                     this.active = *index;
@@ -668,31 +691,23 @@ impl Keel {
                     Some(Tone::Info) | None => title.clone(),
                 };
                 let dot = health.map(|shade| div().text_color(tone(shade, cx)).child("●"));
+                // The title is the tab's label: the drag ghost shows nothing else.
                 TabItem::new()
                     .cursor_pointer()
                     .aria_label(spoken)
-                    .child(tab_label(
-                        ("tab-label", index),
-                        title,
-                        index == self.active,
-                        Some(
-                            h_flex()
-                                .gap_1()
-                                .children(dot)
-                                .child(
-                                    clickable(("close", index))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Close)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.close_tab(index, window, cx);
-                                        })),
-                                )
-                                .into_any_element(),
+                    .label(title)
+                    .child(
+                        h_flex().gap_1().ml_1().children(dot).child(
+                            clickable(("close", index))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_tab(index, window, cx);
+                                })),
                         ),
-                        cx,
-                    ))
+                    )
             }))
     }
 

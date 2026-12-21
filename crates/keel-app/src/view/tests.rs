@@ -358,6 +358,20 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
                 [Tab::Overview, Tab::Settings, Tab::Repo(b.clone())]
             );
             assert_eq!(keel.active, 1);
+            // A dragged tab moves, and the shown page stays the shown page.
+            keel.move_tab(0, 2, window, cx);
+            assert_eq!(
+                keel.tabs,
+                [Tab::Settings, Tab::Repo(b.clone()), Tab::Overview]
+            );
+            assert_eq!(keel.active, 0);
+            keel.move_tab(2, 0, window, cx);
+            keel.move_tab(0, 9, window, cx);
+            assert_eq!(
+                keel.tabs,
+                [Tab::Overview, Tab::Settings, Tab::Repo(b.clone())]
+            );
+            assert_eq!(keel.active, 1);
         });
         window.render_frame(cx);
         view.update(cx, |keel, cx| {
