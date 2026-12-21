@@ -860,7 +860,12 @@ impl Keel {
         cx.notify();
     }
 
-    fn plugin_item(entry: &PluginEntry, status: String, cx: &mut Context<Self>) -> SettingItem {
+    fn plugin_item(
+        entry: &PluginEntry,
+        status: String,
+        update: Option<&String>,
+        cx: &mut Context<Self>,
+    ) -> SettingItem {
         let keel = cx.weak_entity();
         let (id, enabled) = (entry.id.clone(), entry.enabled);
         let control = SettingField::render(move |_, _, _| {
@@ -901,7 +906,17 @@ impl Keel {
             .file_name()
             .map_or_else(|| entry.id.clone(), |n| n.to_string_lossy().into_owned());
         let from = entry.source.as_ref().map_or_else(String::new, |source| {
-            format!("{} @ {}\n", source.url, source.tag)
+            let name = source
+                .name
+                .as_deref()
+                .map_or_else(String::new, |n| format!("{n} "));
+            let update = update.map_or_else(String::new, |tag| {
+                format!(
+                    "{}\n",
+                    t!("plugin_update", plugin = entry.id.clone(), tag = tag)
+                )
+            });
+            format!("{update}{name}{} @ {}\n", source.url, source.tag)
         });
         SettingItem::new(title, control)
             .description(format!("{from}{}\n{status}", entry.program.display()))
@@ -922,7 +937,7 @@ impl Keel {
                     Some(_) => t!("plugin_starting").into(),
                     None => t!("plugin_stopped").into(),
                 };
-                Self::plugin_item(entry, status, cx)
+                Self::plugin_item(entry, status, self.plugin_updates.get(&entry.id), cx)
             })
             .collect();
         let keel = cx.weak_entity();

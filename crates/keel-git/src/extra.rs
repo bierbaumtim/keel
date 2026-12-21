@@ -334,6 +334,30 @@ impl crate::Git {
         self.clone_into(url, Some(tag), parent, name)
     }
 
+    /// The newest tag of the repository at `url`, by version order.
+    pub fn latest_tag(&self, url: &str) -> Result<Option<String>> {
+        if url.is_empty() || url.starts_with('-') {
+            return Err("an address is needed".into());
+        }
+        let args = [
+            "ls-remote",
+            "--tags",
+            "--refs",
+            "--sort=-v:refname",
+            "--",
+            url,
+        ];
+        let output = self
+            .remote_with(&std::env::temp_dir(), &args, None, &[], LONG_TIMEOUT)
+            .map_err(|error| error.to_string())?;
+        let text = said(output)?;
+        Ok(text
+            .lines()
+            .next()
+            .and_then(|line| line.split_once("refs/tags/"))
+            .map(|(_, tag)| tag.trim().to_owned()))
+    }
+
     fn clone_into(
         &self,
         url: &str,

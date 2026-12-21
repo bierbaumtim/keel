@@ -22,14 +22,17 @@ use crate::plugin;
 pub struct PluginInstall {
     url: Entity<InputState>,
     tag: Entity<InputState>,
+    /// The package in the repository; empty for the one at its root.
+    name: Entity<InputState>,
     /// Set while it works.
     cancel: Option<Arc<AtomicBool>>,
     error: String,
 }
 
 /// A folder name for the source: the repository and the tag, nothing odd.
-fn source_folder(url: &str, tag: &str) -> String {
-    format!("{}-{tag}", folder_name(url))
+fn source_folder(url: &str, tag: &str, name: Option<&str>) -> String {
+    let name = name.map_or_else(String::new, |name| format!("{name}-"));
+    format!("{}-{name}{tag}", folder_name(url))
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '.' || c == '_' {
@@ -46,6 +49,7 @@ impl Keel {
         self.plugin_install = Some(PluginInstall {
             url: cx.new(|cx| InputState::new(window, cx)),
             tag: cx.new(|cx| InputState::new(window, cx)),
+            name: cx.new(|cx| InputState::new(window, cx)),
             cancel: None,
             error: String::new(),
         });
@@ -64,6 +68,7 @@ impl Keel {
         }
         let url = dialog.url.read(cx).value().trim().to_owned();
         let tag = dialog.tag.read(cx).value().trim().to_owned();
+        let name = Some(dialog.name.read(cx).value().trim().to_owned()).filter(|n| !n.is_empty());
         if url.is_empty() || tag.is_empty() {
             dialog.error = t!("plugin_git_needs").into();
             return cx.notify();
@@ -82,6 +87,7 @@ impl Keel {
         let source = PluginSource {
             url: url.clone(),
             tag: tag.clone(),
+            name: name.clone(),
         };
         let (sender, receiver) = async_channel::bounded(1);
         thread::spawn(move || {
@@ -89,10 +95,10 @@ impl Keel {
             let result = std::fs::create_dir_all(&parent)
                 .map_err(|error| error.to_string())
                 .and_then(|()| {
-                    let name = source_folder(&url, &tag);
-                    git.clone_at_tag(&url, &tag, &parent, &name)
+                    let folder = source_folder(&url, &tag, name.as_deref());
+                    git.clone_at_tag(&url, &tag, &parent, &folder)
                 })
-                .and_then(|dir| plugin::build(&dir, &env));
+                .and_then(|dir| plugin::build(&dir, name.as_deref(), &env));
             drop(sender.send_blocking(result));
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -121,6 +127,47 @@ impl Keel {
         })
         .detach();
         cx.notify();
+    }
+
+    /// Asks the repository of each plugin built by Keel for its newest tag, once.
+    pub(super) fn check_plugin_updates(&mut self, cx: &mut Context<Self>) {
+        let Some(git) = self.git().cloned() else {
+            return;
+        };
+        let sources: Vec<(String, PluginSource)> = self
+            .config
+            .plugins
+            .iter()
+            .filter_map(|entry| Some((entry.id.clone(), entry.source.clone()?)))
+            .collect();
+        if sources.is_empty() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move {
+                    sources
+                        .into_iter()
+                        .filter_map(|(id, source)| {
+                            let latest = git.latest_tag(&source.url).ok()??;
+                            (latest != source.tag).then_some((id, latest))
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                for (id, tag) in found {
+                    this.toasts.push(Notification::info(t!(
+                        "plugin_update",
+                        plugin = id.clone(),
+                        tag = tag.clone()
+                    )));
+                    this.plugin_updates.insert(id, tag);
+                }
+                cx.notify();
+            })
+        })
+        .detach();
     }
 
     /// Stops a running install, or closes the dialog.
@@ -153,6 +200,7 @@ impl Keel {
             .gap_3()
             .child(field(t!("clone_url").into(), &dialog.url))
             .child(field(t!("plugin_git_tag").into(), &dialog.tag))
+            .child(field(t!("plugin_git_name").into(), &dialog.name))
             .child(div().text_sm().child(t!("plugin_git_build").to_string()))
             .children((!dialog.error.is_empty()).then(|| {
                 div()
@@ -200,7 +248,17 @@ mod tests {
 
     #[test]
     fn names_the_folder_after_repository_and_tag() {
-        assert_eq!(source_folder("git@host:team/tool.git", "v1.2"), "tool-v1.2");
-        assert_eq!(source_folder("https://h/t/tool", "a/b c"), "tool-a-b-c");
+        assert_eq!(
+            source_folder("git@host:team/tool.git", "v1.2", None),
+            "tool-v1.2"
+        );
+        assert_eq!(
+            source_folder("https://h/t/tool", "a/b c", None),
+            "tool-a-b-c"
+        );
+        assert_eq!(
+            source_folder("https://h/t/tool", "v1", Some("p")),
+            "tool-p-v1"
+        );
     }
 }

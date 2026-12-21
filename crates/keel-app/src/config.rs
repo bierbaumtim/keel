@@ -54,6 +54,9 @@ pub struct PluginEntry {
 pub struct PluginSource {
     pub url: String,
     pub tag: String,
+    /// The `name` in the `Cargo.toml` of the plugin, for a repository with several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 /// The id of the plugin that has the servers, which Keel had built in before.

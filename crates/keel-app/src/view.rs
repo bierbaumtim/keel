@@ -139,6 +139,8 @@ pub struct Keel {
     scanning: bool,
     clone: Option<clone::CloneDialog>,
     plugin_install: Option<plugin_install::PluginInstall>,
+    /// Plugin id to the newest tag of its repository, where that is not the one built.
+    plugin_updates: std::collections::HashMap<String, String>,
     /// Search and activity over all repositories.
     across: across::Across,
     notifications: notifications::Notifications,
@@ -305,6 +307,7 @@ impl Keel {
                 this.setup = Some(setup);
                 this.refresh_all(cx);
                 this.start_plugins(cx);
+                this.check_plugin_updates(cx);
                 cx.notify();
             })
         })
@@ -339,6 +342,7 @@ impl Keel {
             scanning: false,
             clone: None,
             plugin_install: None,
+            plugin_updates: Default::default(),
             across: across::Across::new(query),
             notifications: Default::default(),
             reveal: None,

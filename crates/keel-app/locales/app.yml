@@ -1319,6 +1319,12 @@ plugin_git_needs:
 plugin_git_build:
   en: "Keel clones the tag and runs `cargo build --release` on it, which runs the code of that repository. Do this only for sources you trust."
   de: "Keel klont den Tag und führt darauf `cargo build --release` aus. Dabei läuft der Code dieses Repositorys. Tu das nur bei Quellen, denen du vertraust."
+plugin_git_name:
+  en: "Package name (optional, if the repository has several)"
+  de: "Paketname (optional, wenn das Repository mehrere hat)"
+plugin_update:
+  en: "Update for plugin %{plugin}: %{tag}"
+  de: "Update für Plugin %{plugin}: %{tag}"
 plugin_installed:
   en: "Plugin %{tag} built and added"
   de: "Plugin %{tag} gebaut und hinzugefügt"

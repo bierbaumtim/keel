@@ -224,16 +224,28 @@ pub fn new_id(program: &Path, taken: impl Fn(&str) -> bool) -> String {
 
 /// Builds the Rust project in `dir` and returns its one program. This runs the
 /// project's build code, so it is only called after the user asked for it.
-pub fn build(dir: &Path, env: &[(OsString, OsString)]) -> Result<PathBuf, String> {
+///
+/// With a `name`, the package of that name is built, wherever below `dir` its
+/// `Cargo.toml` is; without one, the project at `dir`.
+pub fn build(
+    dir: &Path,
+    name: Option<&str>,
+    env: &[(OsString, OsString)],
+) -> Result<PathBuf, String> {
+    let mut command = Command::new("cargo");
     // The environment of the login shell: an app started from the desktop has no cargo on its path.
-    let output = Command::new("cargo")
-        .envs(env.iter().map(|(key, value)| (key, value)))
-        .args([
-            "build",
-            "--release",
-            "--locked",
-            "--message-format=json-render-diagnostics",
-        ])
+    command.envs(env.iter().map(|(key, value)| (key, value)));
+    command.args([
+        "build",
+        "--release",
+        "--locked",
+        "--message-format=json-render-diagnostics",
+    ]);
+    if let Some(name) = name {
+        let manifest = find_package(dir, name, 0)?;
+        command.arg("--manifest-path").arg(manifest);
+    }
+    let output = command
         .current_dir(dir)
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
@@ -261,6 +273,41 @@ pub fn build(dir: &Path, env: &[(OsString, OsString)]) -> Result<PathBuf, String
         [] => Err("the project builds no program".into()),
         _ => Err("the project builds more than one program".into()),
     }
+}
+
+/// The `Cargo.toml` below `dir` whose `[package] name` is `name`.
+fn find_package(dir: &Path, name: &str, depth: usize) -> Result<PathBuf, String> {
+    // shortcut: gives up below 8 levels, when a repository nests deeper than that.
+    if depth > 8 {
+        return Err(format!("no package {name} found"));
+    }
+    let manifest = dir.join("Cargo.toml");
+    let named = fs::read_to_string(&manifest)
+        .ok()
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .is_some_and(|table| {
+            table
+                .get("package")
+                .and_then(|p| p.get("name"))
+                .and_then(|n| n.as_str())
+                == Some(name)
+        });
+    if named {
+        return Ok(manifest);
+    }
+    let entries = fs::read_dir(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    for entry in entries.flatten() {
+        let skipped =
+            entry.file_name().to_string_lossy().starts_with('.') || entry.file_name() == "target";
+        // `is_dir` of the entry does not follow links: a link cannot lead out of the clone.
+        if !skipped
+            && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && let Ok(found) = find_package(&entry.path(), name, depth + 1)
+        {
+            return Ok(found);
+        }
+    }
+    Err(format!("no package {name} found"))
 }
 
 fn data_file(config: &Path, id: &str) -> Result<PathBuf, String> {
@@ -329,7 +376,7 @@ mod tests {
         .unwrap();
         fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
         // `--locked` needs the lock file that a published plugin has.
-        assert!(build(&dir, &[]).is_err_and(|e| e.contains("lock")));
+        assert!(build(&dir, None, &[]).is_err_and(|e| e.contains("lock")));
         fs::write(dir.join("src/bin2.rs"), "fn main() {}").unwrap();
         let ok = Command::new("cargo")
             .args(["generate-lockfile"])
@@ -338,11 +385,30 @@ mod tests {
             .unwrap();
         assert!(ok.success());
         fs::remove_file(dir.join("src/bin2.rs")).unwrap();
-        let program = build(&dir, &[]).unwrap();
+        let program = build(&dir, None, &[]).unwrap();
         assert!(program.is_file());
         fs::create_dir(dir.join("src/bin")).unwrap();
         fs::write(dir.join("src/bin/two.rs"), "fn main() {}").unwrap();
-        assert!(build(&dir, &[]).is_err_and(|e| e.contains("more than one")));
+        assert!(build(&dir, None, &[]).is_err_and(|e| e.contains("more than one")));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn finds_a_package_by_its_name() {
+        let dir = std::env::temp_dir().join(format!("keel plugin find {}", std::process::id()));
+        for (sub, name) in [("a", "one"), ("b/c", "two")] {
+            fs::create_dir_all(dir.join(sub)).unwrap();
+            fs::write(
+                dir.join(sub).join("Cargo.toml"),
+                format!("[package]\nname = \"{name}\"\n"),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            find_package(&dir, "two", 0).unwrap(),
+            dir.join("b/c/Cargo.toml")
+        );
+        assert!(find_package(&dir, "three", 0).is_err());
         fs::remove_dir_all(dir).unwrap();
     }
 
