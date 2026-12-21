@@ -191,7 +191,7 @@ impl Keel {
             return url.to_string();
         };
 
-        return git.notification_target_url(source, url, fallback_url);
+        git.notification_target_url(source, url, fallback_url)
     }
 }
 
