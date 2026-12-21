@@ -5,12 +5,13 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::button::{ButtonVariants as _, DropdownButton};
 use gpui_kit::component::input::EditorState;
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use keel_git::Kind;
+use keel_git::{Kind, RefKind};
 use rust_i18n::t;
 
 use super::render::LIST_WIDTH;
@@ -25,6 +26,74 @@ use crate::view::style::{Lucide, icon, nothing, panel, split};
 const ROW: f32 = 24.;
 
 impl RepoView {
+    /// What the explorer reads of a remote repository.
+    pub(super) fn rev(&self) -> &str {
+        self.rev.as_deref().unwrap_or("HEAD")
+    }
+
+    fn choose_rev(&mut self, rev: Option<String>, cx: &mut Context<Self>) {
+        if self.rev == rev {
+            return;
+        }
+        self.rev = rev;
+        self.file = None;
+        self.content = None;
+        self.text = None;
+        self.file_view = None;
+        self.file_rows = None;
+        self.content_generation += 1;
+        self.refresh(cx);
+        cx.notify();
+    }
+
+    /// Picks the branch or tag the files are shown at.
+    fn rev_picker(&self, cx: &mut Context<Self>) -> DropdownButton {
+        let view = cx.entity();
+        let current = self.rev.clone();
+        let shown = self
+            .refs()
+            .iter()
+            .find(|r| Some(&r.full) == current.as_ref())
+            .map_or_else(|| t!("default_branch").to_string(), |r| r.name.clone());
+        let refs: Vec<(String, String, bool)> = self
+            .refs()
+            .iter()
+            .map(|r| (r.full.clone(), r.name.clone(), r.kind == RefKind::Tag))
+            .collect();
+        DropdownButton::new("remote-rev")
+            .small()
+            .button(
+                clickable("remote-rev-button")
+                    .icon(icon(Lucide::GitBranch))
+                    .label(shown),
+            )
+            .dropdown_menu(move |mut menu, _, _| {
+                let pick = |rev: Option<String>| {
+                    let view = view.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        let rev = rev.clone();
+                        view.update(cx, |this, cx| this.choose_rev(rev, cx));
+                    }
+                };
+                menu = menu.item(
+                    PopupMenuItem::new(t!("default_branch").to_string())
+                        .checked(current.is_none())
+                        .on_click(pick(None)),
+                );
+                for tags in [false, true] {
+                    menu = menu.separator();
+                    for (full, name, _) in refs.iter().filter(|r| r.2 == tags) {
+                        menu = menu.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(current.as_ref() == Some(full))
+                                .on_click(pick(Some(full.clone()))),
+                        );
+                    }
+                }
+                menu
+            })
+    }
+
     pub(super) fn files(&self) -> &[PathBuf] {
         match self.state.as_ref().and_then(|state| state.files.as_ref()) {
             Some(Ok(files)) => files,
@@ -63,10 +132,11 @@ impl RepoView {
         self.content_generation += 1;
         let generation = self.content_generation;
         let (git, repo, remote) = (self.git.clone(), self.path.clone(), self.remote);
+        let rev = self.rev().to_owned();
         background(
             cx,
             move || match remote {
-                true => viewer::load_blob(&git, &repo, "HEAD", &path),
+                true => viewer::load_blob(&git, &repo, &rev, &path),
                 false => viewer::load_file(&git, &repo, &path),
             },
             move |this, content, cx| {
@@ -166,7 +236,8 @@ impl RepoView {
                     .icon(icon(Lucide::UserSearch))
                     .label("Blame")
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.show_blame(blame.clone(), None, cx);
+                        let rev = this.rev.clone();
+                        this.show_blame(blame.clone(), rev, cx);
                     }))
             }))
     }
@@ -176,15 +247,8 @@ impl RepoView {
         if self.remote {
             return h_flex()
                 .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(t!("remote_files_note").to_string()),
-                )
+                .child(self.rev_picker(cx))
+                .child(div().flex_1())
                 .child(self.view_toggle(cx));
         }
         let folders = self.sparse_folders();

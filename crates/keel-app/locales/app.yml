@@ -1379,9 +1379,9 @@ plugin_shortcut:
 remote_read_only:
   en: "This is a copy of a repository somewhere else. It can only be read."
   de: "Das ist eine Kopie eines Repositorys an anderer Stelle. Es kann nur gelesen werden."
-remote_files_note:
-  en: "Files of the default branch"
-  de: "Dateien des Standard-Branches"
+default_branch:
+  en: "Default branch"
+  de: "Standard-Branch"
 skip_read_only:
   en: "only read, a copy of a remote repository"
   de: "nur lesbar, Kopie eines entfernten Repositorys"

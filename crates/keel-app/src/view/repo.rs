@@ -180,6 +180,9 @@ enum Confirm {
 pub struct RepoView {
     /// The cache of a repository somewhere else: no working tree, only read.
     remote: bool,
+    /// The branch or tag (full ref name) whose files the explorer shows for a
+    /// remote repository; `None` is the default branch.
+    rev: Option<String>,
     /// As chosen in the overview.
     pub pull_mode: PullMode,
     /// From the settings, like `pull_mode`.
@@ -291,6 +294,7 @@ impl RepoView {
         });
         let mut this = Self {
             remote,
+            rev: None,
             pull_mode: PullMode::FfOnly,
             signoff_default: false,
             prune: true,
@@ -379,6 +383,7 @@ impl RepoView {
         self.generation += 1;
         let generation = self.generation;
         let (git, path, remote) = (self.git.clone(), self.path.clone(), self.remote);
+        let rev = self.rev().to_owned();
         let query = self.history.query(cx);
         let explore = self.history.page == history::Page::Files;
         let moves = self.history.page == history::Page::Reflog;
@@ -412,7 +417,7 @@ impl RepoView {
                     files: explore.then(|| {
                         // The files of the default branch; nothing is checked out.
                         if remote {
-                            git.tree_files(&path, "HEAD")
+                            git.tree_files(&path, &rev)
                         } else {
                             git.files(&path)
                         }
@@ -448,6 +453,17 @@ impl RepoView {
                     return;
                 }
                 if let Ok(refs) = &state.refs {
+                    // A branch that is gone on the remote cannot stay chosen.
+                    if this
+                        .rev
+                        .as_ref()
+                        .is_some_and(|rev| refs.iter().all(|r| &r.full != rev))
+                    {
+                        this.rev = None;
+                        this.file = None;
+                        this.content = None;
+                        this.file_rows = None;
+                    }
                     // A deleted branch must not stay selected for the graph.
                     this.history.retain_shown(refs);
                 }

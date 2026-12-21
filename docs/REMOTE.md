@@ -87,9 +87,9 @@ and `--` before the host so a host cannot be an option.
    dialog with only the address, so login questions, cancel and the spinner are the
    ones of a clone. The page shows History, Files, Branches, Tags; Fetch refreshes
    and says when it last did.
-4. (done, files at `HEAD` only) The explorer lists `ls-tree` and opens `cat-file`
+4. (done) The explorer lists `ls-tree` and opens `cat-file`
    of `HEAD:<path>`. Blame, file history and commit diffs already took a revision.
-   Still open: choosing another branch or tag for the file tree.
+   A picker above the file tree chooses the branch or tag (`RepoView::rev`); blame follows it, file history still starts at the default branch.
 5. SSH via option 2 works already (`ssh://` and `git@host:path` addresses are
    cached like any other). Option 1 (git over `ssh` per read) is not built.
 
