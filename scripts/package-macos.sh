@@ -3,16 +3,16 @@
 # scripts/sign-macos.sh does that in CI. VERSION and BUNDLE_ID can be set.
 set -eu
 cd "$(dirname "$0")/.."
-cargo build --release -p keel-app -p keel-dotnet
+cargo build --profile dist -p keel-app -p keel-dotnet
 version=${VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 app=target/package/Keel.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 # Made from assets/icon.svg.
 cp assets/keel.icns "$app/Contents/Resources/"
-cp "${CARGO_TARGET_DIR:-target}/release/keel" "$app/Contents/MacOS/keel"
+cp "${CARGO_TARGET_DIR:-target}/dist/keel" "$app/Contents/MacOS/keel"
 # The .NET servers, a plugin; Keel adds it next to itself on upgrade.
-cp "${CARGO_TARGET_DIR:-target}/release/keel-dotnet" "$app/Contents/MacOS/keel-dotnet"
+cp "${CARGO_TARGET_DIR:-target}/dist/keel-dotnet" "$app/Contents/MacOS/keel-dotnet"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

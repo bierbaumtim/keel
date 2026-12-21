@@ -6,3 +6,19 @@ members = ["crates/keel-plugin-protocol", "crates/keel-plugin-sdk", "crates/keel
 version = "0.1.0"
 edition = "2024"
 publish = false
+
+[profile.dev.package."*"]
+debug = 0
+
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
+# Release optimizations with full debug info and symbols kept, so `perf` can
+# attribute samples to functions and lines.
+[profile.profiling]
+inherits = "release"
+debug = true
+strip = "none"
