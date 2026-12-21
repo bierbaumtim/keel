@@ -340,7 +340,13 @@ impl Dotnets {
         if (running, &paths) != (self.busy, &self.busy_paths) {
             self.busy = running;
             self.busy_paths = paths.clone();
-            cx.busy(running, paths);
+            let message = (running > 0).then(|| {
+                self.tr(
+                    &format!("{running} servers are running"),
+                    &format!("{running} Server laufen"),
+                )
+            });
+            cx.busy(running, paths, message);
         }
         self.active.store(running > 0, Ordering::Relaxed);
     }
@@ -667,7 +673,9 @@ impl Plugin for Dotnets {
             let server = self.servers.get(&entry.path);
             let path = entry.path.to_string_lossy();
             let active = server.is_some_and(|s| s.state.active());
-            let mut item = Item::new(format!("s:{path}"), entry.name()).section(section);
+            let mut item = Item::new(format!("s:{path}"), entry.name())
+                .section(section)
+                .section_icon("square-terminal");
             if let Some(tone) = self.server_tone(&entry.path) {
                 item = item.tone(tone);
             }
@@ -682,7 +690,9 @@ impl Plugin for Dotnets {
             pages.push(item.action(icon, label, command));
         }
         for group in &self.data.groups {
-            let mut item = Item::new(format!("g:{}", group.name), &group.name).section(section);
+            let mut item = Item::new(format!("g:{}", group.name), &group.name)
+                .section(section)
+                .section_icon("square-terminal");
             if let Some(tone) = self.group_tone(group) {
                 item = item.tone(tone);
             }

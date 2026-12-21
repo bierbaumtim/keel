@@ -25,6 +25,7 @@ use keel_plugin_protocol::{DIALOG, FromPlugin, Item, Level, ToPlugin, VERSION, c
 use rust_i18n::t;
 use serde_json::Value;
 
+pub(super) use self::surface::lucide;
 use self::surface::{Surface, SurfaceEvent, dialog_button};
 use super::Keel;
 use super::modal::{action, frame};
@@ -39,6 +40,13 @@ const HELLO: Duration = Duration::from_secs(10);
 const SAVE_EVERY: Duration = Duration::from_secs(1);
 
 /// How many toasts a plugin may show in `TOAST_SPAN`.
+/// Pages of one section of the sidebar.
+pub(super) struct Section {
+    pub name: String,
+    pub icon: Option<String>,
+    pub pages: Vec<(Item, Tab, String)>,
+}
+
 /// An address a plugin opens, at most this often.
 const URL_EVERY: Duration = Duration::from_secs(1);
 
@@ -82,6 +90,7 @@ pub(super) struct Loaded {
     /// What it keeps running, as it said last, and what that belongs to.
     busy: u32,
     busy_paths: Vec<PathBuf>,
+    busy_message: Option<String>,
     /// When it last opened an address: they are not for flooding.
     opened_url: Option<Instant>,
 }
@@ -201,10 +210,13 @@ impl Keel {
 
     pub(super) fn quit_dialog(&self, dialog: Dialog, cx: &mut Context<Self>) -> Dialog {
         let quitting = self.quitting;
+        let messages = self.busy_messages();
         let text = if quitting {
             t!("stopping_servers").to_string()
-        } else {
+        } else if messages.is_empty() {
             t!("quit_servers", n = self.busy_plugins()).to_string()
+        } else {
+            format!("{}\n{}", messages.join("\n"), t!("quit_stop_ask"))
         };
         let stay = |this: &mut Self, cx: &mut Context<Self>| {
             if !this.quitting {
@@ -233,6 +245,15 @@ impl Keel {
             .close_button(!quitting)
     }
 
+    /// What the plugins that run something say about it, for a question.
+    pub(super) fn busy_messages(&self) -> Vec<String> {
+        self.plugins
+            .values()
+            .filter(|loaded| loaded.busy > 0)
+            .filter_map(|loaded| loaded.busy_message.clone())
+            .collect()
+    }
+
     /// The projects plugins run servers from, which a pull may change under them.
     pub(super) fn busy_plugin_paths(&self) -> Vec<PathBuf> {
         self.plugins
@@ -254,12 +275,8 @@ impl Keel {
     }
 
     /// Pages without a section, and those with one, by section.
-    #[allow(clippy::type_complexity)]
-    pub(super) fn plugin_sidebar(
-        &self,
-    ) -> (Vec<(String, Tab)>, Vec<(String, Vec<(Item, Tab, String)>)>) {
-        let (mut plain, mut sections): (_, Vec<(String, Vec<(Item, Tab, String)>)>) =
-            (Vec::new(), Vec::new());
+    pub(super) fn plugin_sidebar(&self) -> (Vec<(String, Tab)>, Vec<Section>) {
+        let (mut plain, mut sections): (_, Vec<Section>) = (Vec::new(), Vec::new());
         for (id, loaded) in &self.plugins {
             for item in &loaded.pages {
                 let tab = Tab::Plugin {
@@ -271,9 +288,16 @@ impl Keel {
                     continue;
                 };
                 let entry = (item.clone(), tab, id.clone());
-                match sections.iter_mut().find(|(name, _)| *name == section) {
-                    Some((_, items)) => items.push(entry),
-                    None => sections.push((section, vec![entry])),
+                match sections.iter_mut().find(|found| found.name == section) {
+                    Some(found) => {
+                        found.icon = found.icon.take().or(item.section_icon.clone());
+                        found.pages.push(entry);
+                    }
+                    None => sections.push(Section {
+                        name: section,
+                        icon: item.section_icon.clone(),
+                        pages: vec![entry],
+                    }),
                 }
             }
         }
@@ -503,8 +527,13 @@ impl Keel {
                     });
                 }
             }
-            FromPlugin::Busy { count, paths } => {
+            FromPlugin::Busy {
+                count,
+                paths,
+                message,
+            } => {
                 loaded.busy = count;
+                loaded.busy_message = message.filter(|text| !text.is_empty());
                 loaded.busy_paths = paths.into_iter().map(PathBuf::from).collect();
                 if let Some(process) = &mut loaded.process {
                     process.set_busy(count > 0);

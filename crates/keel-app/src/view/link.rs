@@ -78,7 +78,12 @@ impl Keel {
         let Some(confirm) = &self.confirm else {
             return dialog;
         };
-        let text = t!("servers_in_repos", n = confirm.servers).to_string();
+        let messages = self.busy_messages();
+        let text = if messages.is_empty() {
+            t!("servers_in_repos", n = confirm.servers).to_string()
+        } else {
+            format!("{}\n{}", messages.join("\n"), t!("busy_pull_note"))
+        };
         let leave = |this: &mut Self, cx: &mut Context<Self>| {
             this.confirm = None;
             cx.notify();

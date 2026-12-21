@@ -24,6 +24,7 @@ use rust_i18n::t;
 use super::Keel;
 use super::command::shortcut;
 use super::modal::Modal;
+use super::plugins::lucide;
 use super::repo::{Changed, Finished, ListMode, RepoView, Request};
 use super::style::{
     Lucide, Panes, Tone, canvas, icon, loading, panel, recolor, split, tab_label, tone, waiting,
@@ -366,16 +367,11 @@ impl Keel {
             }))
             .suffix(move |_, cx| {
                 let button = item.action.clone().map(|action| {
-                    let glyph = match action.icon.as_str() {
-                        "square" => Lucide::Square,
-                        "rotate-cw" => Lucide::RotateCw,
-                        _ => Lucide::Play,
-                    };
                     let (view, plugin) = (view.clone(), plugin.clone());
                     clickable(SharedString::from(format!("act {id}")))
                         .ghost()
                         .xsmall()
-                        .icon(icon(glyph))
+                        .icon(lucide(Some(&action.icon)))
                         .accessibility_label(action.label.clone())
                         .on_click(move |_, _, cx| {
                             cx.stop_propagation();
@@ -399,9 +395,11 @@ impl Keel {
         let (plain_pages, sections) = self.plugin_sidebar();
         let plugin_items: Vec<SidebarMenuItem> = sections
             .into_iter()
-            .flat_map(|(name, pages)| {
-                let header = SidebarMenuItem::new(name).icon(IconName::SquareTerminal);
-                let items: Vec<_> = pages
+            .flat_map(|section| {
+                let header =
+                    SidebarMenuItem::new(section.name).icon(lucide(section.icon.as_deref()));
+                let items: Vec<_> = section
+                    .pages
                     .into_iter()
                     .map(|(item, tab, plugin)| {
                         self.plugin_sidebar_item(item, tab, plugin, shown, cx)

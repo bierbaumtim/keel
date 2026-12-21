@@ -503,7 +503,7 @@ fn wrapped(node: &Node, child: impl IntoElement) -> AnyElement {
 }
 
 /// An icon of Lucide by its name; all of them are among Keel's assets.
-fn lucide(name: Option<&str>) -> Icon {
+pub(in crate::view) fn lucide(name: Option<&str>) -> Icon {
     let name = name.unwrap_or_default();
     let fine = |c: char| c.is_ascii_alphanumeric() || c == '-';
     let name = if name.chars().all(fine) { name } else { "" };

@@ -879,14 +879,20 @@ sdk_too_old:
   en: ".NET SDK %{version} is too old, %{min} or later is needed."
   de: ".NET SDK %{version} ist zu alt, nötig ist mindestens %{min}."
 quit_servers:
-  en: "Servers still running: %{n}. Stop them and quit?"
-  de: "Noch laufende Server: %{n}. Stoppen und beenden?"
+  en: "Still running: %{n}. Stop them and quit?"
+  de: "Es läuft noch etwas: %{n}. Stoppen und beenden?"
+quit_stop_ask:
+  en: "Stop them and quit?"
+  de: "Stoppen und beenden?"
+busy_pull_note:
+  en: "Changing files under them does not stop them. Continue?"
+  de: "Dateien darunter zu ändern, stoppt sie nicht. Fortfahren?"
 stop_and_quit:
   en: "Stop and quit"
   de: "Stoppen und beenden"
 stopping_servers:
-  en: "Stopping the servers…"
-  de: "Server werden gestoppt …"
+  en: "Stopping…"
+  de: "Wird gestoppt …"
 start_server:
   en: "Start %{name}"
   de: "%{name} starten"
@@ -978,8 +984,8 @@ column_repo:
   en: "Repository"
   de: "Repo"
 servers_in_repos:
-  en: "Servers running from these repositories: %{n}. They are not stopped. Continue?"
-  de: "Laufende Server aus diesen Repositories: %{n}. Sie werden nicht gestoppt. Fortfahren?"
+  en: "Something that plugins run is running from these repositories: %{n}. It is not stopped. Continue?"
+  de: "Aus diesen Repositories läuft etwas, das Plugins gestartet haben: %{n}. Es wird nicht gestoppt. Fortfahren?"
 filter_output:
   en: "Filter output"
   de: "Ausgabe filtern"
@@ -999,8 +1005,8 @@ quit_title:
   en: "Quit Keel"
   de: "Keel beenden"
 servers_running_title:
-  en: "Servers are running"
-  de: "Server laufen"
+  en: "Still running"
+  de: "Es läuft noch etwas"
 clone_title:
   en: "Clone a repository"
   de: "Repository klonen"

@@ -67,8 +67,12 @@ pub struct Item {
     /// Pages with the same section are listed together under its name. Since 1.2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
+    /// The Lucide icon of the section these pages are listed under (the first
+    /// page of a section that has one decides). Since 1.2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_icon: Option<String>,
     /// A button after the title of a page in the sidebar; it runs the command
-    /// of this id. `play`, `square` and `rotate-cw` are known icons. Since 1.2.
+    /// of this id. Since 1.2.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<ItemAction>,
 }
@@ -76,6 +80,7 @@ pub struct Item {
 /// A button of a page in the sidebar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ItemAction {
+    /// The name of a Lucide icon.
     pub icon: String,
     /// What it is called for those who cannot see the icon.
     pub label: String,
@@ -92,6 +97,7 @@ impl Item {
             tone: None,
             detail: None,
             section: None,
+            section_icon: None,
             action: None,
         }
     }
@@ -108,6 +114,11 @@ impl Item {
 
     pub fn section(mut self, section: impl Into<String>) -> Self {
         self.section = Some(section.into());
+        self
+    }
+
+    pub fn section_icon(mut self, icon: impl Into<String>) -> Self {
+        self.section_icon = Some(icon.into());
         self
     }
 
@@ -221,6 +232,11 @@ pub enum FromPlugin {
         /// change under one of them, such as a pull.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         paths: Vec<String>,
+        /// What runs, in a sentence in the user's language, such as "2 servers
+        /// are running". Keel shows it when it asks before quitting or before
+        /// a change under `paths`; without one it says something generic.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
     },
     /// Opens an `http` or `https` address in the browser. Since 1.2.
     OpenUrl {

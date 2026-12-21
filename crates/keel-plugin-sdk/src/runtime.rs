@@ -120,8 +120,13 @@ impl<M> Context<M> {
     /// Tells Keel how many things run that must be stopped in order, such as
     /// servers. Keel asks before quitting while it is not 0.
     /// `paths` are what they belong to: Keel warns before a change under them.
-    pub fn busy(&mut self, count: u32, paths: Vec<String>) {
-        self.out.push(FromPlugin::Busy { count, paths });
+    /// `message` says what runs, in the user's language.
+    pub fn busy(&mut self, count: u32, paths: Vec<String>, message: Option<String>) {
+        self.out.push(FromPlugin::Busy {
+            count,
+            paths,
+            message,
+        });
     }
 
     /// Opens an `http` or `https` address in the browser.
