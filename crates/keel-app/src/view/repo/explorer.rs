@@ -21,7 +21,7 @@ use crate::redact;
 use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
 use crate::view::style::toggle;
-use crate::view::style::{Lucide, icon, nothing, panel, split};
+use crate::view::style::{Adaptive, Lucide, icon, nothing, panel, split};
 
 const ROW: f32 = 24.;
 
@@ -29,6 +29,11 @@ impl RepoView {
     /// What the explorer reads of a remote repository.
     pub(super) fn rev(&self) -> &str {
         self.rev.as_deref().unwrap_or("HEAD")
+    }
+
+    /// Whether the files come from a revision instead of the working tree.
+    fn at_rev(&self) -> bool {
+        self.remote || self.rev.is_some()
     }
 
     fn choose_rev(&mut self, rev: Option<String>, cx: &mut Context<Self>) {
@@ -46,6 +51,16 @@ impl RepoView {
         cx.notify();
     }
 
+    /// What no chosen revision means: the default branch of a copy, or what
+    /// is checked out.
+    fn no_rev(&self) -> String {
+        match self.remote {
+            true => t!("default_branch"),
+            false => t!("working_tree"),
+        }
+        .to_string()
+    }
+
     /// Picks the branch or tag the files are shown at.
     fn rev_picker(&self, cx: &mut Context<Self>) -> DropdownButton {
         let view = cx.entity();
@@ -54,12 +69,13 @@ impl RepoView {
             .refs()
             .iter()
             .find(|r| Some(&r.full) == current.as_ref())
-            .map_or_else(|| t!("default_branch").to_string(), |r| r.name.clone());
+            .map_or_else(|| self.no_rev(), |r| r.name.clone());
         let refs: Vec<(String, String, bool)> = self
             .refs()
             .iter()
             .map(|r| (r.full.clone(), r.name.clone(), r.kind == RefKind::Tag))
             .collect();
+        let none = self.no_rev();
         DropdownButton::new("remote-rev")
             .small()
             .button(
@@ -76,7 +92,7 @@ impl RepoView {
                     }
                 };
                 menu = menu.item(
-                    PopupMenuItem::new(t!("default_branch").to_string())
+                    PopupMenuItem::new(none.clone())
                         .checked(current.is_none())
                         .on_click(pick(None)),
                 );
@@ -131,11 +147,11 @@ impl RepoView {
         self.file = Some(path.clone());
         self.content_generation += 1;
         let generation = self.content_generation;
-        let (git, repo, remote) = (self.git.clone(), self.path.clone(), self.remote);
+        let (git, repo, at_rev) = (self.git.clone(), self.path.clone(), self.at_rev());
         let rev = self.rev().to_owned();
         background(
             cx,
-            move || match remote {
+            move || match at_rev {
                 true => viewer::load_blob(&git, &repo, &rev, &path),
                 false => viewer::load_file(&git, &repo, &path),
             },
@@ -243,13 +259,19 @@ impl RepoView {
     }
 
     /// Which folders are checked out, and the way to change that.
-    fn sparse_bar(&self, cx: &mut Context<Self>) -> Div {
-        if self.remote {
+    fn sparse_bar(&self, cx: &mut Context<Self>) -> Adaptive {
+        let (small, large) = (self.bar(false, cx), self.bar(true, cx));
+        Adaptive::new("explorer-bar", small, large)
+    }
+
+    /// The bar with labels on its buttons, or without.
+    fn bar(&self, text: bool, cx: &mut Context<Self>) -> Div {
+        if self.at_rev() {
             return h_flex()
                 .gap_2()
                 .child(self.rev_picker(cx))
                 .child(div().flex_1())
-                .child(self.view_toggle(cx));
+                .child(self.view_toggle(text, cx));
         }
         let folders = self.sparse_folders();
         let note = folders.as_ref().map(|folders| {
@@ -264,16 +286,20 @@ impl RepoView {
             )
             .to_string()
         });
+        let picker = self.rev_picker(cx);
+        let sparse = clickable("sparse")
+            .small()
+            .icon(icon(Lucide::FolderTree))
+            .tooltip(t!("sparse_checkout").to_string())
+            .when(text, |button| {
+                button.label(t!("sparse_checkout").to_string())
+            })
+            .off_if(self.busy)
+            .on_click(cx.listener(|this, _, _, cx| this.open_sparse(cx)));
         h_flex()
             .gap_2()
-            .child(
-                clickable("sparse")
-                    .small()
-                    .icon(icon(Lucide::FolderTree))
-                    .label(t!("sparse_checkout").to_string())
-                    .off_if(self.busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.open_sparse(cx))),
-            )
+            .child(picker)
+            .child(sparse)
             .child(
                 div()
                     .flex_1()
@@ -283,7 +309,7 @@ impl RepoView {
                     .text_color(cx.theme().muted_foreground)
                     .children(note),
             )
-            .child(self.view_toggle(cx))
+            .child(self.view_toggle(text, cx))
     }
 
     pub(super) fn sparse_folders(&self) -> Option<Vec<String>> {

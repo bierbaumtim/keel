@@ -165,7 +165,7 @@ impl RepoView {
     }
 
     /// Switches all file lists between tree and list.
-    pub(super) fn view_toggle(&self, cx: &Context<Self>) -> Button {
+    pub(super) fn view_toggle(&self, text: bool, cx: &Context<Self>) -> Button {
         let label = if self.as_list {
             t!("view_tree")
         } else {
@@ -174,7 +174,8 @@ impl RepoView {
         clickable("view-toggle")
             .xsmall()
             .ghost()
-            .label(label.to_string())
+            .tooltip(label.to_string())
+            .when(text, |button| button.label(label.to_string()))
             .icon(icon(if self.as_list {
                 Lucide::ListTree
             } else {
@@ -1094,7 +1095,7 @@ impl RepoView {
         };
         let changed = panel(cx)
             .size_full()
-            .child(h_flex().justify_end().child(self.view_toggle(cx)))
+            .child(h_flex().justify_end().child(self.view_toggle(true, cx)))
             .child(list);
         // Like `split`, but it is the lower pane that keeps its height.
         let height = cx

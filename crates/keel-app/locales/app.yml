@@ -1388,6 +1388,9 @@ remote_read_only:
 default_branch:
   en: "Default branch"
   de: "Standard-Branch"
+working_tree:
+  en: "Working tree"
+  de: "Arbeitsverzeichnis"
 skip_read_only:
   en: "only read, a copy of a remote repository"
   de: "nur lesbar, Kopie eines entfernten Repositorys"

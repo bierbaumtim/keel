@@ -941,7 +941,7 @@ impl RepoView {
                     h_flex()
                         .justify_between()
                         .child(tabs)
-                        .child(self.view_toggle(cx)),
+                        .child(self.view_toggle(true, cx)),
                 )
                 .child(files)
         };

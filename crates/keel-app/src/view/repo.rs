@@ -180,8 +180,8 @@ enum Confirm {
 pub struct RepoView {
     /// The cache of a repository somewhere else: no working tree, only read.
     remote: bool,
-    /// The branch or tag (full ref name) whose files the explorer shows for a
-    /// remote repository; `None` is the default branch.
+    /// The branch or tag (full ref name) whose files the explorer shows;
+    /// `None` is the default branch of a copy, else the working tree.
     rev: Option<String>,
     /// As chosen in the overview.
     pub pull_mode: PullMode,
@@ -383,6 +383,7 @@ impl RepoView {
         self.generation += 1;
         let generation = self.generation;
         let (git, path, remote) = (self.git.clone(), self.path.clone(), self.remote);
+        let at_rev = self.remote || self.rev.is_some();
         let rev = self.rev().to_owned();
         let query = self.history.query(cx);
         let explore = self.history.page == history::Page::Files;
@@ -415,8 +416,8 @@ impl RepoView {
                         git.worktrees(&path)
                     },
                     files: explore.then(|| {
-                        // The files of the default branch; nothing is checked out.
-                        if remote {
+                        // A copy has nothing checked out: its files are those of a revision.
+                        if at_rev {
                             git.tree_files(&path, &rev)
                         } else {
                             git.files(&path)

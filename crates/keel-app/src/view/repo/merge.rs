@@ -880,7 +880,7 @@ impl RepoView {
                                 .child(div().text_color(muted).child(
                                     t!("affected_files", n = preview.files.len()).to_string(),
                                 ))
-                                .child(self.view_toggle(cx)),
+                                .child(self.view_toggle(true, cx)),
                         )
                         .child(
                             v_flex()

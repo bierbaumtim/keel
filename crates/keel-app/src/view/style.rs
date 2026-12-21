@@ -155,6 +155,95 @@ pub fn toggle(id: &'static str, glyph: Lucide, label: String, on: bool) -> Butto
     if on { button.primary() } else { button.ghost() }
 }
 
+/// Shows `large` while it fits in the room it has, else `small`. `large` is
+/// always laid out, hidden when it does not fit, so that it is known when it
+/// does again; nothing is guessed. Its children measure it, so what is drawn
+/// needs a flexible child (`flex_1`) to give way. Give it an `id` that is unique
+/// in its view.
+#[derive(IntoElement)]
+pub struct Adaptive {
+    id: ElementId,
+    small: AnyElement,
+    large: Div,
+}
+
+impl Adaptive {
+    pub fn new(id: impl Into<ElementId>, small: impl IntoElement, large: Div) -> Self {
+        Self {
+            id: id.into(),
+            small: small.into_any_element(),
+            large,
+        }
+    }
+}
+
+/// The right edge of the room, and of what `large` needs when it gives way as
+/// far as it can.
+#[derive(Default)]
+struct Fit {
+    room: Pixels,
+    edge: Pixels,
+    narrow: bool,
+}
+
+impl Fit {
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        let narrow = self.edge > self.room + px(0.5);
+        if narrow != self.narrow {
+            self.narrow = narrow;
+            cx.notify();
+        }
+    }
+}
+
+impl RenderOnce for Adaptive {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // A change redraws the view this is part of.
+        let fit = window.use_keyed_state(self.id, cx, |_, _| Fit::default());
+        let narrow = fit.read(cx).narrow;
+        let room = fit.clone();
+        let probe = gpui_kit::canvas(
+            move |bounds, _, cx| {
+                room.update(cx, |fit, cx| {
+                    fit.room = bounds.right();
+                    fit.settle(cx);
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let large = self
+            .large
+            .on_children_prepainted(move |children, _, cx| {
+                let edge = children
+                    .iter()
+                    .fold(px(0.), |edge, child| edge.max(child.right()));
+                fit.update(cx, |fit, cx| {
+                    fit.edge = edge;
+                    fit.settle(cx);
+                });
+            })
+            // Zero high and clipped, so that the hidden one takes no clicks.
+            .when(narrow, |large| {
+                large
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h_0()
+                    .overflow_hidden()
+                    .invisible()
+            });
+        div()
+            .relative()
+            .w_full()
+            .child(probe)
+            .child(large)
+            .children(narrow.then_some(self.small))
+    }
+}
+
 /// Opens the folder in Finder, or in the system's file manager elsewhere.
 pub fn open_folder(id: &'static str, path: std::path::PathBuf) -> Button {
     let label = if cfg!(target_os = "macos") {
