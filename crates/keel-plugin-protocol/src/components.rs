@@ -1,4 +1,4 @@
-// The components a plugin can use, of gpui-component 1.0.0.
+// The components a plugin can use, of gpui-component 1.1.0.
 // Written by `keel-ui-codegen`; do not edit.
 
 #[macro_export]
@@ -258,7 +258,7 @@ macro_rules! for_each_component {
                 events: [],
             }
             carousel_pagination: CarouselPagination @ carousel::CarouselPagination (none) {
-                text: [accessibility_label],
+                text: [accessibility_id accessibility_label],
                 bool: [],
                 flag: [],
                 float: [],
@@ -282,7 +282,7 @@ macro_rules! for_each_component {
                 events: [on_change: bool on_click: bool],
             }
             clipboard: Clipboard @ clipboard::Clipboard (id) {
-                text: [accessibility_label label tooltip value],
+                text: [accessibility_id accessibility_label label tooltip value],
                 bool: [],
                 flag: [],
                 float: [],
@@ -498,7 +498,7 @@ macro_rules! for_each_component {
                 events: [],
             }
             input_group: InputGroup @ input::InputGroup (id) {
-                text: [aria_label],
+                text: [accessibility_id aria_label],
                 bool: [disabled invalid readonly],
                 flag: [],
                 float: [],
@@ -547,7 +547,7 @@ macro_rules! for_each_component {
             }
             label: Label @ label::Label (text) {
                 text: [secondary],
-                bool: [masked],
+                bool: [masked selectable],
                 flag: [],
                 float: [],
                 count: [],
@@ -702,7 +702,7 @@ macro_rules! for_each_component {
                 events: [on_click: count],
             }
             progress: Progress @ progress::Progress (id) {
-                text: [accessibility_label],
+                text: [accessibility_id accessibility_label],
                 bool: [loading],
                 flag: [],
                 float: [value],
@@ -714,7 +714,7 @@ macro_rules! for_each_component {
                 events: [],
             }
             progress_circle: ProgressCircle @ progress::ProgressCircle (id) {
-                text: [accessibility_label],
+                text: [accessibility_id accessibility_label],
                 bool: [loading],
                 flag: [],
                 float: [value],
@@ -858,7 +858,7 @@ macro_rules! for_each_component {
                 events: [],
             }
             switch: Switch @ switch::Switch (id) {
-                text: [accessibility_label label tooltip],
+                text: [accessibility_id accessibility_label label tooltip],
                 bool: [checked tab_stop],
                 flag: [],
                 float: [],
@@ -1002,7 +1002,7 @@ macro_rules! for_each_component {
                 events: [on_click: bool],
             }
             toggle_group: ToggleGroup @ button::ToggleGroup (id) {
-                text: [accessibility_label],
+                text: [accessibility_id accessibility_label],
                 bool: [],
                 flag: [segmented single],
                 float: [],

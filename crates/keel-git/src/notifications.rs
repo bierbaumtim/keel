@@ -131,7 +131,12 @@ mod tests {
             ),
             ("Fix it", "a/b", "mention")
         );
-        assert_eq!(list[0].url.as_deref(), Some("https://github.com/a/b"));
+        // The API address of the subject is resolved to a web page on click.
+        assert_eq!(
+            list[0].url.as_deref(),
+            Some("https://api.github.com/repos/a/b/pulls/3")
+        );
+        assert_eq!(list[0].repo_url.as_deref(), Some("https://github.com/a/b"));
     }
 
     #[test]

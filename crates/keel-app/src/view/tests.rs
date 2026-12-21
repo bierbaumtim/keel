@@ -303,7 +303,11 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     let reset = |cx: &mut TestAppContext, keys: &str| {
         repo.update(cx, |repo, cx| repo.ask_to_reset_hard(cx));
         frame(cx);
-        cx.simulate_keystrokes(window, keys);
+        // A focused button acts on key up, so press, not just key down.
+        for key in keys.split(' ') {
+            cx.update_window(window, |_, window, cx| window.press(key, cx))
+                .unwrap();
+        }
         frame(cx);
         cx.update(|cx| assert_eq!(repo.read(cx).modal(), None, "{keys}"));
         idle(cx);

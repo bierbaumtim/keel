@@ -118,6 +118,7 @@ button_group.new id experimental
 button_group.outline flag experimental
 carousel_pagination.ParentElement trait experimental
 carousel_pagination.Styled trait experimental
+carousel_pagination.accessibility_id text experimental
 carousel_pagination.accessibility_label text experimental
 carousel_pagination.new none experimental
 checkbox.Disableable trait stable
@@ -135,6 +136,7 @@ checkbox.on_click bool stable
 checkbox.tab_stop bool stable
 checkbox.tooltip text stable
 clipboard.Sizable trait experimental
+clipboard.accessibility_id text experimental
 clipboard.accessibility_label text experimental
 clipboard.label text experimental
 clipboard.new id experimental
@@ -211,6 +213,7 @@ icon.new icon_name experimental
 icon.path text experimental
 input_group.Sizable trait experimental
 input_group.Styled trait experimental
+input_group.accessibility_id text experimental
 input_group.aria_label text experimental
 input_group.disabled bool experimental
 input_group.invalid bool experimental
@@ -242,6 +245,7 @@ label.Styled trait experimental
 label.masked bool experimental
 label.new text experimental
 label.secondary text experimental
+label.selectable bool experimental
 link.ParentElement trait experimental
 link.Styled trait experimental
 link.disabled bool experimental
@@ -299,6 +303,7 @@ pagination.total_pages count experimental
 pagination.visible_pages count experimental
 progress.Sizable trait experimental
 progress.Styled trait experimental
+progress.accessibility_id text experimental
 progress.accessibility_label text experimental
 progress.loading bool experimental
 progress.new id experimental
@@ -306,6 +311,7 @@ progress.value float experimental
 progress_circle.ParentElement trait experimental
 progress_circle.Sizable trait experimental
 progress_circle.Styled trait experimental
+progress_circle.accessibility_id text experimental
 progress_circle.accessibility_label text experimental
 progress_circle.loading bool experimental
 progress_circle.new id experimental
@@ -378,6 +384,7 @@ stepper_item.new none experimental
 switch.Disableable trait experimental
 switch.Sizable trait experimental
 switch.Styled trait experimental
+switch.accessibility_id text experimental
 switch.accessibility_label text experimental
 switch.checked bool experimental
 switch.label text experimental
@@ -495,6 +502,7 @@ toggle.tooltip text experimental
 toggle_group.Disableable trait experimental
 toggle_group.Sizable trait experimental
 toggle_group.Styled trait experimental
+toggle_group.accessibility_id text experimental
 toggle_group.accessibility_label text experimental
 toggle_group.new id experimental
 toggle_group.segmented flag experimental

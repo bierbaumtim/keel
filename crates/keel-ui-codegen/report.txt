@@ -1,4 +1,4 @@
-What of gpui-component 1.0.0 a plugin cannot use.
+What of gpui-component 1.1.0 a plugin cannot use.
 
 Components
   AlertDialog: a plugin shows its own dialog
@@ -200,6 +200,7 @@ Methods of the listed components
   TabBar.track_scroll: takes (&ScrollHandle)
   TabBar.children: the name is taken by a trait or a style
   TabBar.context_menu: takes (Fn(usize,PopupMenu,&mutWindow,&mutContext<PopupMenu>)->PopupMenu+'static)
+  TabBar.on_reorder: handler Fn(usize,usize,&mutWindow,&mutApp)+'static
   TableBody.children: the name is taken by a trait or a style
   TableFooter.children: the name is taken by a trait or a style
   TableHeader.children: the name is taken by a trait or a style

@@ -149,8 +149,13 @@ impl Keel {
             .partition(|(modal, _)| wanted.contains(modal));
         self.modals = keep;
         // The topmost first, so that the focus finds its way back.
+        let palette_closed = gone.iter().any(|(modal, _)| *modal == Modal::Palette);
         for (_, id) in gone.into_iter().rev() {
             window.close_dialog_by_id(id, cx);
+        }
+        // Closing hands focus back to a button, which would take the key-up of a space.
+        if palette_closed && self.modals.is_empty() {
+            self.focus.focus(window, cx);
         }
         for modal in wanted {
             if self.modals.iter().any(|(open, _)| *open == modal) {
