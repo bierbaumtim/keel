@@ -1,4 +1,19 @@
 _version: 2
+add:
+  en: "Add"
+  de: "Hinzufügen"
+folders:
+  en: "Folders"
+  de: "Ordner"
+switch_branch:
+  en: "Switch branch…"
+  de: "Branch wechseln …"
+switch_n:
+  en: "Switch %{n}"
+  de: "%{n} wechseln"
+more_actions:
+  en: "More"
+  de: "Mehr"
 fetch:
   en: "Fetch"
   de: "Fetch"
@@ -395,6 +410,18 @@ branch_here:
 tag_here:
   en: 'Create tag here…'
   de: 'Hier Tag anlegen…'
+search_history:
+  en: "Search messages (or author: path: hash:)"
+  de: "Nachrichten suchen (oder author: path: hash:)"
+all_branches:
+  en: "All branches"
+  de: "Alle Branches"
+n_branches:
+  en: "%{n} branches"
+  de: "%{n} Branches"
+search_summary:
+  en: "%{n} matches in %{repos} of %{total} repositories"
+  de: "%{n} Treffer in %{repos} von %{total} Repositories"
 search_message:
   en: 'Message'
   de: 'Text'

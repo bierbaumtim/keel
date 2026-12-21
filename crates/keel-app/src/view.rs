@@ -195,6 +195,8 @@ pub struct Keel {
     quitting: bool,
     filter: Entity<InputState>,
     branch: Entity<InputState>,
+    /// The branch field below the bar is open.
+    switching: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -375,6 +377,7 @@ impl Keel {
             quitting: false,
             filter,
             branch,
+            switching: false,
             _subscriptions: subscriptions,
         };
         this.arrange(cx);

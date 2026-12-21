@@ -1,21 +1,21 @@
-use super::bar::{ActionBar, Btn, Click, SearchField, Tick, click, ticked};
+use super::bar::{ActionBar, Btn, MenuLine, SearchField, click};
 use super::style::OffIf as _;
 use super::style::nothing;
 use crate::view::style::clickable;
 use crate::view::style::{Lucide, icon};
 use gpui_kit::component::Size;
-use gpui_kit::component::separator::Separator;
 use std::ops::Range;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use keel_git::{Action, MIN_VERSION, Operation, Outcome, Prompt, PullMode, Skip};
+use keel_git::{Action, MIN_VERSION, Operation, Outcome, Prompt, Skip};
 use rust_i18n::t;
 
 use super::shell::Tab;
@@ -150,8 +150,8 @@ fn changes(row: &Row) -> Vec<(String, Tone)> {
 }
 
 impl Keel {
-    /// What brings repositories in, how they are shown, and what is done to the
-    /// checked ones.
+    /// The list on the left (add, view, refresh); on the right what is done to
+    /// the repositories the label names: all shown, or the checked ones.
     fn toolbar(&self, cx: &mut Context<Self>) -> ActionBar {
         let count = self.targets().len();
         let checked = self.rows.iter().filter(|row| row.checked).count();
@@ -159,204 +159,250 @@ impl Keel {
             t!("scope_checked", n = checked)
         } else {
             t!("scope_shown", n = count)
-        };
+        }
+        .to_string();
         let idle = self.running.is_none() && self.git().is_some() && count > 0;
-        let branch = self.branch.read(cx).value();
-        let mode = match self.config.pull_mode() {
-            PullMode::FfOnly => t!("pull_ff_only"),
-            PullMode::Merge => t!("pull_merge"),
-            PullMode::Rebase => t!("pull_rebase"),
-        };
         let no_git = self.git().is_none();
-        let button = |id: &'static str, glyph: Lucide, tip: String, what: Click| {
-            Btn::new(id, what).icon(icon(glyph)).tip(tip)
+        let scanning = self.scanning || self.pending.is_some();
+        let no_roots = self.config.scan_roots.is_empty();
+        let view = cx.entity();
+
+        let add = {
+            let view = view.clone();
+            move |_: &mut Window, _: &mut App| {
+                let (main, menu) = (view.clone(), view.clone());
+                DropdownButton::new("add-menu")
+                    .with_size(Size::Medium)
+                    .disabled(scanning)
+                    .button(
+                        clickable("add")
+                            .primary()
+                            .icon(icon(Lucide::FolderPlus))
+                            .label(t!("add").to_string())
+                            .on_click(move |_, _, cx| main.update(cx, |this, cx| this.pick_folders(cx))),
+                    )
+                    .dropdown_menu(move |menu_, _, _| {
+                        let item = |title: String, what: fn(&mut Keel, &mut Window, &mut Context<Keel>)| {
+                            let view = menu.clone();
+                            PopupMenuItem::new(title)
+                                .disabled(no_git)
+                                .on_click(move |_, window, cx| {
+                                    view.update(cx, |this, cx| what(this, window, cx))
+                                })
+                        };
+                        menu_
+                            .item(item(t!("add_folders").to_string(), |this, _, cx| {
+                                this.pick_folders(cx)
+                            }))
+                            .item(item(t!("clone_action").to_string(), Keel::open_clone))
+                            .item(item(t!("add_remote_action").to_string(), Keel::open_remote))
+                            .item(item(t!("init_action").to_string(), Keel::pick_init_folder))
+                    })
+                    .into_any_element()
+            }
         };
+        let refresh = {
+            let view = view.clone();
+            move |_: &mut Window, _: &mut App| {
+                let (main, menu) = (view.clone(), view.clone());
+                DropdownButton::new("refresh-menu")
+                    .with_size(Size::Medium)
+                    .button(
+                        clickable("refresh")
+                            .icon(icon(Lucide::RefreshCw))
+                            .tooltip(t!("refresh").to_string())
+                            .accessibility_label(t!("refresh").to_string())
+                            .on_click(move |_, _, cx| main.update(cx, |this, cx| this.refresh_all(cx))),
+                    )
+                    .dropdown_menu(move |menu_, _, _| {
+                        let view = menu.clone();
+                        menu_.item(
+                            PopupMenuItem::new(t!("rescan").to_string())
+                                .disabled(scanning || no_roots)
+                                .on_click(move |_, _, cx| view.update(cx, |this, cx| this.rescan(cx))),
+                        )
+                    })
+                    .into_any_element()
+            }
+        };
+        let fetch = {
+            let (view, prune) = (view.clone(), self.config.prune);
+            move |_: &mut Window, _: &mut App| {
+                let (main, menu) = (view.clone(), view.clone());
+                DropdownButton::new("fetch-menu")
+                    .with_size(Size::Medium)
+                    .disabled(!idle)
+                    .button(
+                        clickable("fetch")
+                            .icon(icon(Lucide::CloudDownload))
+                            .label(t!("fetch").to_string())
+                            .on_click(move |_, _, cx| {
+                                main.update(cx, |this, cx| {
+                                    let prune = this.config.prune;
+                                    this.run(Action::Fetch { prune }, this.targets(), true, cx);
+                                })
+                            }),
+                    )
+                    .dropdown_menu(move |menu_, _, _| {
+                        let view = menu.clone();
+                        menu_.item(
+                            PopupMenuItem::new(t!("fetch_prune").to_string())
+                                .checked(prune)
+                                .on_click(move |_, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.config.prune = !this.config.prune;
+                                        this.save();
+                                        cx.notify();
+                                    })
+                                }),
+                        )
+                    })
+                    .into_any_element()
+            }
+        };
+        let more = {
+            let view = view.clone();
+            move |_: &mut Window, _: &mut App| {
+                let menu = view.clone();
+                DropdownButton::new("more-menu")
+                    .with_size(Size::Medium)
+                    .disabled(!idle)
+                    .button(
+                        clickable("more")
+                            .icon(Icon::empty().path("icons/ellipsis.svg"))
+                            .tooltip(t!("more_actions").to_string())
+                            .accessibility_label(t!("more_actions").to_string()),
+                    )
+                    .dropdown_menu(move |menu_, _, _| {
+                        let (a, b) = (menu.clone(), menu.clone());
+                        menu_
+                            .item(
+                                PopupMenuItem::new(t!("update_submodules").to_string()).on_click(
+                                    move |_, _, cx| {
+                                        a.update(cx, |this, cx| {
+                                            this.run(Action::UpdateSubmodules, this.targets(), true, cx)
+                                        })
+                                    },
+                                ),
+                            )
+                            .item(
+                                PopupMenuItem::new(t!("cleanup_branches").to_string()).on_click(
+                                    move |_, _, cx| b.update(cx, |this, cx| this.open_cleanup(cx)),
+                                ),
+                            )
+                    })
+                    .into_any_element()
+            }
+        };
+        let lines = vec![
+            MenuLine {
+                title: t!("update_submodules").to_string(),
+                disabled: !idle,
+                click: click(cx, |this, _, cx| {
+                    this.run(Action::UpdateSubmodules, this.targets(), true, cx);
+                }),
+            },
+            MenuLine {
+                title: t!("cleanup_branches").to_string(),
+                disabled: !idle,
+                click: click(cx, |this, _, cx| this.open_cleanup(cx)),
+            },
+        ];
+
         let mut bar = ActionBar::new("repo-actions")
             .size(Size::Medium)
-            .button(
-                button(
-                    "add",
-                    Lucide::FolderPlus,
-                    t!("add_folders").into(),
-                    click(cx, |this, _, cx| this.pick_folders(cx)),
-                )
-                .primary()
-                .disabled(self.scanning || self.pending.is_some()),
-            )
-            .button(
-                button(
-                    "clone",
-                    Lucide::Download,
-                    t!("clone_action").into(),
-                    click(cx, |this, window, cx| this.open_clone(window, cx)),
-                )
-                .disabled(no_git),
-            )
-            .button(
-                button(
-                    "add-remote",
-                    Lucide::Cloud,
-                    t!("add_remote_action").into(),
-                    click(cx, |this, window, cx| this.open_remote(window, cx)),
-                )
-                .disabled(no_git),
-            )
-            .button(
-                button(
-                    "init",
-                    Lucide::FolderGit2,
-                    t!("init_action").into(),
-                    click(cx, |this, window, cx| this.pick_init_folder(window, cx)),
-                )
-                .disabled(no_git),
-            )
-            .button(
-                button(
-                    "rescan",
-                    Lucide::FolderSync,
-                    t!("rescan").into(),
-                    click(cx, |this, _, cx| this.rescan(cx)),
-                )
-                .ghost()
-                .disabled(
-                    self.scanning || self.pending.is_some() || self.config.scan_roots.is_empty(),
-                ),
-            )
-            .button(
-                button(
-                    "refresh",
-                    Lucide::RefreshCw,
-                    t!("refresh").into(),
-                    click(cx, |this, _, cx| this.refresh_all(cx)),
-                )
-                .ghost(),
-            )
-            .search(SearchField {
-                state: self.filter.clone(),
-                icon: icon(Lucide::Search),
-                label: t!("filter").to_string(),
-            })
-            .tick(Tick::new(
-                "group",
-                t!("group_by_folder").to_string(),
-                self.grouped,
-                ticked(cx, |this, checked, _, cx| {
-                    this.grouped = checked;
-                    this.arrange(cx);
+            .custom(
+                Some(MenuLine {
+                    title: t!("add_folders").to_string(),
+                    disabled: scanning,
+                    click: click(cx, |this, _, cx| this.pick_folders(cx)),
                 }),
-            ))
-            .custom(None, |_, _| Separator::vertical().h_4().into_any_element());
-
-        let scope = scope.to_string();
-        bar = bar.custom(None, move |_, cx| {
-            div()
-                .min_w(px(130.))
-                .flex_shrink_0()
-                .whitespace_nowrap()
-                .text_color(cx.theme().muted_foreground)
-                .child(scope.clone())
-                .into_any_element()
-        });
-        bar = bar
+                add,
+            )
             .button(
-                button(
-                    "fetch",
-                    Lucide::CloudDownload,
-                    t!("fetch").into(),
+                Btn::new(
+                    "group",
                     click(cx, |this, _, cx| {
+                        this.grouped = !this.grouped;
+                        this.arrange(cx);
+                    }),
+                )
+                .icon(icon(Lucide::Folder))
+                .text(t!("folders").to_string())
+                .tip(t!("group_by_folder").to_string())
+                .selected(self.grouped),
+            )
+            .custom(
+                Some(MenuLine {
+                    title: t!("refresh").to_string(),
+                    disabled: false,
+                    click: click(cx, |this, _, cx| this.refresh_all(cx)),
+                }),
+                refresh,
+            )
+            .spacer()
+            .custom(None, move |_, cx| {
+                let tinted = checked > 0;
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_color(if tinted {
+                        cx.theme().foreground
+                    } else {
+                        cx.theme().muted_foreground
+                    })
+                    .child(scope.clone())
+                    .into_any_element()
+            })
+            .custom(
+                Some(MenuLine {
+                    title: t!("fetch").to_string(),
+                    disabled: !idle,
+                    click: click(cx, |this, _, cx| {
                         let prune = this.config.prune;
                         this.run(Action::Fetch { prune }, this.targets(), true, cx);
                     }),
-                )
-                .disabled(!idle),
-            )
-            .tick(Tick::new(
-                "prune",
-                "--prune",
-                self.config.prune,
-                ticked(cx, |this, checked, _, cx| {
-                    this.config.prune = checked;
-                    this.save();
-                    cx.notify();
                 }),
-            ))
+                fetch,
+            )
             .button(
-                button(
+                Btn::new(
                     "pull",
-                    Lucide::ArrowDownToLine,
-                    t!("pull").into(),
                     click(cx, |this, _, cx| {
                         let mode = this.config.pull_mode();
                         this.run_checked(Action::Pull(mode), this.targets(), cx);
                     }),
                 )
+                .icon(icon(Lucide::ArrowDownToLine))
+                .text(t!("pull").to_string())
                 .disabled(!idle),
             )
             .button(
                 Btn::new(
-                    "pull-mode",
-                    click(cx, |this, _, cx| {
-                        this.config.pull = match this.config.pull_mode() {
-                            PullMode::FfOnly => "merge",
-                            PullMode::Merge => "rebase",
-                            PullMode::Rebase => "ff-only",
+                    "switch",
+                    click(cx, |this, window, cx| {
+                        this.switching = !this.switching;
+                        if this.switching {
+                            this.branch.update(cx, |input, cx| input.focus(window, cx));
                         }
-                        .into();
-                        this.save();
                         cx.notify();
                     }),
                 )
-                .text(mode.to_string())
-                .ghost(),
-            );
-        let typed = self.branch.clone();
-        bar = bar
-            .custom(None, move |_, _| {
-                div()
-                    .w(px(160.))
-                    .child(Input::new(&typed))
-                    .into_any_element()
-            })
-            .button(
-                button(
-                    "switch",
-                    Lucide::GitBranch,
-                    t!("switch").into(),
-                    click(cx, |this, _, cx| {
-                        let branch = this.branch.read(cx).value().trim().to_owned();
-                        this.run_checked(Action::Switch(branch), this.targets(), cx);
-                    }),
-                )
-                .disabled(!idle || branch.is_empty()),
-            )
-            .button(
-                button(
-                    "submodules",
-                    Lucide::Package,
-                    t!("update_submodules").into(),
-                    click(cx, |this, _, cx| {
-                        this.run(Action::UpdateSubmodules, this.targets(), true, cx);
-                    }),
-                )
+                .icon(icon(Lucide::GitBranch))
+                .text(t!("switch_branch").to_string())
+                .selected(self.switching)
                 .disabled(!idle),
             )
-            .button(
-                button(
-                    "cleanup",
-                    Lucide::GitBranch,
-                    t!("cleanup_branches").into(),
-                    click(cx, |this, _, cx| this.open_cleanup(cx)),
-                )
-                .disabled(!idle),
-            );
+            .custom_menu(lines, more);
         if checked > 0 {
             bar = bar.button(
-                button(
+                Btn::new(
                     "remove",
-                    Lucide::Trash,
-                    t!("remove").into(),
                     click(cx, |this, window, cx| this.remove_checked(window, cx)),
                 )
+                .icon(icon(Lucide::Trash))
+                .text(t!("remove").to_string())
+                .danger()
                 .disabled(self.running.is_some()),
             );
         }
@@ -379,7 +425,56 @@ impl Keel {
                     .into_any_element()
             });
         }
-        bar
+        bar.search(SearchField {
+            state: self.filter.clone(),
+            icon: icon(Lucide::Search),
+            label: t!("filter").to_string(),
+        })
+    }
+
+    /// Which branch to switch to, shown once Switch branch is clicked.
+    fn switch_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.switching {
+            return None;
+        }
+        let count = self.targets().len();
+        let idle = self.running.is_none() && self.git().is_some() && count > 0;
+        let empty = self.branch.read(cx).value().trim().is_empty();
+        let go = Btn::new(
+            "switch-go",
+            click(cx, |this, _, cx| {
+                let branch = this.branch.read(cx).value().trim().to_owned();
+                this.switching = false;
+                this.run_checked(Action::Switch(branch), this.targets(), cx);
+            }),
+        )
+        .text(t!("switch_n", n = count).to_string())
+        .primary()
+        .disabled(!idle || empty)
+        .build("switch-go".into(), Size::Medium);
+        Some(
+            v_flex()
+                .gap_2()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(div().w(px(260.)).child(Input::new(&self.branch)))
+                        .child(go)
+                        .child(
+                            clickable("switch-close")
+                                .ghost()
+                                .icon(icon(Lucide::X))
+                                .tooltip(t!("cancel").to_string())
+                                .accessibility_label(t!("cancel").to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.switching = false;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .children(self.suggestions(cx))
+                .into_any_element(),
+        )
     }
 
     /// Branches of any repository that match what is typed.
@@ -1018,7 +1113,7 @@ impl Keel {
                 panel(cx)
                     .gap_2()
                     .child(self.toolbar(cx))
-                    .children(self.suggestions(cx)),
+                    .children(self.switch_row(cx)),
             )
             .child(div().flex_1().min_h_0().child(below))
             .into_any_element()

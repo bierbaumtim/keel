@@ -13,7 +13,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
@@ -88,15 +88,6 @@ pub(super) const PAGES: [Page; 10] = [
     Page::Reflog,
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Field {
-    #[default]
-    Message,
-    Author,
-    Path,
-    Hash,
-}
-
 /// What to read for the history.
 pub struct Query {
     pub refs: Vec<String>,
@@ -145,7 +136,6 @@ pub struct History {
     /// The pages that are not on display.
     kept: HashMap<Page, Kept>,
     search: Entity<InputState>,
-    field: Field,
     /// Refs shown in the graph; all if empty.
     shown: BTreeSet<String>,
     limit: usize,
@@ -181,7 +171,6 @@ impl History {
             page: Page::default(),
             kept: HashMap::new(),
             search,
-            field: Field::default(),
             shown: BTreeSet::new(),
             limit: PAGE + 1,
             commit_page: 0,
@@ -208,12 +197,19 @@ impl History {
         if text.is_empty() {
             return Search::None;
         }
-        match self.field {
-            Field::Message => Search::Message(text),
-            Field::Author => Search::Author(text),
-            Field::Path => Search::Path(text),
-            Field::Hash => Search::Hash(text),
+        // `author:`, `path:` and `hash:` say what is searched; else it is the message.
+        let lower = text.to_lowercase();
+        for (prefix, make) in [
+            ("author:", Search::Author as fn(String) -> Search),
+            ("path:", Search::Path),
+            ("hash:", Search::Hash),
+        ] {
+            if lower.starts_with(prefix) {
+                let rest = text[prefix.len()..].trim().to_owned();
+                return if rest.is_empty() { Search::None } else { make(rest) };
+            }
         }
+        Search::Message(text)
     }
 
     pub fn query(&self, cx: &App) -> Option<Query> {
@@ -963,60 +959,81 @@ impl RepoView {
         )))
     }
 
-    pub(super) fn history_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut field = |id: &'static str, label: String, value: Field| {
-            let button = Btn::new(
-                id,
-                click(cx, move |this, _, cx| {
-                    this.history.field = value;
-                    this.history.first_page();
-                    this.refresh(cx);
-                    cx.notify();
-                }),
-            )
-            .text(label);
-            if self.history.field == value {
-                button.primary()
-            } else {
-                button
-            }
+    /// Picks the branches and tags whose commits are shown; none picked is all.
+    fn branch_picker(&self, cx: &mut Context<Self>) -> impl Fn(&mut Window, &mut App) -> AnyElement + use<> {
+        let view = cx.entity();
+        let shown = self.history.shown.clone();
+        let refs: Vec<(String, String, bool)> = self
+            .refs()
+            .iter()
+            .map(|r| (r.full.clone(), r.name.clone(), r.kind == RefKind::Tag))
+            .collect();
+        let label = match shown.len() {
+            0 => t!("all_branches").to_string(),
+            1 => refs
+                .iter()
+                .find(|r| shown.contains(&r.0))
+                .map_or_else(|| t!("all_branches").to_string(), |r| r.1.clone()),
+            n => t!("n_branches", n = n).to_string(),
         };
-        let mut bar = ActionBar::new("history-bar")
-            .search(SearchField {
-                state: self.history.search.clone(),
-                icon: icon(Lucide::Search),
-                label: t!("search_message").to_string(),
-            })
-            .button(field(
-                "by-message",
-                t!("search_message").into(),
-                Field::Message,
-            ))
-            .button(field(
-                "by-author",
-                t!("search_author").into(),
-                Field::Author,
-            ))
-            .button(field("by-path", t!("search_path").into(), Field::Path))
-            .button(field("by-hash", "Hash".into(), Field::Hash))
-            .spacer();
-        if !self.history.shown.is_empty() {
-            bar = bar.button(
-                Btn::new(
-                    "all-refs",
-                    click(cx, |this, _, cx| {
-                        this.history.shown.clear();
-                        this.history.first_page();
-                        this.refresh(cx);
-                    }),
+        move |_, _| {
+            let (view, shown, refs) = (view.clone(), shown.clone(), refs.clone());
+            DropdownButton::new("history-branches")
+                .button(
+                    clickable("history-branches-button")
+                        .icon(icon(Lucide::GitBranch))
+                        .label(label.clone()),
                 )
-                .icon(icon(Lucide::Eye))
-                .text(t!("show_all_refs", n = self.history.shown.len()).to_string()),
-            );
+                .dropdown_menu(move |mut menu, _, _| {
+                    let all = view.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(t!("all_branches").to_string())
+                            .checked(shown.is_empty())
+                            .on_click(move |_, _, cx| {
+                                all.update(cx, |this, cx| {
+                                    this.history.shown.clear();
+                                    this.history.first_page();
+                                    this.refresh(cx);
+                                })
+                            }),
+                    );
+                    for tags in [false, true] {
+                        menu = menu.separator();
+                        for (full, name, _) in refs.iter().filter(|r| r.2 == tags) {
+                            let (view, full) = (view.clone(), full.clone());
+                            menu = menu.item(
+                                PopupMenuItem::new(name.clone())
+                                    .checked(shown.contains(&full))
+                                    .on_click(move |_, _, cx| {
+                                        view.update(cx, |this, cx| {
+                                            if !this.history.shown.remove(&full) {
+                                                this.history.shown.insert(full.clone());
+                                            }
+                                            this.history.first_page();
+                                            this.refresh(cx);
+                                        })
+                                    }),
+                            );
+                        }
+                    }
+                    menu
+                })
+                .into_any_element()
         }
+    }
+
+    pub(super) fn history_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut bar = ActionBar::new("history-bar")
+            .custom(None, self.branch_picker(cx))
+            .spacer();
         if let Some(fold) = self.fold_button(cx) {
             bar = bar.button(fold);
         }
+        bar = bar.search(SearchField {
+            state: self.history.search.clone(),
+            icon: icon(Lucide::Search),
+            label: t!("search_history").to_string(),
+        });
 
         let mut pager = None;
         let commits = self.state.as_ref().and_then(|state| state.commits.as_ref());

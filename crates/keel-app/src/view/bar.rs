@@ -30,16 +30,6 @@ pub fn click<T: 'static>(
     })
 }
 
-/// A tick that calls the view `cx` belongs to.
-pub fn ticked<T: 'static>(
-    cx: &mut Context<T>,
-    what: impl Fn(&mut T, bool, &mut Window, &mut Context<T>) + 'static,
-) -> Change {
-    let view = cx.entity();
-    Rc::new(move |checked, window, app| {
-        view.update(app, |this, cx| what(this, checked, window, cx));
-    })
-}
 /// What picking an option does with it.
 pub type Pick = Rc<dyn Fn(String, &mut Window, &mut App)>;
 /// What a tick does with its new state.
@@ -60,6 +50,7 @@ pub enum Look {
     Plain,
     Primary,
     Ghost,
+    Danger,
 }
 
 /// A button: an icon, a text or both. With only an icon it needs `tip`.
@@ -118,6 +109,11 @@ impl Btn {
         self.look(Look::Ghost)
     }
 
+    /// For what removes or destroys.
+    pub fn danger(self) -> Self {
+        self.look(Look::Danger)
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -149,6 +145,7 @@ impl Btn {
             Look::Plain => button,
             Look::Primary => button.primary(),
             Look::Ghost => button.ghost(),
+            Look::Danger => button.danger(),
         };
         let click = self.click.clone();
         button.on_click(move |_, window, cx| click(window, cx))
@@ -243,36 +240,42 @@ enum Item {
     Button(Btn),
     Tick(Tick),
     Search(SearchField),
-    Custom { draw: Draw, menu: Option<MenuLine> },
+    Custom { draw: Draw, menu: Vec<MenuLine> },
     Spacer,
 }
 
 impl Item {
-    /// The line it has in the menu, if it can move there.
-    fn entry(&self) -> Option<MenuLine> {
+    /// The lines it has in the menu, if it can move there.
+    fn entries(&self) -> Vec<MenuLine> {
         match self {
-            Item::Button(button) => Some(MenuLine {
+            Item::Button(button) => vec![MenuLine {
                 title: button.title(),
                 disabled: button.disabled,
                 click: button.click.clone(),
-            }),
+            }],
             Item::Tick(tick) => {
                 let (change, on) = (tick.change.clone(), tick.checked);
-                Some(MenuLine {
+                vec![MenuLine {
                     title: tick.text.clone(),
                     disabled: tick.disabled,
                     click: Rc::new(move |window, cx| change(!on, window, cx)),
-                })
+                }]
             }
             Item::Custom { menu, .. } => menu.clone(),
-            Item::Search(_) | Item::Spacer | Item::Choice { .. } => None,
+            Item::Search(_) | Item::Spacer | Item::Choice { .. } => Vec::new(),
         }
     }
 
-    fn moved(&self) -> Option<Moved> {
+    fn moved(&self) -> Vec<Moved> {
         match self {
-            Item::Choice { choice, .. } => Some(Moved::Choice(choice.clone())),
-            _ => self.entry().map(|entry| Moved::Line(entry, self.checked())),
+            Item::Choice { choice, .. } => vec![Moved::Choice(choice.clone())],
+            _ => {
+                let checked = self.checked();
+                self.entries()
+                    .into_iter()
+                    .map(|entry| Moved::Line(entry, checked))
+                    .collect()
+            }
         }
     }
 
@@ -356,8 +359,17 @@ impl ActionBar {
     /// Anything else. It is dropped, not moved to the menu, when there is no
     /// room for it, unless `menu` says what the menu is to show instead.
     pub fn custom(
-        mut self,
+        self,
         menu: Option<MenuLine>,
+        draw: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        self.custom_menu(menu.into_iter().collect(), draw)
+    }
+
+    /// Like `custom`, with any number of lines for the menu.
+    pub fn custom_menu(
+        mut self,
+        menu: Vec<MenuLine>,
         draw: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         let draw: Draw = Rc::new(draw);
@@ -487,10 +499,34 @@ impl RenderOnce for ActionBar {
         let (id, size) = (self.id.clone(), self.size);
         let name = |what: &str, at: usize| SharedString::from(format!("{id} {what} {at}"));
 
-        // Every item at its own width, for measuring: hidden, and taking no room.
-        let measure = fit.clone();
+        // What is shown is measured where it stands; only what is hidden is drawn
+        // a second time, out of sight, so that it is known when it fits again.
+        let total = others.len();
+        let spacers: Vec<bool> = others
+            .iter()
+            .map(|item| matches!(item, Item::Spacer))
+            .collect();
+        let store = {
+            let fit = fit.clone();
+            move |at: usize, widths: Vec<Pixels>, cx: &mut App| {
+                fit.update(cx, |fit, cx| {
+                    let mut all = fit.widths.clone();
+                    all.resize(total, px(0.));
+                    for (n, width) in widths.into_iter().enumerate() {
+                        if let Some(slot) = all.get_mut(at + n) {
+                            *slot = width;
+                        }
+                    }
+                    if fit.widths != all {
+                        fit.widths = all;
+                        cx.notify();
+                    }
+                });
+            }
+        };
         let probes: Vec<AnyElement> = others
             .iter()
+            .skip(plan.shown)
             .map(|item| {
                 div()
                     .flex_shrink_0()
@@ -498,6 +534,8 @@ impl RenderOnce for ActionBar {
                     .into_any_element()
             })
             .collect();
+        let hidden_at = plan.shown;
+        let measure = store.clone();
         let probe = h_flex()
             .absolute()
             .top_0()
@@ -508,13 +546,8 @@ impl RenderOnce for ActionBar {
             .gap(gap)
             .children(probes)
             .on_children_prepainted(move |children, _, cx| {
-                let widths: Vec<Pixels> = children.iter().map(|b| b.size.width).collect();
-                measure.update(cx, |fit, cx| {
-                    if fit.widths != widths {
-                        fit.widths = widths;
-                        cx.notify();
-                    }
-                });
+                let widths = children.iter().map(|b| b.size.width).collect();
+                measure(hidden_at, widths, cx);
             });
         let sized = fit.clone();
         let room_probe = gpui_kit::canvas(
@@ -547,17 +580,41 @@ impl RenderOnce for ActionBar {
         let mut at = 0;
         let mut hidden: Vec<Moved> = Vec::new();
         let mut spaced = false;
+        let mut shown: Vec<AnyElement> = Vec::new();
         for item in &self.items {
             if matches!(item, Item::Search(_)) {
                 continue;
             }
             if at < plan.shown {
                 spaced |= matches!(item, Item::Spacer);
-                row = row.child(item.element(false, size, window, cx));
-            } else if let Some(moved) = item.moved() {
-                hidden.push(moved);
+                let element = item.element(false, size, window, cx);
+                // A spacer must grow; the rest keep the width they are measured at.
+                shown.push(match item {
+                    Item::Spacer => element,
+                    _ => div().flex_shrink_0().child(element).into_any_element(),
+                });
+            } else {
+                hidden.extend(item.moved());
             }
             at += 1;
+        }
+        if !shown.is_empty() {
+            let measure = store.clone();
+            row = row.child(
+                h_flex()
+                    .gap(gap)
+                    .items_center()
+                    .when(spaced, |inner| inner.flex_1().min_w_0())
+                    .children(shown)
+                    .on_children_prepainted(move |children, _, cx| {
+                        let widths = children
+                            .iter()
+                            .zip(&spacers)
+                            .map(|(b, spacer)| if *spacer { px(0.) } else { b.size.width })
+                            .collect();
+                        measure(0, widths, cx);
+                    }),
+            );
         }
         // The search sits at the trailing edge, whatever it turns into.
         if field.is_some() && !spaced && plan.search != Mode::Wide {

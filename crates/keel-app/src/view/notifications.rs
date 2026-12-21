@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::tag::Tag;
 use gpui_kit::*;
 use keel_git::{Git, HostNotification, TextSource};
 use rust_i18n::t;
@@ -147,15 +148,23 @@ impl Keel {
                         })
                     })
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(format!("{title} · {} · {}", item.kind, item.reason)),
+                        h_flex()
+                            .gap_2()
+                            .child(Tag::secondary().small().child(item.kind.clone()))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .when(item.unread, |d| d.font_weight(FontWeight::SEMIBOLD))
+                                    .child(item.title.clone()),
+                            ),
                     )
                     .child(
                         div()
-                            .when(item.unread, |d| d.font_weight(FontWeight::SEMIBOLD))
-                            .child(item.title.clone()),
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{title} · {}", item.reason)),
                     )
             })
             .collect();

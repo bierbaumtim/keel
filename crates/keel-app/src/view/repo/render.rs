@@ -204,9 +204,45 @@ impl RepoView {
                 .text(text)
                 .disabled(self.busy)
         };
+        let branches: Vec<(String, bool)> = self
+            .refs()
+            .iter()
+            .filter(|r| r.kind == keel_git::RefKind::Branch)
+            .map(|r| (r.name.clone(), r.head))
+            .collect();
+        let (view, busy, remote) = (cx.entity(), self.busy, self.remote);
         let mut bar = ActionBar::new("repo-bar")
             .size(Size::Small)
             .custom(None, move |_, _| match &name {
+                // The branch is also the way to switch to another.
+                Some(name) if !remote && !branches.is_empty() => {
+                    let (view, branches) = (view.clone(), branches.clone());
+                    DropdownButton::new("repo-branch")
+                        .small()
+                        .disabled(busy)
+                        .button(
+                            clickable("repo-branch-button")
+                                .icon(icon(Lucide::GitBranch))
+                                .label(name.clone()),
+                        )
+                        .dropdown_menu(move |mut menu, _, _| {
+                            for (branch, head) in &branches {
+                                let (view, target) = (view.clone(), branch.clone());
+                                menu = menu.item(
+                                    PopupMenuItem::new(branch.clone())
+                                        .checked(*head)
+                                        .disabled(*head)
+                                        .on_click(move |_, _, cx| {
+                                            view.update(cx, |this, cx| {
+                                                this.run(Action::Switch(target.clone()), cx)
+                                            })
+                                        }),
+                                );
+                            }
+                            menu
+                        })
+                        .into_any_element()
+                }
                 Some(name) => div()
                     .font_weight(FontWeight::BOLD)
                     .child(name.clone())

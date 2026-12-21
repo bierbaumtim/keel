@@ -11,6 +11,7 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::Progress;
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
@@ -481,9 +482,12 @@ impl Keel {
                     Tab::Notifications,
                 )
                 .suffix(move |_, _| {
-                    div()
-                        .text_xs()
-                        .children((unread > 0).then(|| unread.to_string()))
+                    div().children((unread > 0).then(|| {
+                        Tag::primary()
+                            .small()
+                            .rounded_full()
+                            .child(unread.to_string())
+                    }))
                 }),
             )
             .child(

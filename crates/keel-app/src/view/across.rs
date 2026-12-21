@@ -17,10 +17,11 @@ use keel_git::{Commit, Git, MAX_MATCHES, MAX_RECENT, Match, run_pool};
 use rust_i18n::t;
 
 use super::Keel;
+use super::bar::{ActionBar, Btn, click};
 use super::cleanup::folder;
 use super::repo::Reveal;
 use super::shell::Tab;
-use super::style::{Lucide, RowHover as _, clickable, icon, loading, nothing, panel, toggle};
+use super::style::{Lucide, RowHover as _, clickable, icon, loading, nothing, panel};
 use crate::redact;
 
 const ROW: f32 = 24.;
@@ -347,28 +348,57 @@ impl Keel {
                 .any(|hit| redact::rule(&hit.path, &self.config.redact_patterns).is_some())
         });
         let revealed = self.across.revealed;
-        let bar = h_flex()
-            .gap_2()
-            .child(div().w(px(360.)).child(Input::new(&self.across.query)))
-            .child(
-                clickable("search-all")
-                    .icon(icon(Lucide::Search))
-                    .label(t!("search_all").to_string())
-                    .on_click(cx.listener(|this, _, _, cx| this.search_all(cx))),
+        let (found, repos) = self.across.hits.iter().fold((0, 0), |(found, repos), (_, hits)| {
+            let n = hits.as_ref().map_or(0, Vec::len);
+            (found + n, repos + usize::from(n > 0))
+        });
+        let summary = if self.across.search_left > 0 {
+            t!("repos_left", n = self.across.search_left).to_string()
+        } else if self.across.searched.is_some() {
+            t!(
+                "search_summary",
+                n = found,
+                repos = repos,
+                total = self.across.hits.len()
             )
-            .children(secret.then(|| {
-                let label = t!("reveal_values").into();
-                toggle("reveal-hits", Lucide::Eye, label, revealed).on_click(cx.listener(
-                    |this, _, _, cx| {
+            .to_string()
+        } else {
+            String::new()
+        };
+        let query = self.across.query.clone();
+        let mut bar = ActionBar::new("search-actions")
+            .custom(None, move |_, _| {
+                div().w(px(360.)).child(Input::new(&query)).into_any_element()
+            })
+            .button(
+                Btn::new("search-all", click(cx, |this, _, cx| this.search_all(cx)))
+                    .icon(icon(Lucide::Search))
+                    .text(t!("search_all").to_string())
+                    .primary(),
+            )
+            .spacer()
+            .custom(None, move |_, cx| {
+                div()
+                    .flex_shrink_0()
+                    .whitespace_nowrap()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(summary.clone())
+                    .into_any_element()
+            });
+        if secret {
+            bar = bar.button(
+                Btn::new(
+                    "reveal-hits",
+                    click(cx, |this, _, cx| {
                         this.across.revealed = !this.across.revealed;
                         cx.notify();
-                    },
-                ))
-            }))
-            .children(
-                (self.across.search_left > 0)
-                    .then(|| loading(t!("repos_left", n = self.across.search_left).to_string())),
+                    }),
+                )
+                .icon(icon(Lucide::Eye))
+                .text(t!("reveal_values").to_string())
+                .selected(revealed),
             );
+        }
         v_flex()
             .size_full()
             .gap_2()

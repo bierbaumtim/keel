@@ -166,6 +166,7 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
         view.update(cx, |keel, cx| {
             keel.focus_repo(keel.rows[1].entry.path.clone(), cx);
             keel.grouped = true;
+            keel.switching = true;
             keel.branch
                 .update(cx, |input, cx| input.set_value("only", window, cx));
             keel.arrange(cx);
