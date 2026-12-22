@@ -151,16 +151,16 @@ fn changes(row: &Row) -> Vec<(String, Tone)> {
 
 impl Keel {
     /// The list on the left (add, view, refresh); on the right what is done to
-    /// the repositories the label names: all shown, or the checked ones.
+    /// the repositories the label names: the focused one, the checked ones or
+    /// all shown.
     fn toolbar(&self, cx: &mut Context<Self>) -> ActionBar {
         let count = self.targets().len();
-        let checked = self.rows.iter().filter(|row| row.checked).count();
-        let scope = if checked > 0 {
-            t!("scope_checked", n = checked)
-        } else {
-            t!("scope_shown", n = count)
-        }
-        .to_string();
+        let picked = self.picked().len();
+        let scope = match self.focused_row() {
+            Some(index) => self.rows[index].entry.name(),
+            None if picked > 0 => t!("scope_checked", n = picked).into(),
+            None => t!("scope_shown", n = count).into(),
+        };
         let idle = self.running.is_none() && self.git().is_some() && count > 0;
         let no_git = self.git().is_none();
         let scanning = self.scanning || self.pending.is_some();
@@ -355,10 +355,11 @@ impl Keel {
             )
             .spacer()
             .custom(None, move |_, cx| {
-                let tinted = checked > 0;
+                let tinted = picked > 0;
                 div()
                     .flex_shrink_0()
-                    .whitespace_nowrap()
+                    .max_w(px(NAME_WIDTH))
+                    .truncate()
                     .text_color(if tinted {
                         cx.theme().foreground
                     } else {
@@ -408,11 +409,11 @@ impl Keel {
                 .disabled(!idle),
             )
             .custom_menu(lines, more);
-        if checked > 0 {
+        if picked > 0 {
             bar = bar.button(
                 Btn::new(
                     "remove",
-                    click(cx, |this, window, cx| this.remove_checked(window, cx)),
+                    click(cx, |this, window, cx| this.remove_picked(window, cx)),
                 )
                 .icon(icon(Lucide::Trash))
                 .text(t!("remove").to_string())
@@ -685,15 +686,20 @@ impl Keel {
                 row.bg(theme.accent)
             })
             .child(
-                div().w(px(24.)).child(
-                    Checkbox::new(("check", index))
-                        .cursor_pointer()
-                        .checked(row.checked)
-                        .on_click(cx.listener(move |this, checked, _, cx| {
-                            this.rows[index].checked = *checked;
-                            cx.notify();
-                        })),
-                ),
+                div()
+                    .id(("check-cell", index))
+                    .w(px(24.))
+                    // Ticking must not also choose the row.
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        Checkbox::new(("check", index))
+                            .cursor_pointer()
+                            .checked(row.checked)
+                            .on_click(cx.listener(move |this, checked, _, cx| {
+                                this.rows[index].checked = *checked;
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(cell(NAME_WIDTH).child(name))
             .child(cell(BRANCH_WIDTH).child(branch))

@@ -185,6 +185,31 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     });
     frame(cx);
 
+    // The focused row outweighs the ticks, and ticking a box leaves it alone.
+    let tick = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |keel, cx| keel.open_tab(Tab::Overview, window, cx));
+            window.render_frame(cx);
+            window.click(("check", 0_usize), cx);
+        })
+        .unwrap();
+    };
+    view.update(cx, |keel, _| assert_eq!(keel.targets(), [1]));
+    tick(cx);
+    view.update(cx, |keel, cx| {
+        assert!(keel.rows[0].checked);
+        assert_eq!(keel.focused_row(), Some(1));
+        assert_eq!(keel.targets(), [1]);
+        keel.focused = None;
+        assert_eq!(keel.targets(), [0]);
+        cx.notify();
+    });
+    tick(cx);
+    view.update(cx, |keel, _| {
+        assert!(!keel.rows[0].checked);
+        assert_eq!(keel.focused_row(), None);
+    });
+
     // A passphrase question from a git thread opens the dialog and gets the answer.
     let ask = |cx: &mut TestAppContext| {
         let asker = view.update(cx, |keel, _| {
@@ -703,7 +728,7 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
             let path = keel.rows[0].entry.path.clone();
             keel.open_tab(Tab::Repo(path.clone()), window, cx);
             keel.rows[0].checked = true;
-            keel.remove_checked(window, cx);
+            keel.remove_picked(window, cx);
             assert!(!keel.tabs.contains(&Tab::Repo(path)));
         });
     })

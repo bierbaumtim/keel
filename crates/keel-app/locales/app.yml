@@ -1406,6 +1406,9 @@ plugin_no_config:
 plugin_unknown_component:
   en: "This Keel cannot show a \"%{kind}\"."
   de: "Dieses Keel kann \"%{kind}\" nicht anzeigen."
+menu_file:
+  en: "File"
+  de: "Datei"
 quit:
   en: "Quit Keel"
   de: "Keel beenden"

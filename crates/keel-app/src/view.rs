@@ -599,13 +599,28 @@ impl Keel {
         .detach();
     }
 
-    /// The checked repositories, or all visible ones if none is checked.
+    /// The row chosen for the detail panel.
+    fn focused_row(&self) -> Option<usize> {
+        let focused = self.focused.as_ref()?;
+        self.rows.iter().position(|row| &row.entry.path == focused)
+    }
+
+    /// What was picked to act on: the focused row, which outweighs the checked
+    /// ones, else those.
+    fn picked(&self) -> Vec<usize> {
+        match self.focused_row() {
+            Some(index) => vec![index],
+            None => (0..self.rows.len())
+                .filter(|&index| self.rows[index].checked)
+                .collect(),
+        }
+    }
+
+    /// The picked repositories, or all visible ones if none is.
     fn targets(&self) -> Vec<usize> {
-        let checked: Vec<usize> = (0..self.rows.len())
-            .filter(|&index| self.rows[index].checked)
-            .collect();
-        if !checked.is_empty() {
-            return checked;
+        let picked = self.picked();
+        if !picked.is_empty() {
+            return picked;
         }
         self.targets_visible()
     }
@@ -872,12 +887,13 @@ impl Keel {
         cx.notify();
     }
 
-    /// Takes the checked repositories out of the list; no file is touched.
-    fn remove_checked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Takes the picked repositories out of the list; no file is touched.
+    fn remove_picked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let removed: Vec<PathBuf> = self
-            .rows
-            .iter()
-            .filter(|row| row.checked && !row.busy())
+            .picked()
+            .into_iter()
+            .map(|index| &self.rows[index])
+            .filter(|row| !row.busy())
             .map(|row| row.entry.path.clone())
             .collect();
         for path in &removed {
@@ -894,7 +910,7 @@ impl Keel {
                 }
             }
         }
-        self.rows.retain(|row| !row.checked || row.busy());
+        self.rows.retain(|row| !removed.contains(&row.entry.path));
         // A scan folder none of whose repositories is left is forgotten.
         let rows = &self.rows;
         self.config

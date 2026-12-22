@@ -174,7 +174,13 @@ impl Keel {
                     MenuItem::submenu(Menu::new(name).items(pages.chain(between).chain(commands)))
                 })
                 .collect();
-            let keel = Menu::new("Keel").items([
+            // Elsewhere the title bar already shows Keel's icon and name.
+            let title = if cfg!(target_os = "macos") {
+                SharedString::from("Keel")
+            } else {
+                t!("menu_file").to_string().into()
+            };
+            let keel = Menu::new(title).items([
                 MenuItem::action(t!("settings").to_string(), ShowSettings),
                 MenuItem::separator(),
                 MenuItem::action(t!("quit").to_string(), Quit),

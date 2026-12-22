@@ -39,7 +39,7 @@ pub(super) fn folder(path: &Path) -> String {
 }
 
 impl Keel {
-    /// Lists what can go in the checked repositories, or all shown.
+    /// Lists what can go in the picked repositories, or all shown.
     pub(super) fn open_cleanup(&mut self, cx: &mut Context<Self>) {
         // Worktrees share their branches: look once.
         let mut families = std::collections::HashSet::new();
