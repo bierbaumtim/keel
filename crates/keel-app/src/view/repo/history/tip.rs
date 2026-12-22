@@ -1,18 +1,24 @@
 //! What shows when the pointer rests on a commit.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::avatar::Avatar;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use keel_git::{Commit, Git};
+use rust_i18n::t;
 
 use super::{date, tag_chip};
 use crate::view::repo::RepoView;
 use crate::view::schema::escape;
-use crate::view::style::Tone;
+use crate::view::style::{Lucide, Tone, clickable, icon};
 use crate::view::viewer::markdown;
 
 /// One line of the hover that can be selected and copied.
@@ -31,9 +37,21 @@ fn body(message: &str) -> Option<String> {
     (!rest.is_empty()).then(|| rest.to_owned())
 }
 
+fn image(bytes: Vec<u8>) -> Option<Arc<Image>> {
+    let format = match bytes.get(..2)? {
+        [0x89, b'P'] => ImageFormat::Png,
+        [0xff, 0xd8] => ImageFormat::Jpeg,
+        [b'G', b'I'] => ImageFormat::Gif,
+        _ => return None,
+    };
+    Some(Arc::new(Image::from_bytes(format, bytes)))
+}
+
 pub(in crate::view::repo) struct CommitTip {
     commit: Commit,
     chips: Vec<(String, Tone)>,
+    /// `None` shows the author's initials.
+    avatar: Option<Arc<Image>>,
     /// `None` until git has answered, and for a commit of one line.
     pub(in crate::view::repo) body: Option<String>,
 }
@@ -47,6 +65,7 @@ impl CommitTip {
         cx: &mut Context<Self>,
     ) -> Self {
         let oid = commit.oid.clone();
+        let (hub, path, author) = (git.clone(), repo.clone(), commit.clone());
         // The head shows at once; the rest of the message follows.
         let read = cx.background_spawn(async move { git.message(&repo, &oid) });
         cx.spawn(async move |this, cx| {
@@ -57,9 +76,19 @@ impl CommitTip {
             })
         })
         .detach();
+        let read = cx.background_spawn(async move { hub.avatar(&path, &author).and_then(image) });
+        cx.spawn(async move |this, cx| {
+            let avatar = read.await;
+            this.update(cx, |this: &mut Self, cx| {
+                this.avatar = avatar;
+                cx.notify();
+            })
+        })
+        .detach();
         Self {
             commit,
             chips,
+            avatar: None,
             body: None,
         }
     }
@@ -75,6 +104,8 @@ impl Render for CommitTip {
             .iter()
             .map(|(name, shade)| tag_chip(name.clone(), *shade, cx))
             .collect();
+        let full = commit.oid.clone();
+        let short: String = commit.oid.chars().take(7).collect();
         // Away from the pointer, so that it does not cover the row.
         div().p_3().child(
             v_flex()
@@ -91,14 +122,37 @@ impl Render for CommitTip {
                 .text_color(theme.popover_foreground)
                 .font_family(theme.font_family.clone())
                 .shadow_lg()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .pb_2()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child({
+                            let avatar = Avatar::new().name(commit.author.clone()).small();
+                            match &self.avatar {
+                                Some(image) => avatar.src(image.clone()),
+                                None => avatar,
+                            }
+                        })
+                        // A text view does not take the color of its parent.
+                        .child(
+                            line("author", &commit.oid, &commit.author)
+                                .font_weight(FontWeight::MEDIUM),
+                        )
+                        .child(
+                            line("author-mail", &commit.oid, &format!("<{}>", commit.email))
+                                .text_color(muted),
+                        ),
+                )
                 .when(!chips.is_empty(), |tip| {
                     tip.child(h_flex().gap_1().flex_wrap().children(chips))
                 })
-                .child(div().text_base().font_weight(FontWeight::BOLD).child(line(
-                    "subject",
-                    &commit.oid,
-                    &commit.subject,
-                )))
+                .child(
+                    div()
+                        .text_lg()
+                        .child(line("subject", &commit.oid, &commit.subject)),
+                )
                 .children(self.body.clone().map(|body| {
                     v_flex()
                         .max_h(px(BODY_HEIGHT))
@@ -111,36 +165,43 @@ impl Render for CommitTip {
                                     body.into(),
                                 )
                                 .scrollable(false)
-                                .text_sm(),
+                                .text_base(),
                             ),
                         )
                 }))
                 .child(
-                    v_flex()
+                    h_flex()
                         .pt_2()
-                        .gap_1()
+                        .gap_2()
+                        .justify_between()
                         .border_t_1()
                         .border_color(theme.border)
-                        .text_xs()
+                        .text_sm()
                         .text_color(muted)
-                        // A text view does not take the color of its parent.
+                        .child(line("date", &commit.oid, &date(commit.time)).text_color(muted))
                         .child(
-                            line(
-                                "author",
-                                &commit.oid,
-                                &format!(
-                                    "{} <{}> · {}",
-                                    commit.author,
-                                    commit.email,
-                                    date(commit.time)
+                            h_flex()
+                                .gap_2()
+                                .child(icon(Lucide::GitCommitHorizontal))
+                                .child(
+                                    div()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .child(line("oid", &commit.oid, &short).text_color(muted)),
+                                )
+                                .child(div().w(px(1.)).h_4().bg(theme.border))
+                                .child(
+                                    clickable(SharedString::from(format!("copy-{full}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(icon(Lucide::Copy))
+                                        .tooltip(t!("copy").to_string())
+                                        .accessibility_label(t!("copy").to_string())
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                full.clone(),
+                                            ))
+                                        }),
                                 ),
-                            )
-                            .text_color(muted),
-                        )
-                        .child(
-                            div()
-                                .font_family(theme.mono_font_family.clone())
-                                .child(line("oid", &commit.oid, &commit.oid).text_color(muted)),
                         ),
                 ),
         )
@@ -192,6 +253,7 @@ mod tests {
                 subject: "s".into(),
             },
             chips: Vec::new(),
+            avatar: None,
             body: Some("line\n\n".repeat(60)),
         });
         let cx = &mut VisualTestContext::from_window(*window, cx);

@@ -89,6 +89,17 @@ impl Prompt {
     }
 }
 
+/// Logins from the environment. `gh` would send some to any server.
+const HOST_TOKENS: [&str; 7] = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "GITLAB_TOKEN",
+    "GITLAB_ACCESS_TOKEN",
+    "OAUTH_TOKEN",
+];
+
 #[derive(Clone, Default)]
 pub struct Git {
     env: Vec<(OsString, OsString)>,
@@ -103,6 +114,8 @@ pub struct Git {
     /// Reads a cache of a remote repository: git may fetch file contents while it
     /// runs, so every read may ask for a login and may take as long as a fetch.
     cache: bool,
+    /// Shared by all clones.
+    pub(crate) avatars: crate::avatar::Avatars,
 }
 
 #[derive(Default)]
@@ -236,6 +249,33 @@ impl Git {
     /// The CLI of a hosting service, with whatever login it already has. Runs
     /// outside the repository, which therefore cannot configure it.
     pub(crate) fn host_cli(&self, program: &str, args: &[&str]) -> Result<GitOutput, GitError> {
+        self.host_command(program, args, &[])
+    }
+
+    /// `api` of such a CLI at `host`, which a repository names itself: other
+    /// servers than the public ones get only the login that was made for them,
+    /// not one from the environment.
+    pub(crate) fn host_api(
+        &self,
+        program: &str,
+        host: &str,
+        args: &[&str],
+    ) -> Result<GitOutput, GitError> {
+        let without: &[&str] = match host {
+            "github.com" | "gitlab.com" => &[],
+            _ => &HOST_TOKENS,
+        };
+        let args = [&["api", "--hostname", host], args].concat();
+        self.host_command(program, &args, without)
+    }
+
+    /// `without`: the variables it does not see.
+    fn host_command(
+        &self,
+        program: &str,
+        args: &[&str],
+        without: &[&str],
+    ) -> Result<GitOutput, GitError> {
         let mut command = Command::new(program);
         command.envs(self.env.iter().map(|(name, value)| (name, value)));
         command
@@ -243,6 +283,9 @@ impl Git {
             .env("GH_PROMPT_DISABLED", "1")
             .env("NO_COLOR", "1")
             .args(args);
+        for name in without {
+            command.env_remove(name);
+        }
         self.exec(command, HOST_TIMEOUT)
     }
 

@@ -23,29 +23,26 @@ pub struct ReleaseText {
 const CHANGELOGS: [&str; 4] = ["CHANGELOG.md", "CHANGELOG", "CHANGES.md", "HISTORY.md"];
 
 impl Git {
+    /// Server and project of `origin`, or of the first remote; `None` if the
+    /// address names no server.
+    pub(crate) fn hosted_at(&self, repo: &Path) -> Result<Option<(String, String)>, String> {
+        let remotes = self.remotes(repo).map_err(|error| error.to_string())?;
+        Ok(remotes
+            .iter()
+            .find(|remote| remote.name == "origin")
+            .or_else(|| remotes.first())
+            .and_then(|remote| host_and_path(&remote.url)))
+    }
+
     /// The release notes by tag, as the hosting service of `origin` (or of the
     /// first remote) has them. Empty if the address names no server.
     // shortcut: the newest 100 releases; page through if older ones matter.
     pub fn hosted_releases(&self, repo: &Path) -> Result<BTreeMap<String, ReleaseText>, String> {
-        let remotes = self.remotes(repo).map_err(|error| error.to_string())?;
-        let Some((host, path)) = remotes
-            .iter()
-            .find(|remote| remote.name == "origin")
-            .or_else(|| remotes.first())
-            .and_then(|remote| host_and_path(&remote.url))
-        else {
+        let Some((host, path)) = self.hosted_at(repo)? else {
             return Ok(BTreeMap::new());
         };
-        // An own server tells nothing by its name: ask either way.
-        let services: &[TextSource] = if host.contains("github") {
-            &[TextSource::GitHub]
-        } else if host.contains("gitlab") {
-            &[TextSource::GitLab]
-        } else {
-            &[TextSource::GitLab, TextSource::GitHub]
-        };
         let mut failed = Vec::new();
-        for &source in services {
+        for &source in services(&host) {
             let (program, url) = match source {
                 TextSource::GitHub => ("gh", format!("repos/{path}/releases?per_page=100")),
                 _ => (
@@ -56,7 +53,7 @@ impl Git {
                     ),
                 ),
             };
-            match self.host_cli(program, &["api", "--hostname", &host, &url]) {
+            match self.host_api(program, &host, &[&url]) {
                 Ok(output) if output.success => return parse_releases(&output.stdout, source),
                 Ok(output) => failed.push(format!("{program}: {}", output.stderr.trim())),
                 Err(GitError::Start(_)) => failed.push(format!("{program} is not installed")),
@@ -103,6 +100,18 @@ impl Git {
         };
         self.log(repo, &[range], &Search::None, limit)
             .map_err(|error| error.to_string())
+    }
+}
+
+/// Which services `host` may run.
+pub(crate) fn services(host: &str) -> &'static [TextSource] {
+    // An own server tells nothing by its name: ask either way.
+    if host.contains("github") {
+        &[TextSource::GitHub]
+    } else if host.contains("gitlab") {
+        &[TextSource::GitLab]
+    } else {
+        &[TextSource::GitLab, TextSource::GitHub]
     }
 }
 

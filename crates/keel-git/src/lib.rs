@@ -2,6 +2,7 @@
 
 mod actions;
 mod askpass;
+mod avatar;
 mod cache;
 mod conflict;
 mod env;
