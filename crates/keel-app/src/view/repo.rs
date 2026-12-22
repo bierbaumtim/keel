@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Instant;
 
 use gpui_kit::component::diff::{DiffEvent, DiffMode, DiffSide, DiffState};
 use gpui_kit::component::input::{EditorState, InputEvent, TextareaState};
@@ -204,6 +205,8 @@ pub struct RepoView {
     text: Option<TextDiff>,
     /// Outdated answers of slow reads are dropped.
     generation: u64,
+    /// When the last [`RepoView::refresh`] began.
+    refreshed: Instant,
     content_generation: u64,
     split: bool,
     svg_as_text: bool,
@@ -331,6 +334,7 @@ impl RepoView {
             versions: None,
             text: None,
             generation: 0,
+            refreshed: Instant::now(),
             content_generation: 0,
             split: false,
             svg_as_text: false,
@@ -400,7 +404,15 @@ impl RepoView {
         }
     }
 
+    /// [`RepoView::refresh`] unless one has only just begun.
+    pub fn refresh_if_stale(&mut self, cx: &mut Context<Self>) {
+        if self.refreshed.elapsed() >= super::FRESH {
+            self.refresh(cx);
+        }
+    }
+
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.refreshed = Instant::now();
         self.generation += 1;
         let generation = self.generation;
         let (git, path, remote) = (self.git.clone(), self.path.clone(), self.remote);

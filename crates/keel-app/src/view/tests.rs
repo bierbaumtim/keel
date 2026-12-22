@@ -739,6 +739,83 @@ fn brings_back_the_tabs_whose_folders_are_still_there() {
     assert_eq!(restore(Vec::new(), 3), (vec![Tab::Overview], 0));
 }
 
+#[test]
+fn reads_the_slowest_repositories_first() {
+    let took = [("quick", 1), ("slow", 9), ("middle", 5)]
+        .map(|(name, millis)| (PathBuf::from(name), Duration::from_millis(millis)))
+        .into();
+    let mut paths = ["quick", "new", "middle", "slow"].map(PathBuf::from);
+    super::slowest_first(&mut paths, &took);
+    assert_eq!(paths, ["new", "slow", "middle", "quick"].map(PathBuf::from));
+}
+
+#[gpui_kit::test]
+async fn focus_reads_each_repository_once(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root: PathBuf = std::env::temp_dir().join(format!("keel focus {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("file"), "content").unwrap();
+    git(&repo, &["add", "file"]);
+    git(&repo, &["commit", "-q", "-m", "one"]);
+
+    cx.update(gpui_kit::init);
+    let config = root.join("config.toml");
+    let (_, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let load = || {
+                    let git = Git::new(isolation(), None);
+                    let version = git.version();
+                    Setup {
+                        git,
+                        env_read: true,
+                        env: Vec::new(),
+                        version,
+                    }
+                };
+                cx.new(|cx| Keel::new(Some(config), load, window, cx))
+            })
+        })
+        .await
+        .unwrap();
+    wait(cx, &view, |keel| keel.setup.is_some());
+    view.update(cx, |keel, cx| keel.add_folders(vec![root.clone()], cx));
+    wait(cx, &view, |keel| keel.pending.is_some());
+    view.update(cx, |keel, cx| keel.accept_pending(cx));
+    let read = |keel: &Keel| keel.rows.len() == 1 && keel.refreshing.is_empty();
+    wait(cx, &view, read);
+    let started =
+        |cx: &mut TestAppContext| cx.update(|cx| view.read(cx).git().unwrap().processes_started());
+
+    // Long enough ago: focus reads again, and once even if it comes twice.
+    let before = started(cx);
+    view.update(cx, |keel, cx| {
+        for at in keel.read_started.values_mut() {
+            *at -= super::FRESH;
+        }
+        keel.refresh_on_focus(cx);
+        keel.refresh_on_focus(cx);
+        assert_eq!(keel.refreshing.values().collect::<Vec<_>>(), [&false]);
+    });
+    wait(cx, &view, read);
+    // Filter config and status.
+    assert_eq!(started(cx) - before, 2);
+
+    // Just read: focus leaves it, but not what asks for a read after a change.
+    view.update(cx, |keel, cx| {
+        keel.refresh_on_focus(cx);
+        assert!(keel.refreshing.is_empty());
+        let path = keel.rows[0].entry.path.clone();
+        keel.refresh(vec![path], cx);
+        assert_eq!(keel.refreshing.len(), 1);
+    });
+    wait(cx, &view, read);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[gpui_kit::test]
 async fn looks_across_repositories(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

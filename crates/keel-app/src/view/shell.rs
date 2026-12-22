@@ -196,10 +196,14 @@ impl Keel {
     }
 
     pub(super) fn refresh_repo_tab(&mut self, cx: &mut Context<Self>) {
-        if let Some(Tab::Repo(path)) = self.tabs.get(self.active)
-            && let Some((view, _)) = self.repo_tabs.get(path)
-        {
+        if let Some(view) = self.shown_repo() {
             view.update(cx, |view, cx| view.refresh(cx));
+        }
+    }
+
+    pub(super) fn refresh_stale_repo_tab(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.shown_repo() {
+            view.update(cx, |view, cx| view.refresh_if_stale(cx));
         }
     }
 

@@ -23,12 +23,14 @@ mod tests;
 mod viewer;
 mod xsd;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::AppMenuBar;
@@ -133,7 +135,11 @@ pub struct Keel {
     pending: Option<Vec<Candidate>>,
     running: Option<Running>,
     /// Repositories whose state is being read; `true` asks for another round.
-    refreshing: std::collections::HashMap<PathBuf, bool>,
+    refreshing: HashMap<PathBuf, bool>,
+    /// When the last read of each began; none for one still waiting its turn.
+    read_started: HashMap<PathBuf, Instant>,
+    /// How long the last read of each took.
+    read_took: HashMap<PathBuf, Duration>,
     /// Reads asked for since `refreshing` was last empty, for the progress bar.
     reads: usize,
     /// Notifications that wait for a window to be shown in.
@@ -230,6 +236,15 @@ fn restore_tabs(config: &Config, there: impl Fn(&Path) -> bool) -> (Vec<shell::T
     (tabs, active)
 }
 
+/// How long a read counts as new enough not to be repeated on focus.
+pub(crate) const FRESH: Duration = Duration::from_secs(2);
+
+/// With several reads at a time, a slow repository started last makes all wait
+/// for it alone. One never read may be slow, so it goes first, too.
+fn slowest_first(paths: &mut [PathBuf], took: &HashMap<PathBuf, Duration>) {
+    paths.sort_by_key(|path| Reverse(took.get(path).copied().unwrap_or(Duration::MAX)));
+}
+
 impl Keel {
     pub fn new(
         config_path: Option<PathBuf>,
@@ -294,8 +309,7 @@ impl Keel {
             // Repositories change behind the app's back, in a terminal or editor.
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() && this.config.refresh_on_focus.unwrap_or(true) {
-                    this.refresh_all(cx);
-                    this.refresh_repo_tab(cx);
+                    this.refresh_on_focus(cx);
                 }
             }),
             cx.on_app_quit(|this: &mut Self, cx| {
@@ -345,6 +359,8 @@ impl Keel {
             pending: None,
             running: None,
             refreshing: Default::default(),
+            read_started: Default::default(),
+            read_took: Default::default(),
             reads: 0,
             toasts: Vec::new(),
             scanning: false,
@@ -442,6 +458,27 @@ impl Keel {
         self.refresh(paths, cx);
     }
 
+    /// Reads what may have changed while the window was left. What a read is
+    /// about to answer, or has just answered, is not read again: switching back
+    /// and forth would read every repository twice.
+    fn refresh_on_focus(&mut self, cx: &mut Context<Self>) {
+        let paths = self
+            .rows
+            .iter()
+            .filter(|row| !row.busy() && self.is_stale(&row.entry.path))
+            .map(|row| row.entry.path.clone())
+            .collect();
+        self.refresh(paths, cx);
+        self.refresh_stale_repo_tab(cx);
+    }
+
+    fn is_stale(&self, path: &Path) -> bool {
+        match self.read_started.get(path) {
+            Some(started) => started.elapsed() >= FRESH,
+            None => !self.refreshing.contains_key(path),
+        }
+    }
+
     /// Reads the state of the repositories in the background.
     fn refresh(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let Some(git) = self.git().cloned() else {
@@ -450,7 +487,7 @@ impl Keel {
         if self.refreshing.is_empty() {
             self.reads = 0;
         }
-        let paths: Vec<PathBuf> = paths
+        let mut paths: Vec<PathBuf> = paths
             .into_iter()
             .filter(|path| match self.refreshing.get_mut(path) {
                 // Already being read, possibly from before a change: read again after.
@@ -468,17 +505,31 @@ impl Keel {
             return;
         }
         self.reads += paths.len();
-        let (sender, receiver) = async_channel::unbounded::<(PathBuf, Result<Snapshot, String>)>();
+        for path in &paths {
+            self.read_started.remove(path);
+        }
+        slowest_first(&mut paths, &self.read_took);
+        // No snapshot yet: the read has begun.
+        let (sender, receiver) =
+            async_channel::unbounded::<(PathBuf, Option<Result<Snapshot, String>>)>();
         let jobs = self.config.jobs();
         thread::spawn(move || {
             run_pool(paths, jobs, |path| {
+                let _ = sender.send_blocking((path.clone(), None));
                 let snapshot = git.snapshot(&path);
-                let _ = sender.send_blocking((path, snapshot));
+                let _ = sender.send_blocking((path, Some(snapshot)));
             });
         });
         cx.spawn(async move |this, cx| {
             while let Ok((path, snapshot)) = receiver.recv().await {
                 this.update(cx, |this, cx| {
+                    let Some(snapshot) = snapshot else {
+                        this.read_started.insert(path, Instant::now());
+                        return;
+                    };
+                    if let Some(started) = this.read_started.get(&path) {
+                        this.read_took.insert(path.clone(), started.elapsed());
+                    }
                     let again = this.refreshing.remove(&path) == Some(true);
                     if let Some(row) = this.row_mut(&path) {
                         row.snapshot = Some(snapshot);

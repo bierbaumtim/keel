@@ -71,6 +71,17 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
     wait(cx, &view, |view| view.changes().len() == 3);
     frame(cx);
 
+    // Focus does not repeat a refresh that has only just begun.
+    view.update(cx, |view, cx| {
+        view.refresh(cx);
+        let begun = view.generation;
+        view.refresh_if_stale(cx);
+        assert_eq!(view.generation, begun);
+        view.refreshed -= crate::view::FRESH;
+        view.refresh_if_stale(cx);
+        assert_eq!(view.generation, begun + 1);
+    });
+
     // Arrows walk the changed files, space stages and unstages.
     view.update(cx, |view, cx| view.step(1, cx));
     let first = cx.update(|cx| view.read(cx).selected.clone().unwrap().0);
