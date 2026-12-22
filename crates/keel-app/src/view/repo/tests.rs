@@ -1,3 +1,4 @@
+use crate::view::style::Panes;
 use crate::view::viewer::Rendered;
 use crate::view::xsd::Mark;
 use std::path::PathBuf;
@@ -6,7 +7,8 @@ use std::time::{Duration, Instant};
 use gpui_kit::component::diff::{DiffLineRange, DiffSide};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, WindowOptions, point, px,
+    AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, WindowOptions, point,
+    px, size,
 };
 use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent};
 use keel_git::{Area, Git, Line};
@@ -14,6 +16,7 @@ use keel_git::{Area, Git, Line};
 use super::super::tests::{git, isolation};
 use super::history::CommitTip;
 use super::history::{Page, Purpose};
+use super::render::LIST_WIDTH;
 use super::{Confirm, Content, RepoView};
 
 /// A transparent 1×1 PNG.
@@ -726,6 +729,122 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     .unwrap();
     wait(cx, &view, |view| !view.busy && view.worktrees().len() == 2);
     frame(cx);
+    // The bar acts on the chosen worktree only.
+    let find = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(window, |_, window, _| window.try_find(id).is_some())
+            .unwrap()
+    };
+    let press = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(window, |_, window, cx| window.click(id, cx))
+            .unwrap();
+        cx.run_until_parked();
+        frame(cx);
+    };
+    assert!(!find(cx, "lock-tree"));
+    let visual = &mut VisualTestContext::from_window(window, cx);
+    let row = visual.debug_bounds("row-side").expect("no row");
+    visual.simulate_click(row.center(), Modifiers::default());
+    frame(cx);
+    assert!(find(cx, "open-tree") && find(cx, "remove-tree"));
+    for locked in [true, false] {
+        press(cx, "lock-tree");
+        wait(cx, &view, |view| {
+            !view.busy && view.worktrees()[1].locked.is_some() == locked
+        });
+        frame(cx);
+    }
+
+    // The search of the history opens in the row of the tabs. Closed, it
+    // searches for nothing.
+    view.update(cx, |view, cx| view.show_page(Page::History, cx));
+    wait(cx, &view, |view| view.commits().len() == 1);
+    frame(cx);
+    assert!(!find(cx, "close-history-search"));
+    press(cx, "history-search");
+    let visual = &mut VisualTestContext::from_window(window, cx);
+    visual.simulate_input("nowhere");
+    visual.simulate_keystrokes("enter");
+    wait(cx, &view, |view| view.commits().is_empty());
+    frame(cx);
+    press(cx, "close-history-search");
+    wait(cx, &view, |view| view.commits().len() == 1);
+    frame(cx);
+    assert!(find(cx, "history-search"));
+
+    // An opened commit can have the whole height, and give it back.
+    view.update(cx, |view, cx| {
+        let commit = view.commits()[0].clone();
+        view.open_commit(commit.oid, commit.subject, cx);
+    });
+    wait(cx, &view, |view| view.text.is_some());
+    frame(cx);
+    for listed in [false, true] {
+        press(cx, "fold");
+        let visual = &mut VisualTestContext::from_window(window, cx);
+        assert_eq!(visual.debug_bounds("commit-row-0").is_some(), listed);
+    }
+
+    // The reflog acts on the opened entry, and can fold its list as well.
+    view.update(cx, |view, cx| view.show_page(Page::Reflog, cx));
+    wait(cx, &view, |view| !view.reflog().is_empty());
+    frame(cx);
+    assert!(!find(cx, "reflog-reset"));
+    let visual = &mut VisualTestContext::from_window(window, cx);
+    let row = visual.debug_bounds("reflog-row-0").expect("no row");
+    visual.simulate_click(row.center(), Modifiers::default());
+    wait(cx, &view, |view| view.text.is_some());
+    frame(cx);
+    assert!(find(cx, "reflog-branch"));
+    let visual = &mut VisualTestContext::from_window(window, cx);
+    assert_eq!(
+        visual.debug_bounds("reflog-row-0").unwrap().top(),
+        row.top()
+    );
+    press(cx, "reflog-reset");
+    view.update(cx, |view, _| {
+        assert!(matches!(view.confirm.take(), Some(Confirm::Reset { .. })));
+    });
+    frame(cx);
+    for listed in [false, true] {
+        press(cx, "fold");
+        let visual = &mut VisualTestContext::from_window(window, cx);
+        assert_eq!(visual.debug_bounds("reflog-row-0").is_some(), listed);
+    }
+
+    // The tools of the history are as tall as the tabs, which are alone in
+    // their row on the page of the reflog.
+    let row = |cx: &mut TestAppContext| {
+        let visual = &mut VisualTestContext::from_window(window, cx);
+        visual
+            .debug_bounds("page-bar")
+            .expect("no tabs")
+            .size
+            .height
+    };
+    let tabs = row(cx);
+    view.update(cx, |view, cx| view.show_page(Page::History, cx));
+    wait(cx, &view, |view| view.commits().len() == 1);
+    frame(cx);
+    let tool = cx
+        .update_window(window, |_, window, _| {
+            window.find("history-search").bounds().size.height
+        })
+        .unwrap();
+    assert_eq!((tool, row(cx)), (tabs, tabs));
+    press(cx, "history-search");
+    assert_eq!(row(cx), tabs);
+    press(cx, "close-history-search");
+
+    // A menu offers the tabs only while some do not fit.
+    for (width, menu) in [(1600., false), (600., true), (1600., false)] {
+        let visual = &mut VisualTestContext::from_window(window, cx);
+        visual.simulate_resize(size(px(width), px(800.)));
+        for _ in 0..4 {
+            frame(cx);
+        }
+        assert_eq!(find(cx, "all-pages"), menu, "at {width}");
+    }
+
     let tree = keel_git::normalize(&other);
     view.update(cx, |view, cx| view.remove_worktree(tree, false, cx));
     wait(cx, &view, |view| !view.busy && view.worktrees().len() == 1);
@@ -733,6 +852,54 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     frame(cx);
     // The explorer shows a file; a second click hides it again.
     view.update(cx, |view, cx| view.show_page(Page::Files, cx));
+    wait(cx, &view, |view| view.files() == [PathBuf::from("f.txt")]);
+    view.update(cx, |view, cx| view.choose_file("f.txt".into(), cx));
+    wait(cx, &view, |view| view.content.is_some());
+    frame(cx);
+    // The bar has room for all, so nothing is left for its menu.
+    assert!(find(cx, "sparse") && find(cx, "view-toggle"));
+    assert!(!find(cx, "explorer-bar more button 0"));
+    // The buttons have their text where there is room, and only their icon
+    // where there is none; neither moves to the menu for that.
+    for (width, texts) in [
+        (600., [true, true]),
+        (LIST_WIDTH, [false, false]),
+        (600., [true, true]),
+        (LIST_WIDTH, [false, false]),
+    ] {
+        view.update(cx, |view, cx| view.show_page(Page::Submodules, cx));
+        frame(cx);
+        cx.update(|cx| {
+            let panes = cx.default_global::<Panes>();
+            panes.0.insert("files".into(), width);
+        });
+        view.update(cx, |view, cx| view.show_page(Page::Files, cx));
+        for _ in 0..4 {
+            frame(cx);
+        }
+        let found = ["sparse", "view-toggle"].map(|id| {
+            let size = cx
+                .update_window(window, |_, window, _| window.find(id).bounds().size)
+                .unwrap();
+            size.width > size.height * 1.5
+        });
+        assert_eq!(found, texts, "at {width}");
+        assert!(!find(cx, "explorer-bar more button 0"), "at {width}");
+    }
+    cx.update(|cx| cx.default_global::<Panes>().0.clear());
+    // Not even the longest name of a branch changes that.
+    let long = format!("feature/{}", "long-name-".repeat(8));
+    git(&repo, &["branch", &long]);
+    view.update(cx, |view, cx| view.refresh(cx));
+    wait(cx, &view, |view| view.refs().iter().any(|r| r.name == long));
+    let full = format!("refs/heads/{long}");
+    view.update(cx, |view, cx| view.choose_rev(Some(full), cx));
+    wait(cx, &view, |view| !view.files().is_empty());
+    frame(cx);
+    frame(cx);
+    assert!(find(cx, "remote-rev-button") && find(cx, "view-toggle"));
+    assert!(!find(cx, "explorer-bar more button 0"));
+    view.update(cx, |view, cx| view.choose_rev(None, cx));
     wait(cx, &view, |view| view.files() == [PathBuf::from("f.txt")]);
     view.update(cx, |view, cx| view.choose_file("f.txt".into(), cx));
     wait(cx, &view, |view| view.content.is_some());
@@ -1137,6 +1304,38 @@ async fn destructive_actions_wait_for_yes(cx: &mut TestAppContext) {
         view.refs().iter().any(|r| r.name == "topic")
     });
     let topic = || ran(&["branch", "--list", "topic"], &repo);
+    // A click selects a branch, a second one lets go of it; its tick is for
+    // the history alone.
+    let full = "refs/heads/topic";
+    let row = view.update(cx, |view, _| {
+        let mut branches = view
+            .refs()
+            .iter()
+            .filter(|r| r.kind != keel_git::RefKind::Tag);
+        branches.position(|r| r.full == full).unwrap()
+    });
+    let press = |cx: &mut TestAppContext, id: &'static str| {
+        frame(cx);
+        if id == "branch" {
+            let visual = &mut VisualTestContext::from_window(window, cx);
+            let row = visual.debug_bounds("branch-row-topic").expect("no row");
+            visual.simulate_click(row.center(), Modifiers::default());
+        } else {
+            cx.update_window(window, |_, window, cx| window.click((id, row), cx))
+                .unwrap();
+        }
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            let chosen = view.selected_branch().map(|branch| branch.full.clone());
+            (chosen, view.history.shown.contains(full))
+        })
+    };
+    let chosen = Some(full.to_owned());
+    assert_eq!(press(cx, "in-graph"), (None, true));
+    assert_eq!(press(cx, "branch"), (chosen.clone(), true));
+    assert_eq!(press(cx, "in-graph"), (chosen.clone(), false));
+    assert_eq!(press(cx, "branch"), (None, false));
+    assert_eq!(press(cx, "branch"), (chosen, false));
     click(cx, "delete");
     view.update(cx, |view, cx| view.confirmed(cx));
     wait(cx, &view, |view| {
@@ -1146,6 +1345,7 @@ async fn destructive_actions_wait_for_yes(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.confirmed(cx));
     wait(cx, &view, |view| !view.busy && view.confirm.is_none());
     assert_eq!(topic(), "");
+    wait(cx, &view, |view| view.selected_branch().is_none());
 
     view.update(cx, |view, cx| view.show_page(Page::Tags, cx));
     wait(cx, &view, |view| view.refs().iter().any(|r| r.name == "v1"));
@@ -1163,6 +1363,19 @@ async fn destructive_actions_wait_for_yes(cx: &mut TestAppContext) {
 
     view.update(cx, |view, cx| view.show_page(Page::Remotes, cx));
     wait(cx, &view, |view| view.remotes().len() == 1);
+    let row = |cx: &mut TestAppContext, name: &'static str| {
+        frame(cx);
+        let visual = &mut VisualTestContext::from_window(window, cx);
+        let row = visual.debug_bounds(name).expect("no row");
+        visual.simulate_click(row.center(), Modifiers::default());
+        cx.run_until_parked();
+        view.update(cx, |view, _| {
+            view.chosen(view.history.page).map(str::to_owned)
+        })
+    };
+    assert_eq!(row(cx, "row-origin").as_deref(), Some("origin"));
+    assert_eq!(row(cx, "row-origin"), None);
+    assert_eq!(row(cx, "row-origin").as_deref(), Some("origin"));
     ask(cx, "remove-remote", &|| ran(&["remote"], &repo));
 
     // The window asks for a worktree once no server runs in it. Git refuses one

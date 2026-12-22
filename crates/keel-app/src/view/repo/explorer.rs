@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{ButtonVariants as _, DropdownButton};
 use gpui_kit::component::input::EditorState;
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use keel_git::{Kind, RefKind};
@@ -18,12 +18,14 @@ use super::render::LIST_WIDTH;
 use super::tree::{List, Node};
 use super::{Content, Rendered, RepoView, background, viewer};
 use crate::redact;
-use crate::view::style::OffIf as _;
+use crate::view::bar::{ActionBar, Btn, Click, MenuLine, click};
 use crate::view::style::RowHover as _;
 use crate::view::style::toggle;
-use crate::view::style::{Adaptive, Lucide, icon, nothing, panel, split};
+use crate::view::style::{Lucide, icon, nothing, panel, split};
 
 const ROW: f32 = 24.;
+/// The widest the name of the branch or tag gets.
+const REV: f32 = 160.;
 
 impl RepoView {
     /// What the explorer reads of a remote repository.
@@ -36,7 +38,7 @@ impl RepoView {
         self.remote || self.rev.is_some()
     }
 
-    fn choose_rev(&mut self, rev: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn choose_rev(&mut self, rev: Option<String>, cx: &mut Context<Self>) {
         if self.rev == rev {
             return;
         }
@@ -61,53 +63,69 @@ impl RepoView {
         .to_string()
     }
 
-    /// Picks the branch or tag the files are shown at.
-    fn rev_picker(&self, cx: &mut Context<Self>) -> DropdownButton {
+    /// Adds the choice of the branch or tag the files are shown at.
+    fn with_rev_picker(&self, bar: ActionBar, cx: &mut Context<Self>) -> ActionBar {
         let view = cx.entity();
         let current = self.rev.clone();
+        let none = self.no_rev();
         let shown = self
             .refs()
             .iter()
             .find(|r| Some(&r.full) == current.as_ref())
-            .map_or_else(|| self.no_rev(), |r| r.name.clone());
+            .map_or_else(|| none.clone(), |r| r.name.clone());
         let refs: Vec<(String, String, bool)> = self
             .refs()
             .iter()
             .map(|r| (r.full.clone(), r.name.clone(), r.kind == RefKind::Tag))
             .collect();
-        let none = self.no_rev();
-        DropdownButton::new("remote-rev")
-            .small()
-            .button(
-                clickable("remote-rev-button")
-                    .icon(icon(Lucide::GitBranch))
-                    .label(shown),
-            )
-            .dropdown_menu(move |mut menu, _, _| {
-                let pick = |rev: Option<String>| {
-                    let view = view.clone();
-                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-                        let rev = rev.clone();
-                        view.update(cx, |this, cx| this.choose_rev(rev, cx));
-                    }
-                };
-                menu = menu.item(
-                    PopupMenuItem::new(none.clone())
-                        .checked(current.is_none())
-                        .on_click(pick(None)),
-                );
-                for tags in [false, true] {
-                    menu = menu.separator();
-                    for (full, name, _) in refs.iter().filter(|r| r.2 == tags) {
-                        menu = menu.item(
-                            PopupMenuItem::new(name.clone())
-                                .checked(current.as_ref() == Some(full))
-                                .on_click(pick(Some(full.clone()))),
-                        );
-                    }
-                }
-                menu
+        let pick = move |rev: Option<String>| -> Click {
+            let view = view.clone();
+            Rc::new(move |_, cx| {
+                let rev = rev.clone();
+                view.update(cx, |this, cx| this.choose_rev(rev, cx));
             })
+        };
+        // Without room for the button, the bar's own menu offers the same.
+        let line = |title: &String, rev: Option<String>| MenuLine {
+            title: title.clone(),
+            disabled: false,
+            click: pick(rev),
+        };
+        let lines = std::iter::once(line(&none, None))
+            .chain(refs.iter().map(|r| line(&r.1, Some(r.0.clone()))))
+            .collect();
+        bar.custom_menu(lines, move |_, _| {
+            let (current, none) = (current.clone(), none.clone());
+            let (refs, pick) = (refs.clone(), pick.clone());
+            DropdownButton::new("remote-rev")
+                .small()
+                .button(
+                    clickable("remote-rev-button")
+                        .icon(icon(Lucide::GitBranch))
+                        .tooltip(shown.clone())
+                        .accessibility_label(shown.clone())
+                        // A long name must not push the rest into the menu.
+                        .child(div().max_w(px(REV)).truncate().child(shown.clone())),
+                )
+                .dropdown_menu(move |mut menu, _, _| {
+                    let item = |name: &String, rev: Option<String>| {
+                        let on = current == rev;
+                        let click = pick(rev);
+                        PopupMenuItem::new(name.clone())
+                            .checked(on)
+                            .on_click(move |_, window, cx| click(window, cx))
+                    };
+                    menu = menu.item(item(&none, None));
+                    for tags in [false, true] {
+                        menu = menu.separator();
+                        for (full, name, _) in refs.iter().filter(|r| r.2 == tags) {
+                            menu = menu.item(item(name, Some(full.clone())));
+                        }
+                    }
+                    menu
+                })
+                .into_any_element()
+        })
     }
 
     pub(super) fn files(&self) -> &[PathBuf] {
@@ -258,58 +276,37 @@ impl RepoView {
             }))
     }
 
-    /// Which folders are checked out, and the way to change that.
-    fn sparse_bar(&self, cx: &mut Context<Self>) -> Adaptive {
-        let (small, large) = (self.bar(false, cx), self.bar(true, cx));
-        Adaptive::new("explorer-bar", small, large)
+    /// What is shown of the files, and how.
+    fn files_bar(&self, cx: &mut Context<Self>) -> ActionBar {
+        let bar = ActionBar::new("explorer-bar").size(Size::Small);
+        let mut bar = self.with_rev_picker(bar, cx);
+        if !self.at_rev() {
+            bar = bar.button(
+                Btn::new("sparse", click(cx, |this, _, cx| this.open_sparse(cx)))
+                    .icon(icon(Lucide::FolderTree))
+                    .text(t!("sparse_checkout"))
+                    .disabled(self.busy),
+            );
+        }
+        bar.spacer().button(self.view_btn(cx))
     }
 
-    /// The bar with labels on its buttons, or without.
-    fn bar(&self, text: bool, cx: &mut Context<Self>) -> Div {
-        if self.at_rev() {
-            return h_flex()
-                .gap_2()
-                .child(self.rev_picker(cx))
-                .child(div().flex_1())
-                .child(self.view_toggle(text, cx));
-        }
-        let folders = self.sparse_folders();
-        let note = folders.as_ref().map(|folders| {
-            t!(
-                "sparse_only",
-                folders = folders
-                    .iter()
-                    // Patterns outside cone mode are written with slashes around.
-                    .map(|folder| folder.trim_matches('/'))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-            .to_string()
-        });
-        let picker = self.rev_picker(cx);
-        let sparse = clickable("sparse")
-            .small()
-            .icon(icon(Lucide::FolderTree))
-            .tooltip(t!("sparse_checkout").to_string())
-            .when(text, |button| {
-                button.label(t!("sparse_checkout").to_string())
-            })
-            .off_if(self.busy)
-            .on_click(cx.listener(|this, _, _, cx| this.open_sparse(cx)));
-        h_flex()
-            .gap_2()
-            .child(picker)
-            .child(sparse)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .children(note),
-            )
-            .child(self.view_toggle(text, cx))
+    /// Says which folders are checked out, if not all are.
+    fn sparse_note(&self, cx: &App) -> Option<Div> {
+        let folders = self.sparse_folders().filter(|_| !self.at_rev())?;
+        let folders = folders
+            .iter()
+            // Patterns outside cone mode are written with slashes around.
+            .map(|folder| folder.trim_matches('/'))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(
+            div()
+                .truncate()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(t!("sparse_only", folders = folders).to_string()),
+        )
     }
 
     pub(super) fn sparse_folders(&self) -> Option<Vec<String>> {
@@ -383,7 +380,8 @@ impl RepoView {
         let tree = panel(cx)
             .size_full()
             .gap_2()
-            .child(self.sparse_bar(cx))
+            .child(self.files_bar(cx))
+            .children(self.sparse_note(cx))
             .child(list);
         split(
             "files",

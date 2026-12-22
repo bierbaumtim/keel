@@ -27,11 +27,12 @@ impl RepoView {
             .as_ref()
             .is_some_and(|opened| opened.oid == entry.oid);
         let short = entry.oid.get(..8).unwrap_or(&entry.oid).to_owned();
-        let (opened, branched, reset) = (entry.clone(), entry.oid.clone(), entry.clone());
+        let opened = entry.clone();
         let muted = cx.theme().muted_foreground;
         Some(
             h_flex()
                 .id(("reflog", index))
+                .debug_selector(move || format!("reflog-row-{index}"))
                 .w_full()
                 .h(px(32.))
                 .px_2()
@@ -54,29 +55,47 @@ impl RepoView {
                         .truncate()
                         .text_color(muted)
                         .child(entry.subject),
-                )
-                .child(
-                    self.xsmall(("reflog-branch", index), t!("new_from_here").into())
-                        .icon(icon(Lucide::GitBranchPlus))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.ask(Purpose::Branch(branched.clone()), window, cx);
-                        })),
-                )
-                .child(
-                    self.xsmall(("reflog-reset", index), t!("reset_here").into())
-                        .icon(icon(Lucide::Undo2))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.confirm = Some(Confirm::Reset {
-                                mode: Reset::Keep,
-                                oid: reset.oid.clone(),
-                                subject: reset.subject.clone(),
-                            });
-                            cx.notify();
-                        })),
                 ),
         )
+    }
+
+    /// What can be done with the opened move.
+    fn reflog_bar(&self, cx: &mut Context<Self>) -> ActionBar {
+        let bar = ActionBar::new("reflog-actions");
+        let Some(opened) = &self.history.opened else {
+            return bar.custom(None, |_, cx| {
+                // As tall as the buttons, so that a click moves no row.
+                h_flex()
+                    .h_8()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!("reflog_hint").to_string())
+                    .into_any_element()
+            });
+        };
+        let (branched, oid, subject) =
+            (opened.oid.clone(), opened.oid.clone(), opened.title.clone());
+        bar.button(self.act_btn(
+            "reflog-branch",
+            Lucide::GitBranchPlus,
+            t!("new_from_here"),
+            click(cx, move |this, window, cx| {
+                this.ask(Purpose::Branch(branched.clone()), window, cx);
+            }),
+        ))
+        .button(self.act_btn(
+            "reflog-reset",
+            Lucide::Undo2,
+            t!("reset_here"),
+            click(cx, move |this, _, cx| {
+                this.confirm = Some(Confirm::Reset {
+                    mode: Reset::Keep,
+                    oid: oid.clone(),
+                    subject: subject.clone(),
+                });
+                cx.notify();
+            }),
+        ))
     }
 
     pub(in crate::view::repo) fn reflog_page(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -117,6 +136,8 @@ impl RepoView {
         };
         let list = panel(cx)
             .size_full()
+            .gap_2()
+            .child(self.reflog_bar(cx))
             .child(div().flex_1().min_h_0().overflow_hidden().child(list))
             .children(pager.map(|pager| h_flex().justify_center().pt_1().child(pager)))
             .into_any_element();

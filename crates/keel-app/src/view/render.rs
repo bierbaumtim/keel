@@ -8,9 +8,9 @@ use std::ops::Range;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
-use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
+use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::resizable::{resizable_panel, v_resizable};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -169,7 +169,7 @@ impl Keel {
 
         let add = {
             let view = view.clone();
-            move |_: &mut Window, _: &mut App| {
+            move |text: bool, _: &mut Window, _: &mut App| {
                 let (main, menu) = (view.clone(), view.clone());
                 DropdownButton::new("add-menu")
                     .with_size(Size::Medium)
@@ -178,7 +178,9 @@ impl Keel {
                         clickable("add")
                             .primary()
                             .icon(icon(Lucide::FolderPlus))
-                            .label(t!("add").to_string())
+                            .tooltip(t!("add").to_string())
+                            .accessibility_label(t!("add").to_string())
+                            .when(text, |button| button.label(t!("add").to_string()))
                             .on_click(move |_, _, cx| main.update(cx, |this, cx| this.pick_folders(cx))),
                     )
                     .dropdown_menu(move |menu_, _, _| {
@@ -212,14 +214,18 @@ impl Keel {
                             .icon(icon(Lucide::RefreshCw))
                             .tooltip(t!("refresh").to_string())
                             .accessibility_label(t!("refresh").to_string())
-                            .on_click(move |_, _, cx| main.update(cx, |this, cx| this.refresh_all(cx))),
+                            .on_click(move |_, _, cx| {
+                                main.update(cx, |this, cx| this.refresh_all(cx))
+                            }),
                     )
                     .dropdown_menu(move |menu_, _, _| {
                         let view = menu.clone();
                         menu_.item(
                             PopupMenuItem::new(t!("rescan").to_string())
                                 .disabled(scanning || no_roots)
-                                .on_click(move |_, _, cx| view.update(cx, |this, cx| this.rescan(cx))),
+                                .on_click(move |_, _, cx| {
+                                    view.update(cx, |this, cx| this.rescan(cx))
+                                }),
                         )
                     })
                     .into_any_element()
@@ -227,7 +233,7 @@ impl Keel {
         };
         let fetch = {
             let (view, prune) = (view.clone(), self.config.prune);
-            move |_: &mut Window, _: &mut App| {
+            move |text: bool, _: &mut Window, _: &mut App| {
                 let (main, menu) = (view.clone(), view.clone());
                 DropdownButton::new("fetch-menu")
                     .with_size(Size::Medium)
@@ -235,7 +241,9 @@ impl Keel {
                     .button(
                         clickable("fetch")
                             .icon(icon(Lucide::CloudDownload))
-                            .label(t!("fetch").to_string())
+                            .tooltip(t!("fetch").to_string())
+                            .accessibility_label(t!("fetch").to_string())
+                            .when(text, |button| button.label(t!("fetch").to_string()))
                             .on_click(move |_, _, cx| {
                                 main.update(cx, |this, cx| {
                                     let prune = this.config.prune;
@@ -280,7 +288,12 @@ impl Keel {
                                 PopupMenuItem::new(t!("update_submodules").to_string()).on_click(
                                     move |_, _, cx| {
                                         a.update(cx, |this, cx| {
-                                            this.run(Action::UpdateSubmodules, this.targets(), true, cx)
+                                            this.run(
+                                                Action::UpdateSubmodules,
+                                                this.targets(),
+                                                true,
+                                                cx,
+                                            )
                                         })
                                     },
                                 ),
@@ -311,12 +324,12 @@ impl Keel {
 
         let mut bar = ActionBar::new("repo-actions")
             .size(Size::Medium)
-            .custom(
-                Some(MenuLine {
+            .custom_short(
+                MenuLine {
                     title: t!("add_folders").to_string(),
                     disabled: scanning,
                     click: click(cx, |this, _, cx| this.pick_folders(cx)),
-                }),
+                },
                 add,
             )
             .button(
@@ -354,15 +367,15 @@ impl Keel {
                     .child(scope.clone())
                     .into_any_element()
             })
-            .custom(
-                Some(MenuLine {
+            .custom_short(
+                MenuLine {
                     title: t!("fetch").to_string(),
                     disabled: !idle,
                     click: click(cx, |this, _, cx| {
                         let prune = this.config.prune;
                         this.run(Action::Fetch { prune }, this.targets(), true, cx);
                     }),
-                }),
+                },
                 fetch,
             )
             .button(

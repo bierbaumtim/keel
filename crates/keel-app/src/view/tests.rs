@@ -780,6 +780,50 @@ async fn looks_across_repositories(cx: &mut TestAppContext) {
     view.update(cx, |keel, cx| keel.accept_pending(cx));
     wait(cx, &view, |keel| keel.rows.len() == 1);
 
+    // How wide the bar draws each, without the copies it only measures; none for
+    // what is in the menu.
+    let widths = |cx: &mut TestAppContext, room: f32, ids: &[&'static str]| -> Vec<Option<f32>> {
+        let visual = &mut gpui_kit::VisualTestContext::from_window(window, cx);
+        visual.simulate_resize(gpui_kit::size(gpui_kit::px(room), gpui_kit::px(800.)));
+        for _ in 0..4 {
+            frame(cx);
+            cx.run_until_parked();
+        }
+        cx.update_window(window, |_, window, _| {
+            ids.iter()
+                .map(|id| {
+                    let all = window.find_all(*id);
+                    let shown = all.iter().find(|found| found.visible())?;
+                    Some(f32::from(shown.bounds().size.width))
+                })
+                .collect()
+        })
+        .unwrap()
+    };
+    // Text while there is room, else the icon only, and text again.
+    let git_bar = ["add", "group", "fetch", "pull", "switch"].as_slice();
+    let repo_bar = [
+        "repo-fetch",
+        "repo-pull",
+        "repo-push",
+        "repo-force-push",
+        "repo-open-folder",
+        "repo-refresh",
+    ]
+    .as_slice();
+    // A button with only its icon is as wide as it is high.
+    for (tab, ids, narrow, icon) in [
+        (Tab::Overview, git_bar, 900., 32.),
+        (Tab::Repo(repo.clone()), repo_bar, 600., 24.),
+    ] {
+        open(cx, tab);
+        for (room, text) in [(1600., true), (narrow, false), (1600., true)] {
+            let found = widths(cx, room, ids);
+            let good = |width: &Option<f32>| width.is_some_and(|width| (width > icon) == text);
+            assert!(found.iter().all(good), "at {room}: {found:?}");
+        }
+    }
+
     open(cx, Tab::Search);
     cx.update_window(window, |_, window, cx| {
         view.update(cx, |keel, cx| {

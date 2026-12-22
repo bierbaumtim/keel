@@ -41,33 +41,16 @@ impl RepoView {
             .enumerate()
             .map(|(index, stash)| {
                 let (oid, title) = (stash.oid.clone(), stash.message.clone());
-                let muted = cx.theme().muted_foreground;
-                v_flex()
-                    .id(("stash", index))
-                    .flex_shrink_0()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(chosen.is_some_and(|c| c.oid == stash.oid), |row| {
-                        row.bg(cx.theme().accent)
-                    })
-                    .row_hover(chosen.is_some_and(|c| c.oid == stash.oid), cx)
+                let on = chosen.is_some_and(|c| c.oid == stash.oid);
+                let line = div().text_color(cx.theme().muted_foreground).child(format!(
+                    "{} · {}",
+                    stash.selector,
+                    age(stash.time)
+                ));
+                self.item_row(("stash", index), on, title.clone(), vec![], line, cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_commit(oid.clone(), title.clone(), cx);
                     }))
-                    .child(
-                        div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(stash.message.clone()),
-                    )
-                    .child(div().text_xs().text_color(muted).child(format!(
-                        "{} · {}",
-                        stash.selector,
-                        age(stash.time)
-                    )))
             })
             .collect::<Vec<_>>();
         let rows = match rows.is_empty() {
@@ -80,76 +63,66 @@ impl RepoView {
                 .children(rows)
                 .into_any_element(),
         };
-        let detail = match chosen {
-            Some(stash) => self.stash_detail(stash, cx),
+        let bar = ActionBar::new("stash-actions").button(self.act_btn(
+            "new-stash",
+            Lucide::Archive,
+            t!("new_stash"),
+            click(cx, |this, window, cx| this.ask(Purpose::Stash, window, cx)),
+        ));
+        let list = panel(cx).size_full().gap_2().child(bar).child(rows);
+        // Like the changes: the files stand below the list, the diff beside both.
+        let (list, detail) = match chosen {
+            Some(stash) => {
+                let files = self.opened_files(cx).unwrap_or_else(div);
+                let list = list.into_any_element();
+                let both = split("stash-files", Axis::Vertical, 280., Some(list), files, cx);
+                (both.into_any_element(), self.stash_detail(stash, cx))
+            }
             // The list already says that there are none.
-            None if self.stash_list().is_empty() => panel(cx).size_full(),
-            None => panel(cx)
-                .size_full()
-                .child(nothing(Lucide::Archive, t!("select_stash"))),
+            None if self.stash_list().is_empty() => {
+                (list.into_any_element(), panel(cx).size_full())
+            }
+            None => {
+                let hint = nothing(Lucide::Archive, t!("select_stash"));
+                (list.into_any_element(), panel(cx).size_full().child(hint))
+            }
         };
-        let list = panel(cx)
-            .size_full()
-            .gap_2()
-            .child(
-                h_flex().child(
-                    self.xsmall("new-stash", t!("new_stash").into())
-                        .icon(icon(Lucide::Archive))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.ask(Purpose::Stash, window, cx)),
-                        ),
-                ),
-            )
-            .child(rows);
-        split(
-            "stashes",
-            Axis::Horizontal,
-            320.,
-            Some(list.into_any_element()),
-            detail,
-            cx,
-        )
-        .into_any_element()
+        split("stashes", Axis::Horizontal, 320., Some(list), detail, cx).into_any_element()
     }
 
-    /// What can be done with a stash, above what it holds.
-    pub(super) fn stash_detail(&self, stash: &Stash, cx: &mut Context<Self>) -> Div {
+    /// What can be done with a stash, above the diff of its chosen file.
+    fn stash_detail(&self, stash: &Stash, cx: &mut Context<Self>) -> Div {
         let button = |id: &'static str, label: String, verb: &'static str| {
             let stash = stash.clone();
-            self.small(id, label)
+            self.button(id, label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.stash(verb, stash.clone(), cx);
                 }))
         };
-        let apply = button("apply", t!("apply").into(), "apply").icon(icon(Lucide::ArchiveRestore));
+        let apply = button("apply", t!("apply").into(), "apply")
+            .primary()
+            .icon(icon(Lucide::ArchiveRestore));
         let pop = button("pop", "Pop".into(), "pop").icon(icon(Lucide::PackageOpen));
         let dropped = stash.clone();
-        let actions = h_flex()
-            .gap_2()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .font_weight(FontWeight::BOLD)
-                    .child(stash.message.clone()),
-            )
-            .child(apply)
-            .child(pop)
-            .child(
-                self.small("drop", t!("delete").into())
-                    .icon(icon(Lucide::Trash))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.confirm = Some(Confirm::DropStash(dropped.clone()));
-                        cx.notify();
-                    })),
-            );
-        v_flex()
+        let drop = self
+            .button("drop", t!("delete").into())
+            .icon(icon(Lucide::Trash))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.confirm = Some(Confirm::DropStash(dropped.clone()));
+                cx.notify();
+            }));
+        let line = format!("{} · {}", stash.selector, age(stash.time));
+        panel(cx)
             .size_full()
             .gap_2()
-            .child(panel(cx).child(actions))
-            .child(div().flex_1().min_h_0().children(self.opened(cx)))
+            .child(
+                self.heading(stash.message.clone(), line, cx)
+                    .child(apply)
+                    .child(pop)
+                    .child(drop),
+            )
+            .child(div().h(px(1.)).flex_shrink_0().bg(cx.theme().border))
+            .child(self.viewer_bar(cx))
+            .child(div().flex_1().min_h_0().child(self.viewer(cx)))
     }
 }

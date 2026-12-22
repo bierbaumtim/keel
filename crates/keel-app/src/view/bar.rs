@@ -1,8 +1,9 @@
 //! The one bar of actions, for Keel's pages and for plugins alike.
 //!
-//! It never wraps. What does not fit moves, from the end, into a menu; a search
-//! field becomes a button before anything else does, and a click on it makes
-//! the field as wide as the bar and puts the actions into the menu.
+//! It never wraps. Without room for all, buttons with an icon leave out their
+//! text first, from the end. Then a search field becomes a button; a click on it
+//! makes the field as wide as the bar and puts the actions into the menu. What
+//! still does not fit moves, from the end, into that menu.
 
 use std::rc::Rc;
 
@@ -10,7 +11,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _, Size, h_flex};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size, h_flex,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -63,6 +66,7 @@ pub struct Btn {
     look: Look,
     disabled: bool,
     selected: bool,
+    bare: bool,
     click: Click,
 }
 
@@ -76,6 +80,7 @@ impl Btn {
             look: Look::Plain,
             disabled: false,
             selected: false,
+            bare: false,
             click,
         }
     }
@@ -93,6 +98,13 @@ impl Btn {
     /// The tooltip, the name for screen readers and the line in the menu.
     pub fn tip(mut self, tip: impl Into<String>) -> Self {
         self.tip = Some(tip.into());
+        self
+    }
+
+    /// Leaves the text to the tooltip and the menu, as a bar does by itself
+    /// where it has no room.
+    pub fn icon_only(mut self) -> Self {
+        self.bare = true;
         self
     }
 
@@ -133,7 +145,7 @@ impl Btn {
         if let Some(icon) = &self.icon {
             button = button.icon(icon.clone());
         }
-        if let Some(text) = &self.text {
+        if let Some(text) = self.text.as_ref().filter(|_| !self.bare) {
             button = button.label(text.clone());
         }
         let name = self.tip.clone().or(self.text.clone());
@@ -236,15 +248,44 @@ enum Moved {
 
 #[derive(Clone)]
 enum Item {
-    Choice { choice: Choice, draw: Draw },
+    Choice {
+        choice: Choice,
+        draw: Draw,
+    },
     Button(Btn),
     Tick(Tick),
     Search(SearchField),
-    Custom { draw: Draw, menu: Vec<MenuLine> },
+    Custom {
+        draw: Draw,
+        /// Draws it without its text.
+        short: Option<Draw>,
+        menu: Vec<MenuLine>,
+    },
     Spacer,
 }
 
 impl Item {
+    /// It without its text, if it has one that can go.
+    fn short(&self) -> Option<Item> {
+        match self {
+            Item::Button(button)
+                if button.icon.is_some() && button.text.is_some() && !button.bare =>
+            {
+                Some(Item::Button(button.clone().icon_only()))
+            }
+            Item::Custom {
+                short: Some(short),
+                menu,
+                ..
+            } => Some(Item::Custom {
+                draw: short.clone(),
+                short: None,
+                menu: menu.clone(),
+            }),
+            _ => None,
+        }
+    }
+
     /// The lines it has in the menu, if it can move there.
     fn entries(&self) -> Vec<MenuLine> {
         match self {
@@ -373,7 +414,28 @@ impl ActionBar {
         draw: impl Fn(&mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         let draw: Draw = Rc::new(draw);
-        self.items.push(Item::Custom { draw, menu });
+        self.items.push(Item::Custom {
+            draw,
+            short: None,
+            menu,
+        });
+        self
+    }
+
+    /// Like `custom`, for what has an icon and a text: `draw` is told whether
+    /// there is room for the text.
+    pub fn custom_short(
+        mut self,
+        menu: MenuLine,
+        draw: impl Fn(bool, &mut Window, &mut App) -> AnyElement + 'static,
+    ) -> Self {
+        let draw = Rc::new(draw);
+        let short = draw.clone();
+        self.items.push(Item::Custom {
+            draw: Rc::new(move |window, cx| draw(true, window, cx)),
+            short: Some(Rc::new(move |window, cx| short(false, window, cx))),
+            menu: vec![menu],
+        });
         self
     }
 
@@ -389,6 +451,17 @@ impl ActionBar {
         self
     }
 
+    /// A thin line between two groups of buttons.
+    pub fn divider(self) -> Self {
+        self.custom(None, |_, cx| {
+            div()
+                .w(px(1.))
+                .h(px(18.))
+                .bg(cx.theme().border)
+                .into_any_element()
+        })
+    }
+
     /// Takes the room that is left: what follows is at the end of the bar.
     pub fn spacer(mut self) -> Self {
         self.items.push(Item::Spacer);
@@ -401,6 +474,9 @@ struct Fit {
     room: Pixels,
     /// How wide each item is by itself, without the search field.
     widths: Vec<Pixels>,
+    /// How wide each item with a short form is in full, and in short, one after
+    /// the other.
+    forms: Vec<Pixels>,
     /// The search field was asked for and takes the room.
     expanded: bool,
 }
@@ -455,13 +531,76 @@ pub fn plan(room: f32, gap: f32, widths: &[f32], search: bool, expanded: bool) -
     }
 }
 
+/// How many of the items with a short form keep their text, so that everything
+/// fits in `room`; `widths` gets the widths that go with it. `forms`: where
+/// each is in `widths`, and how wide it is with its text and without.
+fn keep_text(
+    room: f32,
+    gap: f32,
+    widths: &mut [f32],
+    forms: &[(usize, f32, f32)],
+    search: bool,
+) -> usize {
+    let mut kept = forms.len();
+    loop {
+        for (n, (at, text, icon)) in forms.iter().enumerate() {
+            widths[*at] = if n < kept { *text } else { *icon };
+        }
+        let plan = plan(room, gap, widths, search, false);
+        if kept == 0 || (plan.shown == widths.len() && plan.search != Mode::Button) {
+            return kept;
+        }
+        kept -= 1;
+    }
+}
+
 impl RenderOnce for ActionBar {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let fit = window.use_keyed_state(self.id.clone(), cx, |_, _| Fit::default());
-        let (room, widths, expanded) = {
+        let (room, widths, forms, expanded) = {
             let fit = fit.read(cx);
-            (fit.room, fit.widths.clone(), fit.expanded)
+            (
+                fit.room,
+                fit.widths.clone(),
+                fit.forms.clone(),
+                fit.expanded,
+            )
         };
+        let (gap, text) = match self.size {
+            Size::XSmall | Size::Small => (px(4.), true),
+            _ => (px(8.), false),
+        };
+        let mut widths: Vec<f32> = widths.iter().map(|w| f32::from(*w)).collect();
+        // Where each is among the items but the search, and its two forms.
+        let shrinking: Vec<(usize, Item, Item)> = self
+            .items
+            .iter()
+            .filter(|item| !matches!(item, Item::Search(_)))
+            .enumerate()
+            .filter_map(|(at, item)| Some((at, item.clone(), item.short()?)))
+            .collect();
+        let searches = self
+            .items
+            .iter()
+            .any(|item| matches!(item, Item::Search(_)));
+        let count = self.items.len() - usize::from(searches);
+        let measured = widths.len() == count && forms.len() == 2 * shrinking.len() && room > px(0.);
+        if measured {
+            let forms: Vec<(usize, f32, f32)> = shrinking
+                .iter()
+                .zip(forms.as_chunks::<2>().0)
+                .map(|((at, ..), form)| (*at, form[0].into(), form[1].into()))
+                .collect();
+            let (room, gap) = (f32::from(room), f32::from(gap));
+            let kept = keep_text(room, gap, &mut widths, &forms, searches);
+            let shorts = self.items.iter_mut().filter_map(|item| {
+                let short = item.short()?;
+                Some((item, short))
+            });
+            for (item, short) in shorts.skip(kept) {
+                *item = short;
+            }
+        }
         let field = self.items.iter().find_map(|item| match item {
             Item::Search(field) => Some(field.clone()),
             _ => None,
@@ -471,13 +610,7 @@ impl RenderOnce for ActionBar {
             .iter()
             .filter(|item| !matches!(item, Item::Search(_)))
             .collect();
-        let (gap, text) = match self.size {
-            Size::XSmall | Size::Small => (px(4.), true),
-            _ => (px(8.), false),
-        };
-        let measured = widths.len() == others.len() && room > px(0.);
         let plan = if measured {
-            let widths: Vec<f32> = widths.iter().map(|w| f32::from(*w)).collect();
             plan(
                 f32::from(room),
                 f32::from(gap),
@@ -549,6 +682,35 @@ impl RenderOnce for ActionBar {
                 let widths = children.iter().map(|b| b.size.width).collect();
                 measure(hidden_at, widths, cx);
             });
+        // Both forms are always measured, so that neither has to be guessed.
+        // Ids of their own keep what they remember, as an open menu, apart from
+        // the bar.
+        let forms = (!shrinking.is_empty()).then(|| {
+            let fit = fit.clone();
+            let items = shrinking.iter().flat_map(|(_, full, short)| [full, short]);
+            h_flex()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_0()
+                .overflow_hidden()
+                .invisible()
+                .children(items.enumerate().map(|(n, item)| {
+                    div()
+                        .id(name("form", n))
+                        .flex_shrink_0()
+                        .child(item.element(true, size, window, cx))
+                }))
+                .on_children_prepainted(move |children, _, cx| {
+                    let forms: Vec<Pixels> = children.iter().map(|b| b.size.width).collect();
+                    fit.update(cx, |fit, cx| {
+                        if fit.forms != forms {
+                            fit.forms = forms;
+                            cx.notify();
+                        }
+                    });
+                })
+        });
         let sized = fit.clone();
         let room_probe = gpui_kit::canvas(
             move |bounds, _, cx| {
@@ -575,7 +737,8 @@ impl RenderOnce for ActionBar {
             .items_center()
             .when(text, |row| row.text_sm())
             .child(room_probe)
-            .child(probe);
+            .child(probe)
+            .children(forms);
 
         let mut at = 0;
         let mut hidden: Vec<Moved> = Vec::new();
@@ -713,7 +876,7 @@ impl RenderOnce for ActionBar {
 
 #[cfg(test)]
 mod tests {
-    use super::{MORE, Mode, Plan, SEARCH, SEARCH_BUTTON, plan};
+    use super::{MORE, Mode, Plan, SEARCH, SEARCH_BUTTON, keep_text, plan};
 
     const GAP: f32 = 4.;
 
@@ -753,5 +916,22 @@ mod tests {
             search: Mode::None,
         };
         assert_eq!(plan(100., GAP, &widths, false, true), none);
+    }
+
+    #[test]
+    fn text_gives_way_before_a_button_does() {
+        // A picker, and two buttons that may shrink.
+        let forms = [(1, 120., 24.), (2, 90., 24.)];
+        let keeps = |room: f32| {
+            let mut widths = [150., 0., 0.];
+            let kept = keep_text(room, GAP, &mut widths, &forms, false);
+            (kept, widths, plan(room, GAP, &widths, false, false).shown)
+        };
+        let gaps = 3. * GAP;
+        assert_eq!(keeps(360. + gaps), (2, [150., 120., 90.], 3));
+        assert_eq!(keeps(359. + gaps), (1, [150., 120., 24.], 3));
+        assert_eq!(keeps(293. + gaps), (0, [150., 24., 24.], 3));
+        // Only when the icons do not fit either is there something in the menu.
+        assert_eq!(keeps(197. + gaps), (0, [150., 24., 24.], 1));
     }
 }

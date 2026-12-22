@@ -1,7 +1,7 @@
 //! The pages of a repository tab besides the changes: history with its graph,
 //! branches, tags and stashes.
 
-use crate::view::bar::{ActionBar, Btn, SearchField, click};
+use crate::view::bar::{ActionBar, Btn, Click, click};
 use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
 use crate::view::style::clickable;
@@ -16,10 +16,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{EditorState, Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::pagination::Pagination;
 use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use keel_git::{
@@ -49,6 +49,10 @@ pub(super) use tip::CommitTip;
 
 const ROW_HEIGHT: f32 = 24.;
 const LANE: f32 = 14.;
+/// The widest the filter of the history gets, and what it needs with the search
+/// button and the gaps.
+const FILTER: f32 = 200.;
+const TOOLS: f32 = FILTER + 48.;
 /// Commits on one page of the history.
 pub(super) const PAGE: usize = 500;
 
@@ -123,6 +127,15 @@ pub(super) struct Kept {
     svg_as_text: bool,
 }
 
+/// What the row of the tabs has no room for.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct TabRoom {
+    /// The filter of the history shows its icon only.
+    compact: bool,
+    /// Some tabs are out of view, so a menu offers all.
+    hidden: bool,
+}
+
 #[derive(Clone, Copy)]
 enum CommitAction {
     CherryPick,
@@ -137,7 +150,7 @@ pub struct History {
     kept: HashMap<Page, Kept>,
     search: Entity<InputState>,
     /// Refs shown in the graph; all if empty.
-    shown: BTreeSet<String>,
+    pub(super) shown: BTreeSet<String>,
     limit: usize,
     /// The page of the history on display, from 0.
     commit_page: usize,
@@ -150,6 +163,12 @@ pub struct History {
     pub(in crate::view::repo) show_message: bool,
     /// Release notes of the hosting service by tag, once asked.
     pub hosted: Option<Result<BTreeMap<String, ReleaseText>, String>>,
+    /// The row of a page that its bar acts on.
+    chosen: HashMap<Page, String>,
+    /// The search takes the place of its button.
+    searching: bool,
+    tabs: ScrollHandle,
+    tab_room: TabRoom,
     /// The tag shown beside the list.
     pub(super) tag: Option<(String, Release)>,
     /// Its notes (0) or its commits (1).
@@ -179,6 +198,10 @@ impl History {
             folded: false,
             show_message: false,
             hosted: None,
+            chosen: HashMap::new(),
+            searching: false,
+            tabs: ScrollHandle::new(),
+            tab_room: TabRoom::default(),
             tag: None,
             release_tab: 0,
             ask: None,
@@ -256,7 +279,7 @@ impl History {
 }
 
 /// The label of a ref, in the colour of its kind.
-fn tag_chip(name: String, shade: Tone, cx: &App) -> Div {
+pub(super) fn tag_chip(name: String, shade: Tone, cx: &App) -> Div {
     let color = tone(shade, cx);
     div()
         .flex_shrink_0()
@@ -444,27 +467,26 @@ impl RepoView {
     }
 
     /// Folds the list away to give the opened commit the whole height.
-    fn fold_button(&self, cx: &mut Context<Self>) -> Option<Btn> {
-        self.history.opened.as_ref()?;
+    fn fold_button(&self, cx: &mut Context<Self>) -> Button {
         let label = match self.history.folded {
             true => t!("show_list"),
             false => t!("hide_list"),
         };
-        Some(
-            Btn::new(
-                "fold",
-                click(cx, |this, _, cx| {
-                    this.history.folded = !this.history.folded;
-                    cx.notify();
-                }),
-            )
-            .text(label.to_string())
-            .icon(icon(if self.history.folded {
-                Lucide::ChevronsDown
-            } else {
-                Lucide::ChevronsUp
-            })),
+        Btn::new(
+            "fold",
+            click(cx, |this, _, cx| {
+                this.history.folded = !this.history.folded;
+                cx.notify();
+            }),
         )
+        .text(label.to_string())
+        .icon(icon(if self.history.folded {
+            Lucide::ChevronsDown
+        } else {
+            Lucide::ChevronsUp
+        }))
+        .ghost()
+        .build("fold".into(), Size::Small)
     }
 
     fn folded(&self) -> bool {
@@ -604,9 +626,39 @@ impl RepoView {
             .position(|page| *page == self.history.page)
             .unwrap_or_default();
         let labels = self.page_labels();
-        TabBar::new("pages")
+        let room = self.history.tab_room;
+        let all = room.hidden.then(|| {
+            let (view, labels) = (cx.entity(), labels.clone());
+            clickable("all-pages")
+                .ghost()
+                .icon(icon(Lucide::ChevronDown))
+                .tooltip(t!("all_pages").to_string())
+                .accessibility_label(t!("all_pages").to_string())
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (index, label) in labels.iter().enumerate() {
+                        let view = view.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label.clone())
+                                .checked(index == selected)
+                                .on_click(move |_, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        if let Some(page) = this.pages().get(index) {
+                                            this.history.tabs.scroll_to_item(index);
+                                            this.show_page(*page, cx);
+                                        }
+                                    })
+                                }),
+                        );
+                    }
+                    menu
+                })
+        });
+        let last = labels.len().saturating_sub(1);
+        let tabs = TabBar::new("pages")
             .segmented()
-            .w_full()
+            .flex_1()
+            .min_w_0()
+            .track_scroll(&self.history.tabs)
             .selected_index(selected)
             .on_click(cx.listener(|this, index: &usize, _, cx| {
                 if let Some(page) = this.pages().get(*index) {
@@ -614,7 +666,6 @@ impl RepoView {
                 }
             }))
             .children(labels.into_iter().enumerate().map(|(index, label)| {
-                let label = label.to_string();
                 Tab::new()
                     .cursor_pointer()
                     .aria_label(label.clone())
@@ -625,7 +676,43 @@ impl RepoView {
                         None,
                         cx,
                     ))
-            }))
+            }));
+        let (view, handle) = (cx.entity(), self.history.tabs.clone());
+        // Drawn after the tabs, so that it sees where they ended up.
+        let probe = gpui_kit::canvas(
+            move |bounds, _, cx| {
+                let ends = (handle.bounds_for_item(0), handle.bounds_for_item(last));
+                let (Some(first), Some(last)) = ends else {
+                    return;
+                };
+                // The tabs are as wide in either state, so this cannot flip.
+                let wide = last.right() - first.left();
+                let found = TabRoom {
+                    compact: wide + px(TOOLS) > bounds.size.width,
+                    hidden: handle.max_offset().x > px(0.),
+                };
+                if found != room {
+                    cx.defer(move |cx| {
+                        view.update(cx, |this, cx| {
+                            this.history.tab_room = found;
+                            cx.notify();
+                        })
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        h_flex()
+            .debug_selector(|| "page-bar".into())
+            .relative()
+            .w_full()
+            .gap_2()
+            .child(tabs)
+            .children(all)
+            .children((self.history.page == Page::History).then(|| self.history_tools(cx)))
+            .child(probe)
     }
 
     /// Labels of the refs pointing at a commit, each with the colour of its kind.
@@ -876,8 +963,34 @@ impl RepoView {
         )
     }
 
-    /// Message, files and the diff of the opened commit or stash.
+    /// Message, files and the diff of the opened commit.
     fn opened(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let files = self.opened_files(cx)?;
+        if self.history.opened.as_ref()?.loading {
+            return Some(files);
+        }
+        let diff = panel(cx)
+            .size_full()
+            .gap_2()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(self.viewer_bar(cx)))
+                    .child(self.fold_button(cx)),
+            )
+            .child(div().flex_1().min_h_0().child(self.viewer(cx)));
+        Some(div().size_full().child(split(
+            "revision",
+            Axis::Horizontal,
+            LIST_WIDTH,
+            Some(files.into_any_element()),
+            diff,
+            cx,
+        )))
+    }
+
+    /// Message or files of the opened commit or stash.
+    fn opened_files(&self, cx: &mut Context<Self>) -> Option<Div> {
         let opened = self.history.opened.as_ref()?;
         if opened.loading {
             let waiting = waiting(t!("loading_commit"), cx);
@@ -924,7 +1037,7 @@ impl RepoView {
                     .label(t!("page_files").to_string()),
             );
         let commit = panel(cx).size_full().gap_2();
-        let commit = if self.history.show_message {
+        Some(if self.history.show_message {
             // By commit, so that each starts at its top.
             let id = format!("commit-message-{}", opened.oid);
             commit.child(h_flex().child(tabs)).child(
@@ -940,27 +1053,14 @@ impl RepoView {
                     h_flex()
                         .justify_between()
                         .child(tabs)
-                        .child(self.view_toggle(true, cx)),
+                        .child(self.view_btn(cx).build("view-toggle".into(), Size::Medium)),
                 )
                 .child(files)
-        };
-        let diff = panel(cx)
-            .size_full()
-            .gap_2()
-            .child(self.viewer_bar(cx))
-            .child(div().flex_1().min_h_0().child(self.viewer(cx)));
-        Some(div().size_full().child(split(
-            "revision",
-            Axis::Horizontal,
-            LIST_WIDTH,
-            Some(commit.into_any_element()),
-            diff,
-            cx,
-        )))
+        })
     }
 
     /// Picks the branches and tags whose commits are shown; none picked is all.
-    fn branch_picker(&self, cx: &mut Context<Self>) -> impl Fn(&mut Window, &mut App) -> AnyElement + use<> {
+    fn branch_picker(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
         let shown = self.history.shown.clone();
         let refs: Vec<(String, String, bool)> = self
@@ -976,65 +1076,109 @@ impl RepoView {
                 .map_or_else(|| t!("all_branches").to_string(), |r| r.1.clone()),
             n => t!("n_branches", n = n).to_string(),
         };
-        move |_, _| {
-            let (view, shown, refs) = (view.clone(), shown.clone(), refs.clone());
-            DropdownButton::new("history-branches")
-                .button(
-                    clickable("history-branches-button")
-                        .icon(icon(Lucide::GitBranch))
-                        .label(label.clone()),
-                )
-                .dropdown_menu(move |mut menu, _, _| {
-                    let all = view.clone();
+        let filtered = !shown.is_empty();
+        let fill = move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+            let all = view.clone();
+            menu = menu.item(
+                PopupMenuItem::new(t!("all_branches").to_string())
+                    .checked(shown.is_empty())
+                    .on_click(move |_, _, cx| {
+                        all.update(cx, |this, cx| {
+                            this.history.shown.clear();
+                            this.history.first_page();
+                            this.refresh(cx);
+                        })
+                    }),
+            );
+            for tags in [false, true] {
+                menu = menu.separator();
+                for (full, name, _) in refs.iter().filter(|r| r.2 == tags) {
+                    let (view, full) = (view.clone(), full.clone());
                     menu = menu.item(
-                        PopupMenuItem::new(t!("all_branches").to_string())
-                            .checked(shown.is_empty())
+                        PopupMenuItem::new(name.clone())
+                            .checked(shown.contains(&full))
                             .on_click(move |_, _, cx| {
-                                all.update(cx, |this, cx| {
-                                    this.history.shown.clear();
+                                view.update(cx, |this, cx| {
+                                    if !this.history.shown.remove(&full) {
+                                        this.history.shown.insert(full.clone());
+                                    }
                                     this.history.first_page();
                                     this.refresh(cx);
                                 })
                             }),
                     );
-                    for tags in [false, true] {
-                        menu = menu.separator();
-                        for (full, name, _) in refs.iter().filter(|r| r.2 == tags) {
-                            let (view, full) = (view.clone(), full.clone());
-                            menu = menu.item(
-                                PopupMenuItem::new(name.clone())
-                                    .checked(shown.contains(&full))
-                                    .on_click(move |_, _, cx| {
-                                        view.update(cx, |this, cx| {
-                                            if !this.history.shown.remove(&full) {
-                                                this.history.shown.insert(full.clone());
-                                            }
-                                            this.history.first_page();
-                                            this.refresh(cx);
-                                        })
-                                    }),
-                            );
-                        }
-                    }
-                    menu
-                })
-                .into_any_element()
+                }
+            }
+            menu
+        };
+        let button = clickable("history-branches-button")
+            .icon(icon(Lucide::GitBranch))
+            .tooltip(label.clone())
+            .accessibility_label(label.clone())
+            .selected(filtered);
+        if compact {
+            return button.dropdown_menu(fill).into_any_element();
         }
+        // A long branch name must not push the tabs away.
+        let name = div().max_w(px(FILTER - 80.)).truncate().child(label);
+        DropdownButton::new("history-branches")
+            .button(button.child(name))
+            .dropdown_menu(fill)
+            .into_any_element()
+    }
+
+    /// What the history shows: its branches, and what is searched for.
+    fn history_tools(&self, cx: &mut Context<Self>) -> Div {
+        let searching = self.history.searching;
+        let label = t!("search_history").to_string();
+        let tools = h_flex()
+            .flex_shrink_0()
+            .gap_1()
+            .child(self.branch_picker(searching || self.history.tab_room.compact, cx));
+        if !searching {
+            return tools.child(
+                clickable("history-search")
+                    .ghost()
+                    .icon(icon(Lucide::Search))
+                    .tooltip(label.clone())
+                    .accessibility_label(label)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.history.searching = true;
+                        this.history
+                            .search
+                            .update(cx, |search, cx| search.focus(window, cx));
+                        cx.notify();
+                    })),
+            );
+        }
+        tools
+            .child(
+                div().w(px(220.)).child(
+                    Input::new(&self.history.search)
+                        .prefix(icon(Lucide::Search))
+                        .aria_label(label),
+                ),
+            )
+            .child(
+                clickable("close-history-search")
+                    .ghost()
+                    .icon(icon(Lucide::X))
+                    .tooltip(t!("close").to_string())
+                    .accessibility_label(t!("close").to_string())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.history.searching = false;
+                        // Nothing may be searched for that is not on display.
+                        this.history
+                            .search
+                            .update(cx, |search, cx| search.set_value("", window, cx));
+                        this.history.first_page();
+                        this.refresh(cx);
+                        cx.notify();
+                    })),
+            )
     }
 
     pub(super) fn history_page(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut bar = ActionBar::new("history-bar")
-            .custom(None, self.branch_picker(cx))
-            .spacer();
-        if let Some(fold) = self.fold_button(cx) {
-            bar = bar.button(fold);
-        }
-        bar = bar.search(SearchField {
-            state: self.history.search.clone(),
-            icon: icon(Lucide::Search),
-            label: t!("search_history").to_string(),
-        });
-
         let mut pager = None;
         let commits = self.state.as_ref().and_then(|state| state.commits.as_ref());
         let list = match commits {
@@ -1080,13 +1224,7 @@ impl RepoView {
             .size_full()
             .child(div().flex_1().min_h_0().overflow_hidden().child(list))
             .children(pager.map(|pager| h_flex().justify_center().pt_1().child(pager)));
-        let body = self.above_opened("history-height", list.into_any_element(), cx);
-        v_flex()
-            .size_full()
-            .gap_2()
-            .child(panel(cx).child(bar))
-            .child(div().flex_1().min_h_0().child(body))
-            .into_any_element()
+        self.above_opened("history-height", list.into_any_element(), cx)
     }
 
     /// `list` above the opened commit, with a divider to drag between them.
@@ -1105,16 +1243,92 @@ impl RepoView {
         }
     }
 
-    fn xsmall(&self, id: impl Into<ElementId>, label: String) -> Button {
-        clickable(id).xsmall().label(label).off_if(self.busy)
-    }
-
-    fn small(&self, id: impl Into<ElementId>, label: String) -> Button {
-        clickable(id).small().label(label).off_if(self.busy)
-    }
-
     fn button(&self, id: impl Into<ElementId>, label: String) -> Button {
         clickable(id).label(label).off_if(self.busy)
+    }
+
+    /// A button of a page's bar that is off while git runs.
+    pub(super) fn act_btn(
+        &self,
+        id: &'static str,
+        glyph: Lucide,
+        text: impl Into<String>,
+        what: Click,
+    ) -> Btn {
+        Btn::new(id, what)
+            .icon(icon(glyph))
+            .text(text)
+            .disabled(self.busy)
+    }
+
+    /// The name of what is shown beside a list, and a line on it; its buttons
+    /// are added.
+    fn heading(&self, title: String, line: String, cx: &App) -> Div {
+        h_flex().gap_2().child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().truncate().font_weight(FontWeight::BOLD).child(title))
+                .child(
+                    div()
+                        .truncate()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(line),
+                ),
+        )
+    }
+
+    /// The row of `page` that its bar acts on.
+    pub(super) fn chosen(&self, page: Page) -> Option<&str> {
+        self.history.chosen.get(&page).map(String::as_str)
+    }
+
+    /// A click on a row: chooses it, or lets go of it.
+    pub(super) fn pick_row(&mut self, page: Page, key: String, cx: &mut Context<Self>) {
+        if self.chosen(page) == Some(key.as_str()) {
+            self.history.chosen.remove(&page);
+        } else {
+            self.history.chosen.insert(page, key);
+        }
+        cx.notify();
+    }
+
+    /// A row that is chosen by a click: a name with its marks, and a line on it.
+    pub(super) fn item_row(
+        &self,
+        id: impl Into<ElementId>,
+        chosen: bool,
+        title: String,
+        after: Vec<Div>,
+        line: Div,
+        cx: &App,
+    ) -> Stateful<Div> {
+        let text = title.clone();
+        v_flex()
+            .id(id)
+            .debug_selector(move || format!("row-{title}"))
+            .w_full()
+            .flex_shrink_0()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .cursor_pointer()
+            .when(chosen, |row| row.bg(cx.theme().accent))
+            .row_hover(chosen, cx)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(text),
+                    )
+                    .children(after),
+            )
+            .child(line.truncate().text_sm())
     }
 }
 

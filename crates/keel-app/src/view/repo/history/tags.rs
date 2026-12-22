@@ -1,9 +1,7 @@
 //! Tags and what their releases hold.
 
 use super::*;
-use crate::view::bar::{ActionBar, Btn, click};
 use crate::view::style::{loading, nothing, waiting};
-use gpui_kit::component::Size;
 
 /// What is loaded for the selected tag.
 #[derive(Default)]
@@ -73,7 +71,6 @@ impl RepoView {
         release: &Release,
         cx: &mut Context<Self>,
     ) -> Div {
-        let muted = cx.theme().muted_foreground;
         let (push, delete) = (tag.name.clone(), tag.name.clone());
         let selected = self.history.release_tab;
         let tabs = TabBar::new("release-tabs")
@@ -101,11 +98,14 @@ impl RepoView {
                             ))
                     }),
             );
-        let header = h_flex()
-            .gap_2()
-            .child(div().font_weight(FontWeight::BOLD).child(tag.name.clone()))
-            .child(div().flex_1())
-            .child(tabs)
+        let line = format!(
+            "{} · {} · {}",
+            tag.author,
+            date(tag.time),
+            tag.oid.chars().take(8).collect::<String>()
+        );
+        let header = self
+            .heading(tag.name.clone(), line, cx)
             .children((!self.remote).then(|| {
                 self.button("push-tag", t!("push").into())
                     .icon(icon(Lucide::ArrowUpFromLine))
@@ -130,12 +130,7 @@ impl RepoView {
             .size_full()
             .gap_2()
             .child(header)
-            .child(div().text_sm().text_color(muted).child(format!(
-                "{} · {} · {}",
-                tag.author,
-                date(tag.time),
-                tag.oid.chars().take(8).collect::<String>()
-            )))
+            .child(h_flex().child(tabs))
             .child(div().flex_1().min_h_0().text_sm().child(body))
     }
 
@@ -266,40 +261,27 @@ impl RepoView {
             .as_ref()
             .is_some_and(|(chosen, _)| *chosen == tag.name);
         let muted = cx.theme().muted_foreground;
-        let line = |text: String| {
-            div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(text)
-        };
-        v_flex()
-            .id(("tag", index))
-            .w_full()
-            // All rows are as tall as the first, so an empty line must count.
-            .h(px(68.))
-            .flex_shrink_0()
-            .px_2()
-            .py_1()
-            .rounded_md()
-            .cursor_pointer()
-            .when(selected, |row| row.bg(cx.theme().accent))
-            .row_hover(selected, cx)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.select_tag(name.clone(), cx);
-            }))
-            .child(line(tag.name.clone()).font_weight(FontWeight::BOLD))
-            .child(line(tag.subject.clone()).text_sm())
-            .child(
-                line(format!(
-                    "{} · {} · {}",
-                    tag.author,
-                    date(tag.time),
-                    tag.oid.chars().take(8).collect::<String>()
-                ))
-                .text_xs()
-                .text_color(muted),
-            )
+        let after = div()
+            .flex_1()
+            .text_right()
+            .whitespace_nowrap()
+            .text_sm()
+            .text_color(muted)
+            .child(date(tag.time));
+        let line = div().text_color(muted).child(tag.subject.clone());
+        self.item_row(
+            ("tag", index),
+            selected,
+            name.clone(),
+            vec![after],
+            line,
+            cx,
+        )
+        // All rows are as tall as the first, so an empty line must count.
+        .h(px(58.))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.select_tag(name.clone(), cx);
+        }))
     }
 
     /// Newest first.
@@ -359,64 +341,43 @@ impl RepoView {
             Some(Err(error)) => error.lines().next().map(str::to_owned),
             _ => None,
         };
-        let asking = self.history.hosted.is_none();
-        let busy = self.busy;
-        let mut bar = ActionBar::new("tag-actions").size(Size::XSmall);
+        let muted = cx.theme().muted_foreground;
+        let status = match failed {
+            Some(error) => Some(div().truncate().text_color(muted).child(error)),
+            None if self.history.hosted.is_none() => Some(loading(t!("loading_releases"))),
+            None => None,
+        };
+        let mut bar = ActionBar::new("tag-actions");
         if !self.remote {
-            bar = bar.button(
-                Btn::new(
-                    "new-tag",
-                    click(cx, |this, window, cx| {
-                        this.ask(Purpose::Tag("HEAD".into()), window, cx);
-                    }),
-                )
-                .icon(icon(Lucide::TagPlus))
-                .text(t!("new_tag").to_string())
-                .disabled(busy),
-            );
+            bar = bar.button(self.act_btn(
+                "new-tag",
+                Lucide::TagPlus,
+                t!("new_tag"),
+                click(cx, |this, window, cx| {
+                    this.ask(Purpose::Tag("HEAD".into()), window, cx);
+                }),
+            ));
         }
-        bar = bar.button(
+        bar = bar.spacer().button(
             Btn::new("releases", click(cx, |this, _, cx| this.load_releases(cx)))
                 .icon(icon(Lucide::RefreshCw))
-                .text(t!("reload_releases").to_string()),
+                .tip(t!("reload_releases"))
+                .ghost(),
         );
-        if asking {
-            let text = t!("loading_releases").to_string();
-            bar = bar.custom(None, move |_, _| {
-                loading(text.clone()).text_sm().into_any_element()
-            });
-        }
-        bar = bar
-            .custom(None, move |_, cx| {
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .children(failed.clone())
-                    .into_any_element()
-            })
-            .spacer();
-        if let Some(fold) = self.fold_button(cx) {
-            bar = bar.button(fold);
-        }
+        let list = panel(cx)
+            .size_full()
+            .gap_2()
+            .child(bar)
+            .children(status.map(|status| status.px_2().text_sm()))
+            .child(rows);
         let tags = split(
             "tags",
             Axis::Horizontal,
             320.,
-            Some(panel(cx).size_full().child(rows).into_any_element()),
+            Some(list.into_any_element()),
             panel(cx).size_full().child(detail),
             cx,
         );
-        let body = self.above_opened("tags-height", tags.into_any_element(), cx);
-        v_flex()
-            .size_full()
-            .gap_2()
-            .child(panel(cx).child(bar))
-            .child(div().flex_1().min_h_0().child(body))
-            .into_any_element()
+        self.above_opened("tags-height", tags.into_any_element(), cx)
     }
 }

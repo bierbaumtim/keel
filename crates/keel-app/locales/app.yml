@@ -413,6 +413,9 @@ tag_here:
 search_history:
   en: "Search messages (or author: path: hash:)"
   de: "Nachrichten suchen (oder author: path: hash:)"
+all_pages:
+  en: 'All tabs'
+  de: 'Alle Tabs'
 all_branches:
   en: "All branches"
   de: "Alle Branches"
@@ -449,6 +452,9 @@ rename:
 delete:
   en: 'Delete'
   de: 'Löschen'
+reflog_hint:
+  en: 'Select an entry to branch from it or to reset to it.'
+  de: 'Einen Eintrag wählen, um davon abzuzweigen oder darauf zurückzusetzen.'
 graph_hint:
   en: 'Ticked refs are the only ones shown in the history.'
   de: 'Angehakte Refs werden als einzige im Verlauf gezeigt.'
@@ -863,6 +869,9 @@ stop:
 restart:
   en: "Restart"
   de: "Neu starten"
+copy:
+  en: "Copy"
+  de: "Kopieren"
 copy_output:
   en: "Copy output"
   de: "Ausgabe kopieren"

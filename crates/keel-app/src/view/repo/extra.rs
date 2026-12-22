@@ -1,12 +1,12 @@
 //! Worktrees, submodules, and what one file went through: history and blame.
 
 use crate::redact;
-use crate::view::style::OffIf as _;
+use crate::view::bar::{ActionBar, Btn, click};
 use crate::view::style::RowHover as _;
 use crate::view::style::clickable;
 use crate::view::style::{Lucide, icon};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
@@ -15,7 +15,7 @@ use gpui_kit::*;
 use keel_git::{Action, Area, BlameLine, Change, Commit, Submodule, SubmoduleState, Worktree};
 use rust_i18n::t;
 
-use super::history::{Page, Purpose, date};
+use super::history::{Page, Purpose, date, tag_chip};
 use super::render::{LIST_WIDTH, letter};
 use super::{Confirm, Content, RepoView, Source, background};
 use crate::view::style::{Tone, kind_color, nothing, panel, split, tone, waiting};
@@ -55,6 +55,11 @@ pub struct Inspect {
     ignoring: bool,
     /// The working tree file to go back to.
     pub(super) back: Option<(PathBuf, Area)>,
+}
+
+/// How a page remembers the chosen folder.
+fn key(path: &Path) -> String {
+    path.display().to_string()
 }
 
 impl RepoView {
@@ -405,162 +410,175 @@ impl RepoView {
         .into_any_element()
     }
 
-    pub(super) fn worktrees_page(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// A new worktree, what can be done with the chosen one, and the cleanup.
+    fn worktree_bar(&self, cx: &mut Context<Self>) -> ActionBar {
         let list = self.worktrees();
-        let main = list.first().map(|tree| tree.path.clone());
+        let mut bar = ActionBar::new("worktree-actions").button(self.act_btn(
+            "new-worktree",
+            Lucide::Plus,
+            t!("new_worktree"),
+            click(cx, |this, window, cx| {
+                this.ask(Purpose::Worktree, window, cx);
+            }),
+        ));
+        let chosen = self.chosen(Page::Worktrees);
         let here = keel_git::normalize(&self.path);
-        let small = |id: &'static str, index: usize, label: String| {
-            clickable((id, index))
-                .xsmall()
-                .label(label)
-                .off_if(self.busy)
-        };
-        let rows = list.iter().enumerate().map(|(index, tree)| {
+        if let Some(tree) = list.iter().find(|tree| Some(&*key(&tree.path)) == chosen)
+            && let Some(main) = list.first().map(|tree| tree.path.clone())
+        {
             let current = tree.path == here;
+            let (open, locked, removed) = (tree.path.clone(), tree.path.clone(), tree.path.clone());
+            let is_locked = tree.locked.is_some();
+            // The main worktree has nothing to offer where it is open.
+            if !(tree.main && (current || tree.prunable)) {
+                bar = bar.divider();
+            }
+            if !current && !tree.prunable {
+                bar = bar.button(
+                    self.act_btn(
+                        "open-tree",
+                        Lucide::FolderOpen,
+                        t!("open"),
+                        click(cx, move |_, _, cx| {
+                            cx.emit(Request::OpenWorktree {
+                                path: open.clone(),
+                                main: main.clone(),
+                            });
+                        }),
+                    )
+                    .primary(),
+                );
+            }
+            if !tree.main {
+                let label = if is_locked { t!("unlock") } else { t!("lock") };
+                bar = bar.button(self.act_btn(
+                    "lock-tree",
+                    Lucide::Lock,
+                    label,
+                    click(cx, move |this, _, cx| {
+                        let path = locked.clone();
+                        this.act(
+                            cx,
+                            move |git, repo| git.lock_worktree(repo, &path, !is_locked),
+                            |_, _, _| {},
+                        );
+                    }),
+                ));
+            }
+            if !tree.main && !current && !tree.prunable {
+                bar = bar.button(self.act_btn(
+                    "remove-tree",
+                    Lucide::Trash,
+                    t!("delete"),
+                    click(cx, move |_, _, cx| {
+                        cx.emit(Request::RemoveWorktree(removed.clone()));
+                    }),
+                ));
+            }
+        }
+        bar.spacer().button(
+            self.act_btn(
+                "prune-worktrees",
+                Lucide::BrushCleaning,
+                t!("prune_worktrees"),
+                click(cx, |this, _, cx| {
+                    this.act(cx, |git, repo| git.prune_worktrees(repo), |_, _, _| {});
+                }),
+            )
+            .ghost()
+            .disabled(self.busy || !list.iter().any(|tree| tree.prunable)),
+        )
+    }
+
+    pub(super) fn worktrees_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let here = keel_git::normalize(&self.path);
+        let rows = self.worktrees().iter().enumerate().map(|(index, tree)| {
             let branch = tree
                 .branch
                 .clone()
                 .unwrap_or_else(|| format!("({})", tree.head.get(..8).unwrap_or(&tree.head)));
-            let mut marks = Vec::new();
-            if tree.main {
-                marks.push((t!("worktree_main"), Tone::Info));
-            }
-            if current {
-                marks.push((t!("worktree_current"), Tone::Good));
-            }
-            if tree.locked.is_some() {
-                marks.push((t!("worktree_locked"), Tone::Warn));
-            }
-            if tree.prunable {
-                marks.push((t!("worktree_missing"), Tone::Bad));
-            }
-            let (open, locked, removed) = (tree.path.clone(), tree.path.clone(), tree.path.clone());
-            let is_locked = tree.locked.is_some();
-            let main = main.clone();
-            h_flex()
-                .gap_2()
-                .py_1()
-                .px_1()
-                .rounded_md()
-                .row_hover(false, cx)
-                .child(div().font_weight(FontWeight::BOLD).child(branch))
-                .children(
-                    marks
-                        .into_iter()
-                        .map(|(text, shade)| {
-                            div().text_color(tone(shade, cx)).child(text.to_string())
-                        })
-                        .collect::<Vec<_>>(),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(tree.path.display().to_string()),
-                )
-                .children((!current && !tree.prunable).then(|| {
-                    small("open-tree", index, t!("open").into())
-                        .icon(icon(Lucide::FolderOpen))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            if let Some(main) = main.clone() {
-                                cx.emit(Request::OpenWorktree {
-                                    path: open.clone(),
-                                    main,
-                                });
-                            }
-                        }))
-                }))
-                .children((!tree.main).then(|| {
-                    let label = if is_locked { t!("unlock") } else { t!("lock") };
-                    small("lock-tree", index, label.into())
-                        .icon(icon(Lucide::Lock))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let path = locked.clone();
-                            this.act(
-                                cx,
-                                move |git, repo| git.lock_worktree(repo, &path, !is_locked),
-                                |_, _, _| {},
-                            );
-                        }))
-                }))
-                .children((!tree.main && !current && !tree.prunable).then(|| {
-                    small("remove-tree", index, t!("delete").into())
-                        .icon(icon(Lucide::Trash))
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(Request::RemoveWorktree(removed.clone()))
-                        }))
+            let marks = [
+                (tree.main, t!("worktree_main"), Tone::Info),
+                (tree.path == here, t!("worktree_current"), Tone::Good),
+                (tree.locked.is_some(), t!("worktree_locked"), Tone::Warn),
+                (tree.prunable, t!("worktree_missing"), Tone::Bad),
+            ]
+            .into_iter()
+            .filter(|(on, ..)| *on)
+            .map(|(_, text, shade)| tag_chip(text.to_string(), shade, cx))
+            .collect();
+            let path = key(&tree.path);
+            let chosen = self.chosen(Page::Worktrees) == Some(&*path);
+            let line = div()
+                .text_color(cx.theme().muted_foreground)
+                .child(path.clone());
+            self.item_row(("worktree", index), chosen, branch, marks, line, cx)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pick_row(Page::Worktrees, path.clone(), cx);
                 }))
         });
-        let actions = h_flex()
-            .gap_2()
-            .child(
-                clickable("new-worktree")
-                    .icon(icon(Lucide::Plus))
-                    .small()
-                    .label(t!("new_worktree").to_string())
-                    .off_if(self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.ask(Purpose::Worktree, window, cx);
-                    })),
-            )
-            .child(
-                clickable("prune-worktrees")
-                    .icon(icon(Lucide::BrushCleaning))
-                    .small()
-                    .label(t!("prune_worktrees").to_string())
-                    .off_if(self.busy || !list.iter().any(|tree| tree.prunable))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.act(cx, |git, repo| git.prune_worktrees(repo), |_, _, _| {});
-                    })),
-            );
+        let rows = rows.collect::<Vec<_>>();
         panel(cx)
             .size_full()
             .gap_2()
-            .child(actions)
+            .child(self.worktree_bar(cx))
             .child(
                 v_flex()
                     .id("worktrees")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .children(rows.collect::<Vec<_>>()),
+                    .children(rows),
             )
             .into_any_element()
     }
 
-    pub(super) fn submodules_page(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The update of all, and the way into the chosen one.
+    fn submodule_bar(&self, cx: &mut Context<Self>) -> ActionBar {
         let list = self.submodules();
-        let rows = list.iter().enumerate().map(|(index, module)| {
+        let bar = ActionBar::new("submodule-actions").button(
+            self.act_btn(
+                "update-submodules",
+                Lucide::RefreshCw,
+                t!("update_submodules"),
+                click(cx, |this, _, cx| this.run(Action::UpdateSubmodules, cx)),
+            )
+            .disabled(self.busy || list.is_empty()),
+        );
+        let chosen = self.chosen(Page::Submodules);
+        let module = list
+            .iter()
+            .filter(|module| module.state != SubmoduleState::Missing)
+            .find(|module| Some(&*key(&module.path)) == chosen);
+        let Some(module) = module else {
+            return bar;
+        };
+        let path = self.path.join(&module.path);
+        bar.divider().button(
+            Btn::new(
+                "open-module",
+                click(cx, move |_, _, cx| {
+                    cx.emit(Request::OpenSubmodule(path.clone()));
+                }),
+            )
+            .icon(icon(Lucide::FolderOpen))
+            .text(t!("open_as_repo")),
+        )
+    }
+
+    pub(super) fn submodules_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.submodules().iter().enumerate().map(|(index, module)| {
             let (state, shade) = match module.state {
                 SubmoduleState::Missing => (t!("submodule_missing"), Tone::Bad),
                 SubmoduleState::Changed => (t!("submodule_changed"), Tone::Warn),
                 SubmoduleState::Clean => (t!("submodule_clean"), Tone::Good),
             };
-            let path = self.path.join(&module.path);
-            h_flex()
-                .gap_2()
-                .py_1()
-                .px_1()
-                .rounded_md()
-                .row_hover(false, cx)
-                .child(module.path.display().to_string())
-                .child(
-                    div()
-                        .flex_1()
-                        .text_color(tone(shade, cx))
-                        .child(state.to_string()),
-                )
-                .children((module.state != SubmoduleState::Missing).then(|| {
-                    clickable(("open-module", index))
-                        .icon(icon(Lucide::FolderOpen))
-                        .xsmall()
-                        .label(t!("open_as_repo").to_string())
-                        .on_click(cx.listener(move |_, _, _, cx| {
-                            cx.emit(Request::OpenSubmodule(path.clone()));
-                        }))
+            let path = key(&module.path);
+            let chosen = self.chosen(Page::Submodules) == Some(&*path);
+            let line = div().text_color(tone(shade, cx)).child(state.to_string());
+            self.item_row(("submodule", index), chosen, path.clone(), vec![], line, cx)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.pick_row(Page::Submodules, path.clone(), cx);
                 }))
         });
         let rows = rows.collect::<Vec<_>>();
@@ -577,18 +595,7 @@ impl RepoView {
         panel(cx)
             .size_full()
             .gap_2()
-            .child(
-                h_flex().child(
-                    clickable("update-submodules")
-                        .icon(icon(Lucide::RefreshCw))
-                        .small()
-                        .label(t!("update_submodules").to_string())
-                        .off_if(self.busy || list.is_empty())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.run(Action::UpdateSubmodules, cx);
-                        })),
-                ),
-            )
+            .child(self.submodule_bar(cx))
             .child(rows)
             .into_any_element()
     }

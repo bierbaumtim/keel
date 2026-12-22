@@ -205,7 +205,7 @@ Protokollversion 1.2. Die Ergänzungen gegenüber 1.0 sind nur optionale Felder 
 
 ### Leisten und Schachtelung
 
-- `action_bar` ist dieselbe Leiste, die Keels eigene Seiten benutzen, und bricht nie um. Ihre Kinder sind `icon_button`, `checkbox`, `text`, `spacer`, `select` und ein `input` mit `prefix`. Das Suchfeld steht immer am hinteren Rand. Passt nicht alles, wird zuerst das Feld zum Knopf (ein Klick macht es so breit wie die Leiste und legt alle Aktionen ins Menü), danach wandern Aktionen von hinten in das „…“-Menü. Ein `select` wird dort zum Untermenü mit seinen Optionen (Name: `label`, sonst die `id`).
+- `action_bar` ist dieselbe Leiste, die Keels eigene Seiten benutzen, und bricht nie um. Ihre Kinder sind `icon_button`, `checkbox`, `text`, `spacer`, `select` und ein `input` mit `prefix`. Das Suchfeld steht immer am hinteren Rand. Passt nicht alles, verlieren zuerst Knöpfe mit Symbol und Text von hinten ihren Text (er bleibt als Tooltip), dann wird das Feld zum Knopf (ein Klick macht es so breit wie die Leiste und legt alle Aktionen ins Menü), danach wandern Aktionen von hinten in das „…“-Menü. Ein `select` wird dort zum Untermenü mit seinen Optionen (Name: `label`, sonst die `id`).
 - `panel().flat(true)` zeichnet kein eigenes Panel, nur den Inhalt. Eine Seite, die Keel schon in einem Panel zeigt (Seite der Übersicht), setzt das, damit Panels nicht ineinander liegen.
 
 ### Komponenten

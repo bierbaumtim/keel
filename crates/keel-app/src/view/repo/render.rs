@@ -165,27 +165,26 @@ impl RepoView {
     }
 
     /// Switches all file lists between tree and list.
-    pub(super) fn view_toggle(&self, text: bool, cx: &Context<Self>) -> Button {
-        let label = if self.as_list {
-            t!("view_tree")
-        } else {
-            t!("view_list")
+    pub(super) fn view_btn(&self, cx: &mut Context<Self>) -> Btn {
+        let (label, glyph) = match self.as_list {
+            true => (t!("view_tree"), Lucide::ListTree),
+            false => (t!("view_list"), Lucide::List),
         };
-        clickable("view-toggle")
-            .xsmall()
-            .ghost()
-            .tooltip(label.to_string())
-            .when(text, |button| button.label(label.to_string()))
-            .icon(icon(if self.as_list {
-                Lucide::ListTree
-            } else {
-                Lucide::List
-            }))
-            .on_click(cx.listener(|this, _, _, cx| {
+        Btn::new(
+            "view-toggle",
+            click(cx, |this, _, cx| {
                 this.as_list = !this.as_list;
                 cx.emit(ListMode(this.as_list));
                 cx.notify();
-            }))
+            }),
+        )
+        .icon(icon(glyph))
+        .text(label)
+        .ghost()
+    }
+
+    pub(super) fn view_toggle(&self, cx: &mut Context<Self>) -> Button {
+        self.view_btn(cx).build("view-toggle".into(), Size::XSmall)
     }
 
     fn top_bar(&self, cx: &mut Context<Self>) -> ActionBar {
@@ -335,13 +334,15 @@ impl RepoView {
             t!("open_folder")
         };
         bar.button(fetch)
-            .custom(Some(pull_menu), move |_, _| {
+            .custom_short(pull_menu, move |text, _, _| {
                 Badge::new()
                     .count(behind as usize)
-                    .child(Self::pull_button(&view, default, busy))
+                    .child(Self::pull_button(&view, default, busy, text))
                     .into_any_element()
             })
-            .custom(Some(push_menu), move |_, _| {
+            .custom_short(push_menu, move |text, _, _| {
+                let push = push.clone();
+                let push = if text { push } else { push.icon_only() };
                 Badge::new()
                     .count(ahead as usize)
                     .child(push.build("repo-push".into(), Size::Small))
@@ -375,7 +376,12 @@ impl RepoView {
     }
 
     /// Pull with the default mode; the arrow offers each mode once.
-    fn pull_button(view: &Entity<Self>, default: PullMode, busy: bool) -> DropdownButton {
+    fn pull_button(
+        view: &Entity<Self>,
+        default: PullMode,
+        busy: bool,
+        text: bool,
+    ) -> DropdownButton {
         let (pull, modes) = (view.clone(), view.clone());
         DropdownButton::new("repo-pull-menu")
             .small()
@@ -383,7 +389,9 @@ impl RepoView {
             .button(
                 clickable("repo-pull")
                     .icon(icon(Lucide::ArrowDownToLine))
-                    .label(t!("pull").to_string())
+                    .tooltip(t!("pull").to_string())
+                    .accessibility_label(t!("pull").to_string())
+                    .when(text, |button| button.label(t!("pull").to_string()))
                     .on_click(move |_, _, cx| {
                         pull.update(cx, |this, cx| {
                             let mode = this.pull_mode;
@@ -1176,7 +1184,7 @@ impl RepoView {
         };
         let changed = panel(cx)
             .size_full()
-            .child(h_flex().justify_end().child(self.view_toggle(true, cx)))
+            .child(h_flex().justify_end().child(self.view_toggle(cx)))
             .child(list);
         // Like `split`, but it is the lower pane that keeps its height.
         let height = cx

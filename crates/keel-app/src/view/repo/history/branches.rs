@@ -28,8 +28,7 @@ impl RepoView {
         index: usize,
         reference: &Reference,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let local = reference.kind == RefKind::Branch;
+    ) -> Stateful<Div> {
         let (track, shade) = match reference.track.as_str() {
             ">" => ("↑", Tone::Good),
             "<" => ("↓", Tone::Bad),
@@ -41,34 +40,34 @@ impl RepoView {
             .as_ref()
             .map(|upstream| format!("→ {upstream}"))
             .unwrap_or_default();
-        // `origin/x` is switched to as `x`, which then tracks it.
-        let target = if local {
-            reference.name.clone()
-        } else {
-            reference
-                .name
-                .split_once('/')
-                .map_or(reference.name.clone(), |(_, name)| name.to_owned())
-        };
-        let full = reference.full.clone();
-        let (rename, up, delete, start) = (
-            reference.name.clone(),
-            reference.name.clone(),
-            reference.name.clone(),
-            reference.full.clone(),
-        );
+        let (full, name) = (reference.full.clone(), reference.full.clone());
+        let selected = self
+            .selected_branch()
+            .is_some_and(|chosen| chosen.full == reference.full);
         h_flex()
+            .id(("branch", index))
+            .debug_selector(|| format!("branch-row-{}", reference.name))
             .w_full()
             .h(px(32.))
             .px_1()
             .rounded_md()
-            .row_hover(false, cx)
+            .when(selected, |row| row.bg(cx.theme().accent))
+            .row_hover(selected, cx)
+            // A cache of a remote repository is only read.
+            .when(!self.remote, |row| {
+                row.cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pick_row(Page::Branches, name.clone(), cx);
+                    }))
+            })
             .gap_2()
             .child(
                 Checkbox::new(("in-graph", index))
                     .cursor_pointer()
                     .checked(self.history.shown.contains(&reference.full))
                     .on_click(cx.listener(move |this, checked, _, cx| {
+                        // Ticking does not select the row.
+                        cx.stop_propagation();
                         if *checked {
                             this.history.shown.insert(full.clone());
                         } else {
@@ -99,59 +98,115 @@ impl RepoView {
                     .text_color(cx.theme().muted_foreground)
                     .child(format!("{} · {}", reference.author, age(reference.time))),
             )
-            .children((!reference.head && !self.remote).then(|| {
-                let (full, name) = (reference.full.clone(), reference.name.clone());
-                self.xsmall(("merge", index), "Merge…".into())
-                    .icon(icon(Lucide::GitMerge))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_merge(full.clone(), name.clone(), cx);
-                    }))
-            }))
-            .children((!reference.head && !self.remote).then(|| {
-                let (full, name) = (reference.full.clone(), reference.name.clone());
-                self.xsmall(("rebase", index), "Rebase".into())
-                    .icon(icon(Lucide::GitCompareArrows))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.confirm = Some(Confirm::Rebase(full.clone(), name.clone()));
-                        cx.notify();
-                    }))
-            }))
-            .children((!reference.head && !self.remote).then(|| {
-                self.xsmall(("switch", index), t!("switch").into())
-                    .icon(icon(Lucide::GitBranch))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+    }
+
+    /// The branch the bar acts on, while it exists.
+    pub(in crate::view::repo) fn selected_branch(&self) -> Option<&Reference> {
+        let full = self.chosen(Page::Branches)?;
+        self.refs().iter().find(|reference| reference.full == full)
+    }
+
+    /// A new branch, and what can be done with the selected one.
+    fn branch_bar(&self, cx: &mut Context<Self>) -> ActionBar {
+        let mut bar = ActionBar::new("branch-actions");
+        if !self.remote {
+            bar = bar.button(self.act_btn(
+                "new-branch",
+                Lucide::GitBranchPlus,
+                t!("new_branch"),
+                click(cx, |this, window, cx| {
+                    this.ask(Purpose::Branch("HEAD".into()), window, cx);
+                }),
+            ));
+        }
+        let Some(branch) = self.selected_branch().filter(|_| !self.remote).cloned() else {
+            return bar.custom(None, |_, cx| {
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!("graph_hint").to_string())
+                    .into_any_element()
+            });
+        };
+        let local = branch.kind == RefKind::Branch;
+        let (full, name) = (branch.full, branch.name);
+        bar = bar.divider();
+        if !branch.head {
+            // `origin/x` is switched to as `x`, which then tracks it.
+            let target = match name.split_once('/') {
+                Some((_, rest)) if !local => rest.to_owned(),
+                _ => name.clone(),
+            };
+            let (merged, merged_name) = (full.clone(), name.clone());
+            let (base, base_name) = (full.clone(), name.clone());
+            bar = bar
+                .button(self.act_btn(
+                    "switch",
+                    Lucide::GitBranch,
+                    t!("switch"),
+                    click(cx, move |this, _, cx| {
                         this.run(Action::Switch(target.clone()), cx);
-                    }))
-            }))
-            .children((!self.remote).then(|| {
-                self.xsmall(("branch-from", index), t!("new_from_here").into())
-                    .icon(icon(Lucide::GitBranchPlus))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.ask(Purpose::Branch(start.clone()), window, cx);
-                    }))
-            }))
-            .children((local && !self.remote).then(|| {
-                self.xsmall(("rename", index), t!("rename").into())
-                    .icon(icon(Lucide::Pencil))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.ask(Purpose::Rename(rename.clone()), window, cx);
-                    }))
-            }))
-            .children((local && !self.remote).then(|| {
-                self.xsmall(("upstream", index), "Upstream".into())
-                    .icon(icon(Lucide::Link))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.ask(Purpose::Upstream(up.clone()), window, cx);
-                    }))
-            }))
-            .children((local && !reference.head && !self.remote).then(|| {
-                self.xsmall(("delete", index), t!("delete").into())
-                    .icon(icon(Lucide::Trash))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.confirm = Some(Confirm::DeleteBranch(delete.clone(), false));
+                    }),
+                ))
+                .button(self.act_btn(
+                    "merge",
+                    Lucide::GitMerge,
+                    "Merge…",
+                    click(cx, move |this, _, cx| {
+                        this.open_merge(merged.clone(), merged_name.clone(), cx);
+                    }),
+                ))
+                .button(self.act_btn(
+                    "rebase",
+                    Lucide::GitCompareArrows,
+                    "Rebase",
+                    click(cx, move |this, _, cx| {
+                        this.confirm = Some(Confirm::Rebase(base.clone(), base_name.clone()));
                         cx.notify();
-                    }))
-            }))
+                    }),
+                ));
+        }
+        bar = bar.button(self.act_btn(
+            "branch-from",
+            Lucide::GitBranchPlus,
+            t!("new_from_here"),
+            click(cx, move |this, window, cx| {
+                this.ask(Purpose::Branch(full.clone()), window, cx);
+            }),
+        ));
+        if !local {
+            return bar;
+        }
+        let (rename, upstream) = (name.clone(), name.clone());
+        bar = bar
+            .button(self.act_btn(
+                "rename",
+                Lucide::Pencil,
+                t!("rename"),
+                click(cx, move |this, window, cx| {
+                    this.ask(Purpose::Rename(rename.clone()), window, cx);
+                }),
+            ))
+            .button(self.act_btn(
+                "upstream",
+                Lucide::Link,
+                "Upstream",
+                click(cx, move |this, window, cx| {
+                    this.ask(Purpose::Upstream(upstream.clone()), window, cx);
+                }),
+            ));
+        if branch.head {
+            return bar;
+        }
+        bar.button(self.act_btn(
+            "delete",
+            Lucide::Trash,
+            t!("delete"),
+            click(cx, move |this, _, cx| {
+                this.confirm = Some(Confirm::DeleteBranch(name.clone(), false));
+                cx.notify();
+            }),
+        ))
     }
 
     pub(in crate::view::repo) fn branches_page(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -187,23 +242,7 @@ impl RepoView {
         v_flex()
             .size_full()
             .gap_2()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .children((!self.remote).then(|| {
-                        self.xsmall("new-branch", t!("new_branch").into())
-                            .icon(icon(Lucide::GitBranchPlus))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.ask(Purpose::Branch("HEAD".into()), window, cx);
-                            }))
-                    }))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(t!("graph_hint").to_string()),
-                    ),
-            )
+            .child(self.branch_bar(cx))
             .child(rows)
             .into_any_element()
     }
@@ -213,6 +252,53 @@ impl RepoView {
             .as_ref()
             .and_then(|state| state.remotes.as_deref().ok())
             .unwrap_or_default()
+    }
+
+    /// A new remote, and what can be done with the chosen one.
+    fn remote_bar(&self, cx: &mut Context<Self>) -> ActionBar {
+        let bar = ActionBar::new("remote-actions").button(self.act_btn(
+            "new-remote",
+            Lucide::Plus,
+            t!("new_remote"),
+            click(cx, |this, window, cx| {
+                this.ask(Purpose::AddRemote, window, cx);
+            }),
+        ));
+        let chosen = self.chosen(Page::Remotes);
+        let Some(remote) = self.remotes().iter().find(|r| Some(&*r.name) == chosen) else {
+            return bar;
+        };
+        let (rename, url, removed) = (
+            remote.name.clone(),
+            remote.name.clone(),
+            remote.name.clone(),
+        );
+        bar.divider()
+            .button(self.act_btn(
+                "rename-remote",
+                Lucide::Pencil,
+                t!("rename"),
+                click(cx, move |this, window, cx| {
+                    this.ask(Purpose::RenameRemote(rename.clone()), window, cx);
+                }),
+            ))
+            .button(self.act_btn(
+                "remote-url",
+                Lucide::Link,
+                t!("change_url"),
+                click(cx, move |this, window, cx| {
+                    this.ask(Purpose::RemoteUrl(url.clone()), window, cx);
+                }),
+            ))
+            .button(self.act_btn(
+                "remove-remote",
+                Lucide::Trash,
+                t!("delete"),
+                click(cx, move |this, _, cx| {
+                    this.confirm = Some(Confirm::RemoveRemote(removed.clone()));
+                    cx.notify();
+                }),
+            ))
     }
 
     pub(in crate::view::repo) fn remotes_page(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -225,49 +311,13 @@ impl RepoView {
                     Some(push) => format!("{}  ·  Push: {push}", remote.url),
                     None => remote.url.clone(),
                 };
-                let (rename, url, removed) = (
-                    remote.name.clone(),
-                    remote.name.clone(),
-                    remote.name.clone(),
-                );
-                h_flex()
-                    .gap_2()
-                    .py_1()
-                    .px_1()
-                    .rounded_md()
-                    .row_hover(false, cx)
-                    .child(remote.name.clone())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(address),
-                    )
-                    .child(
-                        self.xsmall(("rename-remote", index), t!("rename").into())
-                            .icon(icon(Lucide::Pencil))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.ask(Purpose::RenameRemote(rename.clone()), window, cx);
-                            })),
-                    )
-                    .child(
-                        self.xsmall(("remote-url", index), t!("change_url").into())
-                            .icon(icon(Lucide::Link))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.ask(Purpose::RemoteUrl(url.clone()), window, cx);
-                            })),
-                    )
-                    .child(
-                        self.xsmall(("remove-remote", index), t!("delete").into())
-                            .icon(icon(Lucide::Trash))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm = Some(Confirm::RemoveRemote(removed.clone()));
-                                cx.notify();
-                            })),
-                    )
+                let name = remote.name.clone();
+                let chosen = self.chosen(Page::Remotes) == Some(&*name);
+                let line = div().text_color(cx.theme().muted_foreground).child(address);
+                self.item_row(("remote", index), chosen, name.clone(), vec![], line, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.pick_row(Page::Remotes, name.clone(), cx);
+                    }))
             })
             .collect::<Vec<_>>();
         let rows = match rows.is_empty() {
@@ -283,15 +333,7 @@ impl RepoView {
         v_flex()
             .size_full()
             .gap_2()
-            .child(
-                h_flex().child(
-                    self.xsmall("new-remote", t!("new_remote").into())
-                        .icon(icon(Lucide::Plus))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.ask(Purpose::AddRemote, window, cx);
-                        })),
-                ),
-            )
+            .child(self.remote_bar(cx))
             .child(rows)
             .into_any_element()
     }
