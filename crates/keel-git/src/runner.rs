@@ -11,6 +11,7 @@ use std::time::Duration;
 use crate::askpass::{Asker, Server};
 use crate::gpg;
 use crate::process;
+use crate::program;
 
 pub const MIN_VERSION: (u32, u32) = (2, 38);
 
@@ -116,6 +117,8 @@ pub struct Git {
     cache: bool,
     /// Shared by all clones.
     pub(crate) avatars: crate::avatar::Avatars,
+    /// Shared by all clones.
+    pub(crate) gitlinks: Arc<crate::guard::Gitlinks>,
 }
 
 #[derive(Default)]
@@ -349,7 +352,7 @@ impl Git {
     }
 
     fn command(&self, repo: Option<&Path>, args: &[impl AsRef<OsStr>]) -> Command {
-        let mut command = Command::new("git");
+        let mut command = Command::new(program::git());
         command.envs(self.env.iter().map(|(name, value)| (name, value)));
         command
             .env("GIT_TERMINAL_PROMPT", "0")

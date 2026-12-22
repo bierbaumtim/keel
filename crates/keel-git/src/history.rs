@@ -2,8 +2,10 @@
 
 use std::ffi::OsString;
 use std::path::Path;
+use std::thread;
 
 use crate::actions::NO_RECURSE;
+use crate::pool::joined;
 use crate::runner::redact;
 use crate::work::{Change, DIFF, args, parse_name_status, said};
 
@@ -494,18 +496,24 @@ impl crate::Git {
                 .trim_end()
                 .to_owned())
         };
-        text(&["remote"])?
-            .lines()
-            .map(|name| {
-                let url = text(&["remote", "get-url", "--end-of-options", name])?;
-                let push = text(&["remote", "get-url", "--push", "--end-of-options", name])?;
-                Ok(Remote {
-                    name: name.to_owned(),
-                    push_url: (push != url).then(|| redact(&push)),
-                    url: redact(&url),
-                })
+        let remote = |name: &str| -> Result<Remote> {
+            let url = text(&["remote", "get-url", "--end-of-options", name])?;
+            let push = text(&["remote", "get-url", "--push", "--end-of-options", name])?;
+            Ok(Remote {
+                name: name.to_owned(),
+                push_url: (push != url).then(|| redact(&push)),
+                url: redact(&url),
             })
-            .collect()
+        };
+        let names = text(&["remote"])?;
+        thread::scope(|scope| {
+            let remote = &remote;
+            let read: Vec<_> = names
+                .lines()
+                .map(|name| scope.spawn(move || remote(name)))
+                .collect();
+            read.into_iter().map(joined).collect()
+        })
     }
 
     pub fn add_remote(&self, repo: &Path, name: &str, url: &str) -> Result<String> {

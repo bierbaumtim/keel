@@ -30,7 +30,7 @@ use rust_i18n::t;
 
 use super::render::{LIST_WIDTH, indent, letter};
 use super::tree::{List, Node};
-use super::{Confirm, Content, RepoView, Source, TextDiff, Versions, background, viewer};
+use super::{Confirm, Content, Graphed, RepoView, Source, TextDiff, Versions, background, viewer};
 use crate::redact::Rule;
 use crate::view::style::{Tone, kind_color, nothing, panel, split, tab_label, tone, waiting};
 
@@ -149,6 +149,8 @@ pub struct History {
     /// The pages that are not on display.
     kept: HashMap<Page, Kept>,
     search: Entity<InputState>,
+    /// Only read while the history is shown, and kept when it is left.
+    pub(super) commits: Option<Result<Graphed, String>>,
     /// Refs shown in the graph; all if empty.
     pub(super) shown: BTreeSet<String>,
     limit: usize,
@@ -190,6 +192,7 @@ impl History {
             page: Page::default(),
             kept: HashMap::new(),
             search,
+            commits: None,
             shown: BTreeSet::new(),
             limit: PAGE + 1,
             commit_page: 0,
@@ -368,7 +371,7 @@ impl RepoView {
     }
 
     pub(super) fn commits(&self) -> &[Commit] {
-        match self.state.as_ref().and_then(|state| state.commits.as_ref()) {
+        match &self.history.commits {
             Some(Ok((commits, ..))) => commits,
             _ => &[],
         }
@@ -759,7 +762,7 @@ impl RepoView {
     }
 
     fn commit_row(&self, index: usize, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(Ok((commits, rows, ..))) = self.state.as_ref()?.commits.as_ref() else {
+        let Some(Ok((commits, rows, ..))) = &self.history.commits else {
             return None;
         };
         let commit = commits.get(index)?.clone();
@@ -1184,8 +1187,7 @@ impl RepoView {
 
     pub(super) fn history_page(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut pager = None;
-        let commits = self.state.as_ref().and_then(|state| state.commits.as_ref());
-        let list = match commits {
+        let list = match &self.history.commits {
             None => waiting(t!("loading_history"), cx).into_any_element(),
             Some(Err(error)) => self.note(error.clone(), cx),
             Some(Ok((commits, ..))) if commits.is_empty() => {

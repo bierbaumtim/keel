@@ -1,9 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::SystemTime;
 
 use crate::extra::{Submodule, SubmoduleState};
 use crate::history::Reference;
+use crate::pool::joined;
 use crate::runner::{Git, GitError};
 use crate::work::{Change, Kind, args, parse_changes};
 
@@ -89,7 +91,6 @@ impl Git {
     /// folder.
     pub fn inspect(&self, repo: &Path) -> Inspection {
         let layout = self.layout(repo);
-        let references = self.references(repo);
         if let Ok((dirs, true)) = &layout {
             return Inspection {
                 snapshot: self.cache_snapshot(repo, dirs),
@@ -97,15 +98,19 @@ impl Git {
                 sides: None,
                 pending: None,
                 squash: false,
-                references,
+                references: self.references(repo),
                 submodules: Ok(Vec::new()),
             };
         }
         let dirs = layout.map(|(dirs, _)| dirs);
-        let output = self
-            .read_status(repo, &["--branch", "--untracked-files=all"])
-            .map_err(|error| error.to_string())
-            .and_then(|output| output);
+        let (references, output) = thread::scope(|scope| {
+            let references = scope.spawn(|| self.references(repo));
+            let output = self
+                .read_status(repo, &["--branch", "--untracked-files=all"])
+                .map_err(|error| error.to_string())
+                .and_then(|output| output);
+            (joined(references), output)
+        });
         let status = output.as_deref().map(parse_status);
         let changes = output.as_deref().map(parse_changes).map_err(String::clone);
         let submodules = match &changes {
@@ -153,6 +158,11 @@ impl Git {
 
     /// The directories, and whether the repository is bare.
     fn layout(&self, repo: &Path) -> Result<(Dirs, bool), String> {
+        // Where an ordinary checkout keeps them is known without starting git.
+        let own = repo.join(".git");
+        if own.join("HEAD").is_file() && !own.join("commondir").exists() {
+            return Ok(((own.clone(), own), false));
+        }
         let dirs = self.read(
             repo,
             &[

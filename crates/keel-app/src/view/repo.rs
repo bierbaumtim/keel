@@ -24,7 +24,7 @@ pub(super) use align::MAX_EDIT;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -35,7 +35,7 @@ use gpui_kit::*;
 use keel_git::{
     Action, Apply, Area, Change, Commit, Git, Head, Hunk, Kind, Line, Operation, Outcome, Proceed,
     PullMode, Reference, Remote, Reset, Search, Snapshot, Stash, Submodule, Worktree, hunks,
-    lines_between,
+    joined, lines_between,
 };
 use rust_i18n::t;
 
@@ -130,8 +130,6 @@ struct State {
     reflog: Option<Result<Vec<keel_git::ReflogEntry>, String>>,
     /// The folders checked out if not all of them are; read with the files.
     sparse: Option<Result<Option<Vec<String>>, String>>,
-    /// Only read while the history is shown.
-    commits: Option<Result<Graphed, String>>,
 }
 
 struct TextDiff {
@@ -264,6 +262,29 @@ pub struct RepoView {
 
 impl EventEmitter<Changed> for RepoView {}
 
+fn graphed(git: &Git, path: &Path, query: &history::Query) -> Result<Graphed, String> {
+    let commits = git.log(path, &query.refs, &query.search, query.limit)?;
+    // Search results are not connected, so they get no graph.
+    let rows = if query.search == Search::None {
+        graph::layout(&commits)
+    } else {
+        Vec::new()
+    };
+    let lanes = rows
+        .iter()
+        .flat_map(|row| row.lines.iter().map(|line| line.from.max(line.to)))
+        .max()
+        .unwrap_or_default()
+        + 1;
+    // Fewer than asked for are all of them.
+    let total = if commits.len() < query.limit {
+        commits.len()
+    } else {
+        git.count_commits(path, &query.refs, &query.search)?
+    };
+    Ok((commits, rows, lanes, total))
+}
+
 /// Runs blocking git work on its own thread and hands the result back.
 fn background<T: Send + 'static>(
     cx: &mut Context<RepoView>,
@@ -385,69 +406,63 @@ impl RepoView {
         let (git, path, remote) = (self.git.clone(), self.path.clone(), self.remote);
         let at_rev = self.remote || self.rev.is_some();
         let rev = self.rev().to_owned();
-        let query = self.history.query(cx);
+        self.read_history(cx);
         let explore = self.history.page == history::Page::Files;
         let moves = self.history.page == history::Page::Reflog;
         background(
             cx,
             move || {
-                let now = git.inspect(&path);
-                State {
-                    snapshot: now.snapshot,
-                    changes: now.changes,
-                    sides: now.sides,
-                    pending: now.pending,
-                    squash: now.squash,
-                    refs: now.references,
-                    submodules: now.submodules,
-                    stashes: if remote {
-                        Ok(Vec::new())
-                    } else {
-                        git.stashes(&path)
-                    },
-                    remotes: if remote {
-                        Ok(Vec::new())
-                    } else {
-                        git.remotes(&path)
-                    },
-                    worktrees: if remote {
-                        Ok(Vec::new())
-                    } else {
-                        git.worktrees(&path)
-                    },
-                    files: explore.then(|| {
-                        // A copy has nothing checked out: its files are those of a revision.
-                        if at_rev {
-                            git.tree_files(&path, &rev)
+                thread::scope(|scope| {
+                    let stashes = scope.spawn(|| {
+                        if remote {
+                            Ok(Vec::new())
                         } else {
-                            git.files(&path)
+                            git.stashes(&path)
                         }
-                    }),
-                    reflog: moves.then(|| git.reflog(&path, history::REFLOG)),
-                    sparse: (explore && !remote).then(|| git.sparse_folders(&path)),
-                    commits: query.map(|query| {
-                        let commits = git.log(&path, &query.refs, &query.search, query.limit)?;
-                        // Search results are not connected, so they get no graph.
-                        let rows = if query.search == Search::None {
-                            graph::layout(&commits)
+                    });
+                    let remotes = scope.spawn(|| {
+                        if remote {
+                            Ok(Vec::new())
                         } else {
-                            Vec::new()
-                        };
-                        let lanes = rows
-                            .iter()
-                            .flat_map(|row| row.lines.iter().map(|line| line.from.max(line.to)))
-                            .max()
-                            .unwrap_or_default()
-                            + 1;
-                        // Fewer than asked for are all of them.
-                        let total = if commits.len() < query.limit {
-                            commits.len()
+                            git.remotes(&path)
+                        }
+                    });
+                    let worktrees = scope.spawn(|| {
+                        if remote {
+                            Ok(Vec::new())
                         } else {
-                            git.count_commits(&path, &query.refs, &query.search)?
-                        };
-                        Ok((commits, rows, lanes, total))
-                    }),
-                }
+                            git.worktrees(&path)
+                        }
+                    });
+                    let files = explore.then(|| {
+                        scope.spawn(|| {
+                            // A copy has nothing checked out: its files are those of a revision.
+                            if at_rev {
+                                git.tree_files(&path, &rev)
+                            } else {
+                                git.files(&path)
+                            }
+                        })
+                    });
+                    let reflog = moves.then(|| git.reflog(&path, history::REFLOG));
+                    let sparse = (explore && !remote).then(|| git.sparse_folders(&path));
+                    let now = git.inspect(&path);
+                    State {
+                        snapshot: now.snapshot,
+                        changes: now.changes,
+                        sides: now.sides,
+                        pending: now.pending,
+                        squash: now.squash,
+                        refs: now.references,
+                        submodules: now.submodules,
+                        stashes: joined(stashes),
+                        remotes: joined(remotes),
+                        worktrees: joined(worktrees),
+                        files: files.map(joined),
+                        reflog,
+                        sparse,
+                    }
+                })
             },
             move |this, mut state, cx| {
                 if this.generation != generation {
@@ -477,12 +492,11 @@ impl RepoView {
                 if this.state.as_ref().map(|old| &old.changes) != Some(&state.changes) {
                     this.change_rows = None;
                 }
-                // Commits and files are only read for their own page: keep them.
+                // Files are only read for their own page: keep them.
                 if let Some(old) = this.state.take() {
                     if state.files.is_some() && old.files != state.files {
                         this.file_rows = None;
                     }
-                    state.commits = state.commits.or(old.commits);
                     state.files = state.files.or(old.files);
                     state.reflog = state.reflog.or(old.reflog);
                     state.sparse = state.sparse.or(old.sparse);
@@ -524,6 +538,25 @@ impl RepoView {
                 }
                 this.sync_editors();
                 cx.notify();
+            },
+        );
+    }
+
+    /// Apart from the rest of a refresh, which takes much longer to read.
+    fn read_history(&mut self, cx: &mut Context<Self>) {
+        let Some(query) = self.history.query(cx) else {
+            return;
+        };
+        let generation = self.generation;
+        let (git, path) = (self.git.clone(), self.path.clone());
+        background(
+            cx,
+            move || graphed(&git, &path, &query),
+            move |this, commits, cx| {
+                if this.generation == generation {
+                    this.history.commits = Some(commits);
+                    cx.notify();
+                }
             },
         );
     }

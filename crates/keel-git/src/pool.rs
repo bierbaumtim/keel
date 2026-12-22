@@ -1,6 +1,13 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::thread;
+use std::thread::{self, ScopedJoinHandle};
+
+/// The result of a scoped thread; its panic goes on in the caller.
+pub fn joined<T>(thread: ScopedJoinHandle<'_, T>) -> T {
+    thread
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
 
 /// Runs `work` for every job on at most `workers` threads and returns when all
 /// are done. Jobs that must not overlap belong into one job.

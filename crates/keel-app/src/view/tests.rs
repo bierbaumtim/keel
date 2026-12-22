@@ -707,7 +707,13 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     .unwrap();
     frame(cx);
     cx.update(|cx| assert_eq!(view.read(cx).rows.len(), 1));
-    std::fs::remove_dir_all(&root).unwrap();
+    // git may still be reading for the closed tab, and Windows keeps a folder
+    // that a process works in.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while let Err(error) = std::fs::remove_dir_all(&root) {
+        assert!(Instant::now() < deadline, "{error}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]

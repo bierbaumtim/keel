@@ -3,9 +3,12 @@
 //! those the repository defines itself are switched off for reads.
 
 use crate::runner::LOCAL_TIMEOUT;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 use crate::runner::{Git, GitError, GitOutput};
 use crate::work::args;
@@ -19,6 +22,11 @@ const LFS: [&str; 5] = [
     "git-lfs filter-process",
     "git-lfs filter-process --skip",
 ];
+
+type Stamp = (SystemTime, u64);
+
+/// The submodules of each checkout, with the index they were read from.
+pub(crate) type Gitlinks = Mutex<HashMap<PathBuf, (Stamp, Vec<PathBuf>)>>;
 
 #[derive(Default)]
 pub(crate) struct Guard {
@@ -46,21 +54,45 @@ impl Git {
                 ],
             )?;
             guard.read(&config.stdout);
-            let index = self.local(
-                &dir,
-                &["-c", "core.fsmonitor=false", "ls-files", "-s", "-z"],
-            )?;
-            for entry in index.stdout.split(|&byte| byte == 0) {
-                let entry = String::from_utf8_lossy(entry);
-                if let Some((info, path)) = entry.split_once('\t')
-                    && info.starts_with("160000 ")
-                    && dir.join(path).join(".git").exists()
-                {
-                    pending.push(dir.join(path));
-                }
-            }
+            let submodules = self.gitlinks(&dir)?;
+            pending.extend(
+                submodules
+                    .iter()
+                    .map(|path| dir.join(path))
+                    .filter(|path| path.join(".git").exists()),
+            );
         }
         Ok(guard)
+    }
+
+    /// The submodules in the index of `dir`. Listing a large index takes long,
+    /// so it is done again only once the index file has changed.
+    fn gitlinks(&self, dir: &Path) -> Result<Vec<PathBuf>, GitError> {
+        // Taken before reading: a change meanwhile is then read the next time.
+        let stamp = index_stamp(dir);
+        if let Some(stamp) = &stamp
+            && let Some((read, paths)) = self.gitlinks.lock().unwrap().get(dir)
+            && read == stamp
+        {
+            return Ok(paths.clone());
+        }
+        let index = self.local(dir, &["-c", "core.fsmonitor=false", "ls-files", "-s", "-z"])?;
+        let paths: Vec<PathBuf> = index
+            .stdout
+            .split(|&byte| byte == 0)
+            .filter_map(|entry| {
+                let entry = String::from_utf8_lossy(entry);
+                let (info, path) = entry.split_once('\t')?;
+                info.starts_with("160000 ").then(|| PathBuf::from(path))
+            })
+            .collect();
+        if let Some(stamp) = stamp
+            && index.success
+        {
+            let mut known = self.gitlinks.lock().unwrap();
+            known.insert(dir.to_owned(), (stamp, paths.clone()));
+        }
+        Ok(paths)
     }
 
     /// A read with the repository's own filters switched off.
@@ -88,6 +120,18 @@ impl Git {
             .nth(2)
             .is_some_and(|name| guard.disabled.contains(&*String::from_utf8_lossy(name))))
     }
+}
+
+/// When the index of the checkout in `dir` was written, and how long it is.
+fn index_stamp(dir: &Path) -> Option<Stamp> {
+    let own = dir.join(".git");
+    // Submodules and linked worktrees have a file that names the directory.
+    let git_dir = match fs::read_to_string(&own) {
+        Ok(link) => dir.join(link.strip_prefix("gitdir:")?.trim()),
+        Err(_) => own,
+    };
+    let index = fs::metadata(git_dir.join("index")).ok()?;
+    Some((index.modified().ok()?, index.len()))
 }
 
 impl Guard {
@@ -167,6 +211,8 @@ impl Guard {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
 
     fn guard(entries: &[(&str, &str, &str)]) -> Guard {
@@ -195,5 +241,27 @@ mod tests {
         for entries in [[lfs, extension], [global, extension]] {
             assert!(guard(&entries).disabled.contains("lfs"));
         }
+    }
+
+    #[test]
+    fn lists_submodules_again_once_the_index_changes() {
+        let repo = std::env::temp_dir().join(format!("keel-gitlinks-{}", std::process::id()));
+        fs::create_dir_all(&repo).unwrap();
+        let run = |args: &[&str]| {
+            let done = Command::new("git").current_dir(&repo).args(args).status();
+            assert!(done.unwrap().success(), "git {args:?}");
+        };
+        run(&["init", "-q"]);
+        fs::write(repo.join("file"), "content").unwrap();
+        run(&["add", "file"]);
+        let git = Git::default();
+        assert_eq!(git.gitlinks(&repo).unwrap(), Vec::<PathBuf>::new());
+
+        let entry = format!("160000,{},sub", "1".repeat(40));
+        run(&["update-index", "--add", "--cacheinfo", &entry]);
+        assert_eq!(git.gitlinks(&repo).unwrap(), [PathBuf::from("sub")]);
+        assert_eq!(git.gitlinks(&repo).unwrap(), [PathBuf::from("sub")]);
+
+        fs::remove_dir_all(&repo).unwrap();
     }
 }
