@@ -3,9 +3,9 @@
 
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::component::tag::Tag;
 use gpui_kit::*;
 use keel_git::{Git, HostNotification, TextSource};
 use rust_i18n::t;

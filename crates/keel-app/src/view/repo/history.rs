@@ -229,7 +229,11 @@ impl History {
         ] {
             if lower.starts_with(prefix) {
                 let rest = text[prefix.len()..].trim().to_owned();
-                return if rest.is_empty() { Search::None } else { make(rest) };
+                return if rest.is_empty() {
+                    Search::None
+                } else {
+                    make(rest)
+                };
             }
         }
         Search::Message(text)

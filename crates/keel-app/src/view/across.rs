@@ -11,7 +11,7 @@ use std::thread;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::pagination::Pagination;
 use gpui_kit::component::tab::{Tab as TabItem, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::*;
 use keel_git::{Commit, Git, MAX_MATCHES, MAX_RECENT, Match, run_pool};
 use rust_i18n::t;
@@ -348,10 +348,14 @@ impl Keel {
                 .any(|hit| redact::rule(&hit.path, &self.config.redact_patterns).is_some())
         });
         let revealed = self.across.revealed;
-        let (found, repos) = self.across.hits.iter().fold((0, 0), |(found, repos), (_, hits)| {
-            let n = hits.as_ref().map_or(0, Vec::len);
-            (found + n, repos + usize::from(n > 0))
-        });
+        let (found, repos) = self
+            .across
+            .hits
+            .iter()
+            .fold((0, 0), |(found, repos), (_, hits)| {
+                let n = hits.as_ref().map_or(0, Vec::len);
+                (found + n, repos + usize::from(n > 0))
+            });
         let summary = if self.across.search_left > 0 {
             t!("repos_left", n = self.across.search_left).to_string()
         } else if self.across.searched.is_some() {
@@ -368,7 +372,10 @@ impl Keel {
         let query = self.across.query.clone();
         let mut bar = ActionBar::new("search-actions")
             .custom(None, move |_, _| {
-                div().w(px(360.)).child(Input::new(&query)).into_any_element()
+                div()
+                    .w(px(360.))
+                    .child(Input::new(&query))
+                    .into_any_element()
             })
             .button(
                 Btn::new("search-all", click(cx, |this, _, cx| this.search_all(cx)))
@@ -532,7 +539,6 @@ impl Keel {
             )
             .child(
                 clickable("reread-activity")
-                    .small()
                     .icon(icon(Lucide::RotateCw))
                     .tooltip(t!("refresh").to_string())
                     .accessibility_label(t!("refresh").to_string())
@@ -540,7 +546,6 @@ impl Keel {
             )
             .child(
                 clickable("collapse-all")
-                    .small()
                     .icon(icon(Lucide::ChevronsDownUp))
                     .label(t!("collapse_all").to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -554,7 +559,6 @@ impl Keel {
             )
             .child(
                 clickable("expand-all")
-                    .small()
                     .icon(icon(Lucide::ChevronsUpDown))
                     .label(t!("expand_all").to_string())
                     .on_click(cx.listener(|this, _, _, cx| {
