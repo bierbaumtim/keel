@@ -151,6 +151,8 @@ pub struct History {
     search: Entity<InputState>,
     /// Only read while the history is shown, and kept when it is left.
     pub(super) commits: Option<Result<Graphed, String>>,
+    /// The refs and search `commits` were read for.
+    pub(super) listed: Option<(Vec<String>, Search)>,
     /// Refs shown in the graph; all if empty.
     pub(super) shown: BTreeSet<String>,
     limit: usize,
@@ -193,6 +195,7 @@ impl History {
             kept: HashMap::new(),
             search,
             commits: None,
+            listed: None,
             shown: BTreeSet::new(),
             limit: PAGE + 1,
             commit_page: 0,
@@ -240,6 +243,18 @@ impl History {
             }
         }
         Search::Message(text)
+    }
+
+    /// How many commits the list read for `query` had in all; 0 for another one.
+    pub(super) fn total_of(&self, query: &Query) -> usize {
+        match (&self.commits, &self.listed) {
+            (Some(Ok((.., total))), Some((refs, search)))
+                if refs == &query.refs && search == &query.search =>
+            {
+                *total
+            }
+            _ => 0,
+        }
     }
 
     pub fn query(&self, cx: &App) -> Option<Query> {

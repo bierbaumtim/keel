@@ -1594,3 +1594,52 @@ async fn hides_secret_values_until_they_are_revealed(cx: &mut TestAppContext) {
 
     std::fs::remove_dir_all(repo).unwrap();
 }
+
+#[gpui_kit::test]
+async fn counts_a_long_history_after_listing_it(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo: PathBuf = std::env::temp_dir().join(format!("keel long {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    let commits: String = (1..=600)
+        .map(|n| format!("commit refs/heads/main\ncommitter t <t@e> {n} +0000\ndata 1\nc\n"))
+        .collect();
+    let mut import = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut import.stdin.take().unwrap(), commits.as_bytes()).unwrap();
+    assert!(import.wait().unwrap().success());
+
+    cx.update(gpui_kit::init);
+    let path = repo.clone();
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let filled = slot.clone();
+    cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+            let view = cx.new(|cx| RepoView::new(Git::new(isolation(), None), path, window, cx));
+            *filled.borrow_mut() = Some(view.clone());
+            view
+        })
+    })
+    .await
+    .unwrap();
+    let view = slot.borrow().clone().unwrap();
+    let listed = |view: &RepoView| match &view.history.commits {
+        Some(Ok((commits, .., total))) => (commits.len(), *total),
+        _ => (0, 0),
+    };
+
+    view.update(cx, |view, cx| view.show_page(Page::History, cx));
+    wait(cx, &view, |view| listed(view) == (501, 600));
+
+    // The next page reads further; the pager keeps its total meanwhile.
+    view.update(cx, |view, cx| view.show_commits(1, cx));
+    cx.update(|cx| assert_eq!(listed(view.read(cx)).1, 600));
+    wait(cx, &view, |view| listed(view) == (600, 600));
+    let _ = std::fs::remove_dir_all(&repo);
+}

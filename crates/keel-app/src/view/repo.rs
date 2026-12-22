@@ -265,6 +265,8 @@ pub struct RepoView {
 
 impl EventEmitter<Changed> for RepoView {}
 
+/// The commits and their graph. Their total is left at how many were read:
+/// counting all of them takes as long as reading a page.
 fn graphed(git: &Git, path: &Path, query: &history::Query) -> Result<Graphed, String> {
     let commits = git.log(path, &query.refs, &query.search, query.limit)?;
     // Search results are not connected, so they get no graph.
@@ -279,13 +281,8 @@ fn graphed(git: &Git, path: &Path, query: &history::Query) -> Result<Graphed, St
         .max()
         .unwrap_or_default()
         + 1;
-    // Fewer than asked for are all of them.
-    let total = if commits.len() < query.limit {
-        commits.len()
-    } else {
-        git.count_commits(path, &query.refs, &query.search)?
-    };
-    Ok((commits, rows, lanes, total))
+    let read = commits.len();
+    Ok((commits, rows, lanes, read))
 }
 
 /// Runs blocking git work on its own thread and hands the result back.
@@ -563,10 +560,44 @@ impl RepoView {
         let (git, path) = (self.git.clone(), self.path.clone());
         background(
             cx,
-            move || graphed(&git, &path, &query),
-            move |this, commits, cx| {
-                if this.generation == generation {
-                    this.history.commits = Some(commits);
+            move || (graphed(&git, &path, &query), query),
+            move |this, (mut commits, query), cx| {
+                if this.generation != generation {
+                    return;
+                }
+                // Fewer than asked for are all of them.
+                let mut uncounted = false;
+                if let Ok((read, _, _, total)) = &mut commits
+                    && read.len() >= query.limit
+                {
+                    // Until counted again, the same list has as many as before,
+                    // so that the pager stays.
+                    *total = (*total).max(this.history.total_of(&query));
+                    uncounted = true;
+                }
+                this.history.listed = Some((query.refs.clone(), query.search.clone()));
+                this.history.commits = Some(commits);
+                if uncounted {
+                    this.count_history(query, cx);
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    fn count_history(&mut self, query: history::Query, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        let (git, path) = (self.git.clone(), self.path.clone());
+        background(
+            cx,
+            move || git.count_commits(&path, &query.refs, &query.search),
+            move |this, count, cx| {
+                // Without a count the list stays as it is.
+                if this.generation == generation
+                    && let Ok(count) = count
+                    && let Some(Ok((.., total))) = &mut this.history.commits
+                {
+                    *total = count;
                     cx.notify();
                 }
             },

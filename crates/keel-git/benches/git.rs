@@ -29,9 +29,11 @@ const JOBS: usize = 8;
 const HISTORY_PAGE: usize = 501;
 const CHANGED: &str = "d001/f00001.txt";
 /// The benchmarks that need the large repository.
-const LARGE: [&str; 11] = [
+const LARGE: [&str; 13] = [
     "snapshot_one",
     "inspect_clean",
+    "history_list",
+    "history_list_no_graph",
     "history_first",
     "history_far",
     "history_first_no_graph",
@@ -146,6 +148,10 @@ fn large_repository(bench: &Bench, fixtures: &Fixture) {
 
     let without_graph = Git::new(without_commit_graph(), None);
     for (name, git) in [("", &git), ("_no_graph", &without_graph)] {
+        // What the list waits for; `history_first` has its count, too.
+        bench.time(&format!("history_list{name}"), git, || {
+            git.log(&repo, &[], &Search::None, HISTORY_PAGE).unwrap();
+        });
         bench.time(&format!("history_first{name}"), git, || {
             git.log(&repo, &[], &Search::None, HISTORY_PAGE).unwrap();
             git.count_commits(&repo, &[], &Search::None).unwrap();
