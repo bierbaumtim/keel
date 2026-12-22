@@ -4,7 +4,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -119,6 +119,8 @@ pub struct Git {
     pub(crate) avatars: crate::avatar::Avatars,
     /// Shared by all clones.
     pub(crate) gitlinks: Arc<crate::guard::Gitlinks>,
+    /// Shared by all clones.
+    started: Arc<AtomicUsize>,
 }
 
 #[derive(Default)]
@@ -149,6 +151,12 @@ impl Git {
             askpass,
             ..Self::default()
         }
+    }
+
+    /// How many git processes this runner and its clones have started. Each
+    /// costs tens of milliseconds on Windows, so tests keep the number down.
+    pub fn processes_started(&self) -> usize {
+        self.started.load(Ordering::Relaxed)
     }
 
     /// A runner whose processes stop as soon as `cancel` is set.
@@ -460,6 +468,9 @@ impl Git {
         };
         if cancelled() {
             return Err(GitError::Cancelled);
+        }
+        if command.get_program() == program::git() {
+            self.started.fetch_add(1, Ordering::Relaxed);
         }
         let waiting = server.map(|server| &*server.waiting);
         let finished = process::run(command, input, timeout, self.cancel.as_deref(), waiting)

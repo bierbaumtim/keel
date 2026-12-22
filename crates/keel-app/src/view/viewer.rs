@@ -412,6 +412,43 @@ pub fn hex_row(bytes: &[u8], row: usize) -> String {
 }
 
 #[cfg(test)]
+mod process_counts {
+    use keel_git::{Area, Git};
+
+    use super::super::tests::{git, isolation};
+    use super::{Source, load};
+
+    /// Each process costs tens of milliseconds on Windows.
+    #[test]
+    fn opening_a_changed_file_starts_few_processes() {
+        let repo = std::env::temp_dir().join(format!("keel open {}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join("file"), "one\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "one"]);
+        std::fs::write(repo.join("file"), "two\n").unwrap();
+        git(&repo, &["add", "."]);
+        std::fs::write(repo.join("file"), "three\n").unwrap();
+
+        let runner = Git::new(isolation(), None);
+        let changes = runner.changes(&repo).unwrap();
+        let started = |area| {
+            let before = runner.processes_started();
+            load(&runner, &repo, &changes[0], &Source::Work(area));
+            runner.processes_started() - before
+        };
+
+        // Per version: size, filter config, content. Then filter config and diff.
+        assert_eq!(started(Area::Unstaged), 5);
+        assert_eq!(started(Area::Staged), 8);
+
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
