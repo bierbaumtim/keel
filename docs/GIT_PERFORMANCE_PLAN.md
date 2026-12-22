@@ -1,6 +1,6 @@
 # Git performance: analysis and plan
 
-Status: agreed scope is phase 0 and 1, 2026-12-22. Nothing in here is implemented yet.
+Status: agreed scope is phase 0 and 1. Phase 0 is done (2026-12-22); its baseline is in [PERFORMANCE.md](PERFORMANCE.md). Phase 1 is open.
 
 ## 1. What drives the time
 
@@ -61,7 +61,7 @@ A trap found on the way: with 5 500 *loose* ref files, listing refs took 2.5 s i
 | 1.3 | Opening a file reads old side, new side and diff side by side, asking for the filter config once | 5–8 processes in a row per click | **Measured: 375 → 250 ms (−33 %)**; more for staged files (estimate) | Low. The size check must still come before reading a blob |
 | 1.4 | History shows the list first and counts commits afterwards | The pager waits for a count the list does not need | Estimate: list visible after ~230 instead of ~420 ms on the large repository | The pager appears a moment later |
 | 1.5 | Overview starts with the repositories that took longest last time | With 8 workers, a 4 s repository started late adds to the total | Estimate: −0.5 to −1 s | None known; only the order changes |
-| 1.6 | **Last, once 1.1–1.5 are implemented and tested:** offer to write a commit-graph for large repositories | git can walk history without opening every commit | **Measured: 416 → 162 ms** for the newest commits of 50 000; small on small repositories. 22 of your 72 repositories have one already | Writes into the repository, so only on an explicit action |
+| 1.6 | **Last, once 1.1–1.5 are implemented and tested:** offer to write a commit-graph for large repositories | git can walk history without opening every commit | **Measured: 416 → 162 ms** for the newest commits of 50 000; small on small repositories. 22 of your 72 repositories have one already. The phase 0 benchmark shows the other side: reading all 50 000 commits got slower with it (1087 → 1370 ms) | Writes into the repository, so only on an explicit action |
 
 ## 4. Abandoned ideas
 
