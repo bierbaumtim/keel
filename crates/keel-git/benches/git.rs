@@ -18,7 +18,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::Fixture;
-use keel_git::{Area, Git, Search, run_pool};
+use keel_git::{Area, Git, Search, Source, run_pool};
 
 const COMMITS: usize = 50_000;
 const FILES: usize = 20_000;
@@ -159,21 +159,16 @@ fn large_repository(bench: &Bench, fixtures: &Fixture) {
     fixtures.git(&repo, &["add", CHANGED]);
     fixtures.write(&repo, CHANGED, "unstaged\n");
     let change = git.changes(&repo).unwrap().remove(0);
-    let path = Path::new(CHANGED);
     bench.time("inspect_dirty", &git, || {
         assert!(git.inspect(&repo).changes.is_ok());
     });
-    // The reads of the file viewer in the app, in its order.
-    bench.time("open_file_unstaged", &git, || {
-        git.blob(&repo, "", path).unwrap();
-        git.working_file(&repo, path).unwrap();
-        git.diff(&repo, &change, Area::Unstaged).unwrap();
-    });
-    bench.time("open_file_staged", &git, || {
-        git.blob(&repo, "HEAD", path).unwrap();
-        git.blob(&repo, "", path).unwrap();
-        git.diff(&repo, &change, Area::Staged).unwrap();
-    });
+    // What the file viewer of the app reads.
+    for (name, area) in [("unstaged", Area::Unstaged), ("staged", Area::Staged)] {
+        bench.time(&format!("open_file_{name}"), &git, || {
+            git.compare(&repo, &change, &Source::Work(area), true)
+                .unwrap();
+        });
+    }
     fixtures.git(&repo, &["reset", "-q", "--hard"]);
 }
 

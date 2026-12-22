@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use gpui_kit::component::text::TextView;
 use gpui_kit::{ClickEvent, Image, ImageFormat, MouseButton, SharedString};
-use keel_git::{Area, Change, Git, Kind};
+pub use keel_git::Source;
+use keel_git::{Area, Change, Compared, Git, Kind};
 
 use super::{schema, xsd};
 
@@ -151,17 +152,6 @@ fn picture(format: ImageFormat, bytes: Vec<u8>) -> Picture {
     }
 }
 
-/// Where the two sides of a changed file come from.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Source {
-    Work(Area),
-    /// From `base` (nothing for the first commit) to `rev`.
-    Revision {
-        base: Option<String>,
-        rev: String,
-    },
-}
-
 /// The staged version and the file, for editing without reading them again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Versions {
@@ -236,45 +226,15 @@ fn read(
     source: &Source,
 ) -> Result<(Content, Option<Versions>), String> {
     let path = &change.path;
-    let before = change.original.as_deref().unwrap_or(path);
-    let (old, new) = if change.submodule {
-        (None, None)
-    } else {
-        match source {
-            Source::Revision { base, rev } => (
-                match base {
-                    Some(base) => git.blob(repo, base, before)?,
-                    None => None,
-                },
-                git.blob(repo, rev, path)?,
-            ),
-            Source::Work(Area::Staged) => {
-                (git.blob(repo, "HEAD", before)?, git.blob(repo, "", path)?)
-            }
-            Source::Work(Area::Unstaged) => (
-                match change.unstaged {
-                    Some(Kind::Untracked) => None,
-                    // What HEAD has: the current side of the conflict.
-                    Some(Kind::Conflicted) => git.blob(repo, "HEAD", path)?,
-                    _ => git.blob(repo, "", path)?,
-                },
-                git.working_file(repo, path)?,
-            ),
-        }
-    };
     let conflicted =
         change.unstaged == Some(Kind::Conflicted) && *source == Source::Work(Area::Unstaged);
-    let patch = || -> Result<Vec<u8>, String> {
-        // There is nothing to compare a conflicted file with yet; show it whole.
-        if conflicted {
-            return Ok(Vec::new());
-        }
-        match source {
-            Source::Work(area) => git.diff(repo, change, *area),
-            Source::Revision { base, rev } => git.revision_diff(repo, base.as_deref(), rev, change),
-        }
-    };
-    if let Some(format) = image_format(path) {
+    let format = image_format(path);
+    // There is nothing to compare a conflicted file with yet, and of pictures
+    // only an SVG is also shown as text.
+    let with_patch = !conflicted && matches!(format, None | Some(ImageFormat::Svg));
+    let Compared { old, new, patch } = git.compare(repo, change, source, with_patch)?;
+    let patch = || patch.unwrap_or_else(|| Ok(Vec::new()));
+    if let Some(format) = format {
         let patch = match format {
             ImageFormat::Svg => Some(Arc::new(patch()?)),
             _ => None,
@@ -440,9 +400,10 @@ mod process_counts {
             runner.processes_started() - before
         };
 
-        // Per version: size, filter config, content. Then filter config and diff.
-        assert_eq!(started(Area::Unstaged), 5);
-        assert_eq!(started(Area::Staged), 8);
+        // Filter config, then side by side: size and content per version in the
+        // repository, and the diff.
+        assert_eq!(started(Area::Unstaged), 4);
+        assert_eq!(started(Area::Staged), 6);
 
         std::fs::remove_dir_all(&repo).unwrap();
     }

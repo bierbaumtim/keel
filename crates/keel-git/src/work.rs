@@ -210,6 +210,18 @@ impl Git {
 
     /// The patch of one file, as git wrote it.
     pub fn diff(&self, repo: &Path, change: &Change, area: Area) -> Result<Vec<u8>> {
+        let env = self.reading_env(repo).map_err(|error| error.to_string())?;
+        self.diff_with(repo, change, area, &env)
+    }
+
+    /// [`Git::diff`] for a caller that has the filters switched off already.
+    pub(crate) fn diff_with(
+        &self,
+        repo: &Path,
+        change: &Change,
+        area: Area,
+        env: &[(String, String)],
+    ) -> Result<Vec<u8>> {
         let mut command = args(&["--no-optional-locks"]);
         command.extend(args(&DIFF));
         let untracked = change.unstaged == Some(Kind::Untracked);
@@ -222,7 +234,9 @@ impl Git {
             Area::Unstaged => command.push("--".into()),
         }
         command.push(change.path.clone().into());
-        let output = self.read_guarded(repo, &command)?;
+        let output = self
+            .local_with(repo, &command, None, env, LOCAL_TIMEOUT)
+            .map_err(|error| error.to_string())?;
         // `--no-index` reports "there are differences" with exit code 1.
         if output.success || (untracked && !output.stdout.is_empty()) {
             Ok(output.stdout)
@@ -433,12 +447,19 @@ impl Git {
     /// Contents of `path` at `revision` (`HEAD`, or empty for the index), with
     /// line endings and filters as in the working tree. `None` if it is not there.
     pub fn blob(&self, repo: &Path, revision: &str, path: &Path) -> Result<Option<Vec<u8>>> {
-        let mut object = OsString::from(format!("{revision}:"));
-        // Object names use forward slashes on every system.
-        #[cfg(windows)]
-        object.push(path.to_string_lossy().replace('\\', "/"));
-        #[cfg(not(windows))]
-        object.push(path);
+        let env = self.reading_env(repo).map_err(|error| error.to_string())?;
+        self.blob_with(repo, revision, path, &env)
+    }
+
+    /// [`Git::blob`] for a caller that has the filters switched off already.
+    pub(crate) fn blob_with(
+        &self,
+        repo: &Path,
+        revision: &str,
+        path: &Path,
+        env: &[(String, String)],
+    ) -> Result<Option<Vec<u8>>> {
+        let object = Self::blob_object(revision, path);
         let size = self.run(
             repo,
             &[args(&["cat-file", "-s"]), vec![object.clone()]].concat(),
@@ -455,8 +476,10 @@ impl Git {
             return Err(format!("file is too large to show ({size} bytes)"));
         }
         let command = [args(&["cat-file", "--filters"]), vec![object]].concat();
-        let output = succeeded(self.read_guarded(repo, &command)?)?;
-        Ok(Some(output.stdout))
+        let output = self
+            .local_with(repo, &command, None, env, LOCAL_TIMEOUT)
+            .map_err(|error| error.to_string())?;
+        Ok(Some(succeeded(output)?.stdout))
     }
 
     /// Contents of a file in the working tree. `None` if it does not exist.
@@ -526,11 +549,6 @@ impl Git {
             error.to_string()
         })?;
         Ok(Saved::Written)
-    }
-
-    fn read_guarded(&self, repo: &Path, args: &[OsString]) -> Result<GitOutput> {
-        self.guarded(repo, args, None)
-            .map_err(|error| error.to_string())
     }
 
     pub(crate) fn run(

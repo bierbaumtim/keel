@@ -192,6 +192,10 @@ impl Git {
         }
     }
 
+    pub(crate) fn is_cache(&self) -> bool {
+        self.cache
+    }
+
     /// A runner that asks for SSH and GPG key passphrases instead of refusing them.
     pub fn with_asker(&self, asker: Asker) -> Self {
         Self {

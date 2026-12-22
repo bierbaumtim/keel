@@ -1,4 +1,5 @@
-use keel_git::{Apply, Area, Change, Kind, Line, Saved};
+use keel_git::{Apply, Area, Change, Kind, Line, Saved, Source};
+use std::path::Path;
 
 mod common;
 use common::Fixture;
@@ -366,4 +367,62 @@ fn does_not_follow_a_linked_folder_out_of_the_repository() {
     assert!(git.working_file(&repo, path).is_err());
     assert!(git.save_file(&repo, path, b"a", b"b", true).is_err());
     assert_eq!(std::fs::read(outside.join("x")).unwrap(), b"a");
+}
+
+/// Reading side by side must give what the single reads give.
+#[test]
+fn compares_like_the_single_reads() {
+    let f = Fixture::new("compare");
+    let (_, repo) = f.origin_and_clone();
+    let git = f.runner();
+    f.commit(&repo, "kept", "one\ntwo\n");
+    f.commit(&repo, "moved", "a\nb\nc\n");
+    f.write(&repo, "kept", "staged\ntwo\n");
+    f.git(&repo, &["add", "kept"]);
+    f.write(&repo, "kept", "unstaged\ntwo\n");
+    f.git(&repo, &["mv", "moved", "renamed"]);
+    f.write(&repo, "new", "untracked\n");
+    let changes = git.changes(&repo).unwrap();
+    let blob = |revision: &str, path: &str| git.blob(&repo, revision, Path::new(path)).unwrap();
+    let file = |path: &str| git.working_file(&repo, Path::new(path)).unwrap();
+
+    for (path, area, old, new) in [
+        ("kept", Area::Staged, blob("HEAD", "kept"), blob("", "kept")),
+        ("kept", Area::Unstaged, blob("", "kept"), file("kept")),
+        (
+            "renamed",
+            Area::Staged,
+            blob("HEAD", "moved"),
+            blob("", "renamed"),
+        ),
+        ("new", Area::Unstaged, None, file("new")),
+    ] {
+        let change = find(&changes, path);
+        let compared = git
+            .compare(&repo, change, &Source::Work(area), true)
+            .unwrap();
+        assert_eq!(
+            (&compared.old, &compared.new),
+            (&old, &new),
+            "{path} {area:?}"
+        );
+        assert_eq!(
+            compared.patch,
+            Some(git.diff(&repo, change, area)),
+            "{path} {area:?}"
+        );
+        let without = git
+            .compare(&repo, change, &Source::Work(area), false)
+            .unwrap();
+        assert_eq!(without.patch, None);
+    }
+
+    let first = Source::Revision {
+        base: None,
+        rev: "HEAD".into(),
+    };
+    let compared = git
+        .compare(&repo, find(&changes, "kept"), &first, true)
+        .unwrap();
+    assert_eq!((compared.old, compared.new), (None, blob("HEAD", "kept")));
 }

@@ -1,10 +1,9 @@
 //! Reading a repository does not run what its config names.
-#![cfg(unix)]
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use keel_git::{Apply, Area, Git};
+use keel_git::{Apply, Area, Git, Source};
 
 mod common;
 use common::Fixture;
@@ -39,6 +38,8 @@ fn read_everything(git: &Git, repo: &Path) {
     git.diff(repo, &change, Area::Unstaged).unwrap();
     git.blob(repo, "HEAD", "file".as_ref()).unwrap();
     git.blame(repo, "file".as_ref(), None).unwrap();
+    git.compare(repo, &change, &Source::Work(Area::Unstaged), true)
+        .unwrap();
 }
 
 #[test]

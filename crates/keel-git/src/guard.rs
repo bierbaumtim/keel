@@ -102,9 +102,13 @@ impl Git {
         arguments: &[OsString],
         input: Option<Vec<u8>>,
     ) -> Result<GitOutput, GitError> {
-        let guard = self.guard(repo)?;
-        let env = guard.env(self.config_count());
+        let env = self.reading_env(repo)?;
         self.local_with(repo, arguments, input, &env, LOCAL_TIMEOUT)
+    }
+
+    /// The variables that switch those filters off, for several reads at once.
+    pub(crate) fn reading_env(&self, repo: &Path) -> Result<Vec<(String, String)>, GitError> {
+        Ok(self.guard(repo)?.env(self.config_count()))
     }
 
     /// Whether `path` goes through a filter that reads leave out.
