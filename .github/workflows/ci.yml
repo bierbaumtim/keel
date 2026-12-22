@@ -40,3 +40,28 @@ jobs:
 
       - name: Test
         run: cargo test --workspace
+
+  windows:
+    name: test (windows)
+    runs-on: windows-latest
+    env:
+      # The random-input tests start thousands of git processes, which takes very
+      # long here; macOS runs them in full.
+      PROPTEST_CASES: 3
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
