@@ -2,7 +2,7 @@
 //! push, and read file contents.
 
 use crate::runner::LOCAL_TIMEOUT;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -66,6 +66,7 @@ type Result<T> = std::result::Result<T, String>;
 pub(crate) fn os_path(bytes: &[u8]) -> PathBuf {
     #[cfg(unix)]
     {
+        use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
         PathBuf::from(OsStr::from_bytes(bytes))
     }

@@ -1046,8 +1046,13 @@ mod tests {
         assert_eq!(took(&seen), event("to", "on_drop", "milk".into()));
 
         act(cx, window, |window, cx| window.click("keys", cx));
-        act(cx, window, |window, cx| window.press("cmd-j", cx));
-        assert_eq!(took(&seen), event("keys", "on_key", "cmd-j".into()));
+        act(cx, window, |window, cx| window.press("secondary-j", cx));
+        let key = if cfg!(target_os = "macos") {
+            "cmd-j"
+        } else {
+            "ctrl-j"
+        };
+        assert_eq!(took(&seen), event("keys", "on_key", key.into()));
 
         act(cx, window, |window, cx| window.right_click("menu", cx));
         act(cx, window, |window, cx| window.press("down", cx));

@@ -133,13 +133,19 @@ fn checks_out_only_some_folders() {
     // Single files, without the one at the root, and names that look like
     // patterns.
     fx.git(&repo, &["sparse-checkout", "disable"]);
-    fx.commit(&repo, "web/[a] *?", "odd");
-    choose(&["web/[a] *?"]);
-    assert!(repo.join("web/[a] *?").exists());
+    // Windows allows no `*` or `?` in a name.
+    let odd = if cfg!(windows) {
+        "web/[a] !"
+    } else {
+        "web/[a] *?"
+    };
+    fx.commit(&repo, odd, "odd");
+    choose(&[odd]);
+    assert!(repo.join(odd).exists());
     assert!(!repo.join("web/file").exists());
     assert!(!repo.join("file").exists());
 
-    choose(&["api/file", "file", "web/file", "web/[a] *?"]);
+    choose(&["api/file", "file", "web/file", odd]);
     assert_eq!(git.sparse_folders(&repo).unwrap(), None);
     assert!(repo.join("web/file").exists());
     // Marked to be left alone is not the same as not checked out.

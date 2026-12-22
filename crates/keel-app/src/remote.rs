@@ -98,20 +98,20 @@ pub fn is_ours(root: &Path, path: &Path) -> bool {
 mod tests {
     use super::*;
 
-    fn at(url: &str) -> Result<String, Refused> {
-        cache_path(Path::new("/c"), url).map(|path| path.display().to_string())
+    fn at(url: &str) -> Result<PathBuf, Refused> {
+        cache_path(Path::new("/c"), url)
     }
 
     #[test]
     fn names_the_folder_after_host_owner_and_repository() {
-        let expected = Ok("/c/github.com/team/keel.git".to_owned());
+        let expected = Ok(PathBuf::from("/c/github.com/team/keel.git"));
         assert_eq!(at("https://github.com/team/keel"), expected);
         assert_eq!(at("https://github.com/team/keel.git/"), expected);
         assert_eq!(at("git@github.com:team/keel.git"), expected);
         assert_eq!(at("ssh://git@github.com:2222/team/keel"), expected);
         assert_eq!(
             at("/srv/git/keel.git"),
-            Ok("/c/local/srv/git/keel.git".into())
+            Ok(PathBuf::from("/c/local/srv/git/keel.git"))
         );
     }
 
@@ -128,6 +128,9 @@ mod tests {
         );
         assert_eq!(at("https://token@host/a/b"), Err(Refused::Credentials));
         // Odd characters are made harmless, not kept.
-        assert_eq!(at("https://host/a b/c;d"), Ok("/c/host/a_b/c_d.git".into()));
+        assert_eq!(
+            at("https://host/a b/c;d"),
+            Ok(PathBuf::from("/c/host/a_b/c_d.git"))
+        );
     }
 }
