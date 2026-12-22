@@ -33,6 +33,25 @@ AMD Ryzen 5 2600 (12 threads), Windows 11, git 2.55. "Before" is the state after
 
 `history_first` is the newest 501 commits and their count; `history_far` reads all 50 000. A commit-graph halves the first and makes the second slower.
 
+### Phase 1, steps 1.1 to 1.5
+
+Both columns were run one right after the other. The machine was slower than for the table above, so compare only within this one.
+
+| Benchmark | Before | After | Change | git processes | Step |
+|---|---|---|---|---|---|
+| `open_file_unstaged` | 875 ms | 452 ms | −48 % | 5 → 4 | 1.3 |
+| `open_file_staged` | 1175 ms | 470 ms | −60 % | 8 → 6 | 1.3 |
+| newest history page visible | 665 ms | 369 ms | −45 % | 4 → 2 | 1.4 |
+| `overview_real` (72 real repositories) | 12.9 s | 10.4 s | −19 % | 218 → 149 | 1.1 |
+| `overview_72` (generated) | 8.2 s | 7.2 s | −12 % | 228 → 156 | 1.1 |
+| `snapshot_one` | 1285 ms | 1132 ms | −12 % | 3 → 2 | 1.1 |
+| `inspect_clean`, `inspect_dirty`, `history_far` | unchanged within the noise | | | | |
+
+Not in those benchmarks:
+
+- **1.5, slowest repositories first:** 8.2 → 6.6 s over the 72 real repositories, median of 5 runs of the same git calls from a script. It needs the times of an earlier read, so the first refresh after the start does not gain.
+- **1.2, no repeated read on focus:** held by a test, not timed.
+
 ## macOS
 
 Not measured yet.

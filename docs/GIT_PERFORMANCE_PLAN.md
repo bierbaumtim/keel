@@ -1,6 +1,6 @@
 # Git performance: analysis and plan
 
-Status: agreed scope is phase 0 and 1. Phase 0 is done (2026-12-22); its baseline is in [PERFORMANCE.md](PERFORMANCE.md). Phase 1 is open.
+Status: agreed scope is phase 0 and 1. Phase 0 and steps 1.1 to 1.5 are done (2026-12-22); the results are in [PERFORMANCE.md](PERFORMANCE.md). Step 1.6 is open.
 
 ## 1. What drives the time
 
