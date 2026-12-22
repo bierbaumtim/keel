@@ -67,7 +67,6 @@ impl Git {
     /// What the overview shows about a cache: its default branch, when it was
     /// last brought up to date, and no changes.
     pub(crate) fn cache_snapshot(&self, repo: &Path, dirs: &Dirs) -> Result<Snapshot> {
-        let branches = self.refs(repo)?.into_iter().map(|r| r.branch).collect();
         let head = self.cache_head(repo)?;
         let status = Status {
             head,
@@ -79,7 +78,7 @@ impl Git {
             blocking: 0,
             changed_submodules: Vec::new(),
         };
-        let mut snapshot = crate::status::snapshot(dirs, status, branches, &[]);
+        let mut snapshot = crate::status::snapshot(dirs, status, &[]);
         // Before the first fetch there is only the clone itself.
         snapshot.last_fetch = snapshot.last_fetch.or_else(|| {
             std::fs::metadata(dirs.0.join("HEAD"))

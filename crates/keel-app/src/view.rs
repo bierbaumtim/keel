@@ -23,7 +23,7 @@ mod tests;
 mod viewer;
 mod xsd;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -197,6 +197,8 @@ pub struct Keel {
     branch: Entity<InputState>,
     /// The branch field below the bar is open.
     switching: bool,
+    /// Of all repositories, for the suggestions below that field.
+    branch_names: BTreeSet<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -378,6 +380,7 @@ impl Keel {
             filter,
             branch,
             switching: false,
+            branch_names: Default::default(),
             _subscriptions: subscriptions,
         };
         this.arrange(cx);
@@ -492,6 +495,22 @@ impl Keel {
             gpui_kit::private::anyhow::Ok(())
         })
         .detach();
+    }
+
+    /// Shows the branch field, and reads the names it suggests.
+    fn open_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.switching = true;
+        self.branch.update(cx, |input, cx| input.focus(window, cx));
+        self.branch_names.clear();
+        let paths = self.rows.iter().map(|row| row.entry.path.clone()).collect();
+        self.gather(
+            paths,
+            Default::default(),
+            |git, repo| git.branch_names(repo).unwrap_or_default(),
+            |this, _, names| this.branch_names.extend(names),
+            cx,
+        );
+        cx.notify();
     }
 
     /// Shows the repository in the detail panel.

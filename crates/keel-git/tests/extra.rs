@@ -238,7 +238,7 @@ fn reads_a_cache_and_never_changes_it() {
     // The overview and the page read it like any repository.
     let snapshot = git.snapshot(&cache).unwrap();
     assert_eq!(snapshot.status.head, keel_git::Head::Branch("main".into()));
-    assert_eq!(snapshot.branches, ["main"]);
+    assert_eq!(git.branch_names(&cache).unwrap(), ["main"]);
     assert!(snapshot.last_fetch.is_some());
     let now = git.inspect(&cache);
     assert!(now.snapshot.is_ok() && now.changes.unwrap().is_empty());

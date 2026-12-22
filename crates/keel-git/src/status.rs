@@ -47,8 +47,6 @@ pub struct Snapshot {
     pub status: Status,
     pub operation: Option<Operation>,
     pub last_fetch: Option<SystemTime>,
-    /// Local and remote branch names, without the remote's name.
-    pub branches: Vec<String>,
     /// Submodules not checked out.
     pub submodules_missing: u32,
     /// Submodules on another commit than recorded, or with changes.
@@ -77,13 +75,12 @@ impl Git {
         if bare {
             return self.cache_snapshot(repo, &dirs);
         }
-        let branches = self.refs(repo)?.into_iter().map(|r| r.branch).collect();
         let status = self.status(repo).map_err(|error| error.to_string())??;
         // A broken `.gitmodules` must not hide the rest of the repository.
         let submodules = self
             .submodules_among(repo, &status.changed_submodules)
             .unwrap_or_default();
-        Ok(snapshot(&dirs, status, branches, &submodules))
+        Ok(snapshot(&dirs, status, &submodules))
     }
 
     /// [`Git::snapshot`] and the changed files and what goes with them, reading
@@ -122,16 +119,9 @@ impl Git {
             Err(_) => Ok(Vec::new()),
         };
         let snapshot = dirs.as_ref().map_err(String::clone).and_then(|dirs| {
-            // A broken ref must not hide the rest of the repository.
-            let branches = references
-                .iter()
-                .flatten()
-                .filter_map(|reference| Ref::parse(&reference.full))
-                .map(|r| r.branch)
-                .collect();
             let status = status.clone().map_err(String::clone)?;
             let submodules = submodules.as_deref().unwrap_or_default();
-            Ok(snapshot(dirs, status, branches, submodules))
+            Ok(snapshot(dirs, status, submodules))
         });
         let git_dir = dirs.ok().map(|(git_dir, _)| git_dir);
         let conflicted = changes.as_ref().is_ok_and(|all| {
@@ -154,6 +144,14 @@ impl Git {
             references,
             submodules,
         }
+    }
+
+    /// Local and remote branch names, without the remote's name, sorted.
+    pub fn branch_names(&self, repo: &Path) -> Result<Vec<String>, String> {
+        let mut names: Vec<String> = self.refs(repo)?.into_iter().map(|r| r.branch).collect();
+        names.sort();
+        names.dedup();
+        Ok(names)
     }
 
     /// The directories, and whether the repository is bare.
@@ -262,7 +260,6 @@ impl Ref {
 pub(crate) fn snapshot(
     (git_dir, common_dir): &Dirs,
     status: Status,
-    mut branches: Vec<String>,
     submodules: &[Submodule],
 ) -> Snapshot {
     let fetched = |dir: &Path| {
@@ -270,8 +267,6 @@ pub(crate) fn snapshot(
             .and_then(|meta| meta.modified())
             .ok()
     };
-    branches.sort();
-    branches.dedup();
     let count = |state| submodules.iter().filter(|one| one.state == state).count() as u32;
     Snapshot {
         submodules_missing: count(SubmoduleState::Missing),
@@ -279,7 +274,6 @@ pub(crate) fn snapshot(
         status,
         operation: operation(git_dir),
         last_fetch: fetched(git_dir).max(fetched(common_dir)),
-        branches,
     }
 }
 

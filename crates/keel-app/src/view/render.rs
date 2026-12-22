@@ -394,11 +394,12 @@ impl Keel {
                 Btn::new(
                     "switch",
                     click(cx, |this, window, cx| {
-                        this.switching = !this.switching;
                         if this.switching {
-                            this.branch.update(cx, |input, cx| input.focus(window, cx));
+                            this.switching = false;
+                            cx.notify();
+                        } else {
+                            this.open_switch(window, cx);
                         }
-                        cx.notify();
                     }),
                 )
                 .icon(icon(Lucide::GitBranch))
@@ -496,15 +497,11 @@ impl Keel {
         if typed.is_empty() {
             return None;
         }
-        let mut names: Vec<&String> = self
-            .rows
+        let names: Vec<&String> = self
+            .branch_names
             .iter()
-            .filter_map(Row::info)
-            .flat_map(|info| &info.branches)
             .filter(|name| name.to_lowercase().contains(&typed))
             .collect();
-        names.sort();
-        names.dedup();
         if matches!(names.as_slice(), [only] if only.to_lowercase() == typed) {
             return None;
         }

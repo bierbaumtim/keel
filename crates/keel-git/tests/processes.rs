@@ -22,11 +22,11 @@ fn reading_a_repository_starts_few_processes() {
     let (_, repo) = f.origin_and_clone();
     let git = f.runner();
 
-    // Filter config, branches, status.
+    // Filter config, status.
     let snapshot = |git: &Git| {
         git.snapshot(&repo).unwrap();
     };
-    assert_eq!(started(&git, &repo, snapshot), 3);
+    assert_eq!(started(&git, &repo, snapshot), 2);
 
     // Filter config, references, status.
     let inspect = |git: &Git| {
@@ -63,8 +63,8 @@ fn submodules_are_listed_again_only_after_the_index_changed() {
         git.processes_started() - before
     };
 
-    assert_eq!(snapshot(&git), 4);
     assert_eq!(snapshot(&git), 3);
+    assert_eq!(snapshot(&git), 2);
     f.commit(&repo, "another", "content");
-    assert_eq!(snapshot(&git), 4);
+    assert_eq!(snapshot(&git), 3);
 }

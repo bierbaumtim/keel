@@ -225,8 +225,8 @@ fn switch_tracks_remote_branches_and_skips_the_rest() {
     f.git(&origin, &["branch", "feature/x"]);
     let runner = f.runner();
     done(runner.perform(&clone, &FETCH));
-    let snapshot = runner.snapshot(&clone).unwrap();
-    assert_eq!(snapshot.branches, ["feature/x", "main"]);
+    let names = runner.branch_names(&clone).unwrap();
+    assert_eq!(names, ["feature/x", "main"]);
 
     let switch = |branch: &str| runner.perform(&clone, &Action::Switch(branch.into()));
     assert_eq!(switch("main"), Outcome::Skipped(Skip::AlreadyThere));
