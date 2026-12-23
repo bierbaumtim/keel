@@ -1,0 +1,21 @@
+# Which licenses may be in the Keel app; the first that fits is taken where there
+# is a choice. `scripts/license-notices.sh` stops at any other.
+accepted = [
+    # First: its text needs no name, which many packages leave out.
+    "Apache-2.0",
+    "MIT",
+    "Apache-2.0 WITH LLVM-exception",
+    "ISC",
+    "Zlib",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    "0BSD",
+    "BSL-1.0",
+    "CC0-1.0",
+    "MPL-2.0",
+]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+# Keel's own packages; they come with LICENSE.
+private = { ignore = true }

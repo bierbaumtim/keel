@@ -122,6 +122,8 @@ A tag starts the pipeline of its kind. Set the version in the `Cargo.toml` first
 
 Keel and the plugin are only released with a released protocol: if it has changed since the last `protocol/v…` tag, release it first. `scripts/check-release.sh <tag>` checks this for a local tag.
 
+Keel's packages contain the licenses of its dependencies. A dependency with a license that is not in `about.toml` stops the release; `scripts/license-notices.sh` writes the same file locally.
+
 The design is described in [docs/SPEC.md](docs/SPEC.md) (German).
 
 ## License

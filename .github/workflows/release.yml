@@ -42,6 +42,11 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+
       - name: Metal toolchain
         run: xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
 
@@ -51,6 +56,13 @@ jobs:
         env:
           VERSION: ${{ env.VERSION }}
           BUNDLE_ID: io.github.bierbaumtim.keel
+
+      # Before signing, which covers every file in the app.
+      - name: License notices
+        run: |
+          resources=target/package/Keel.app/Contents/Resources
+          cp LICENSE "$resources/"
+          bash scripts/license-notices.sh aarch64-apple-darwin "$resources/THIRD-PARTY-LICENSES.txt"
 
       - name: Sign and notarize
         run: bash scripts/sign-macos.sh
@@ -88,6 +100,11 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      - name: Install cargo-about
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+
       - name: Build
         run: cargo build --release -p keel-app --target x86_64-pc-windows-msvc
 
@@ -97,7 +114,8 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           dir="Keel-$VERSION-x86_64-pc-windows-msvc"
           mkdir "$dir"
-          cp target/x86_64-pc-windows-msvc/release/keel.exe assets/keel.ico "$dir/"
+          cp target/x86_64-pc-windows-msvc/release/keel.exe assets/keel.ico LICENSE "$dir/"
+          bash scripts/license-notices.sh x86_64-pc-windows-msvc "$dir/THIRD-PARTY-LICENSES.txt"
           7z a "$dir.zip" "$dir"
 
       - name: Upload
