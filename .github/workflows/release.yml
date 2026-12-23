@@ -106,7 +106,7 @@ jobs:
           tool: cargo-about@0.9.3
 
       - name: Build
-        run: cargo build --release -p keel-app --target x86_64-pc-windows-msvc
+        run: cargo build --profile dist -p keel-app --target x86_64-pc-windows-msvc
 
       - name: Archive
         shell: bash
@@ -114,7 +114,7 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           dir="Keel-$VERSION-x86_64-pc-windows-msvc"
           mkdir "$dir"
-          cp target/x86_64-pc-windows-msvc/release/keel.exe assets/keel.ico LICENSE "$dir/"
+          cp target/x86_64-pc-windows-msvc/dist/keel.exe assets/keel.ico LICENSE "$dir/"
           bash scripts/license-notices.sh x86_64-pc-windows-msvc "$dir/THIRD-PARTY-LICENSES.txt"
           7z a "$dir.zip" "$dir"
 
