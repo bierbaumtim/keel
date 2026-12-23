@@ -1,6 +1,8 @@
 //! Adding a plugin from a git repository at a tag: clone it, build it, add it.
 
 use crate::worker;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
@@ -10,6 +12,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::*;
+use keel_git::Git;
 use rust_i18n::t;
 
 use super::Keel;
@@ -42,6 +45,33 @@ fn source_folder(url: &str, tag: &str, name: Option<&str>) -> String {
             }
         })
         .collect()
+}
+
+/// Clones and builds `source` in a folder of its own below `parent`. What an
+/// earlier try left there is replaced, unless one of the `installed` programs is
+/// in it.
+fn fetch_and_build(
+    git: &Git,
+    parent: &Path,
+    source: &PluginSource,
+    installed: &[PathBuf],
+    env: &[(OsString, OsString)],
+) -> Result<PathBuf, String> {
+    let name = source.name.as_deref();
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    let folder = source_folder(&source.url, &source.tag, name);
+    // Compared by their real paths, but a link itself is removed, not its target.
+    let target = parent.join(&folder);
+    if let Ok(old) = target.canonicalize() {
+        let within = |program: &PathBuf| program.canonicalize().is_ok_and(|p| p.starts_with(&old));
+        if !installed.iter().any(within) {
+            std::fs::remove_dir_all(&target).map_err(|error| error.to_string())?;
+        }
+    }
+    let dir = git.clone_at_tag(&source.url, &source.tag, parent, &folder)?;
+    plugin::build(&dir, name, env).inspect_err(|_| {
+        let _ = std::fs::remove_dir_all(&dir);
+    })
 }
 
 impl Keel {
@@ -84,21 +114,18 @@ impl Keel {
             .as_ref()
             .map(|setup| setup.env.clone())
             .unwrap_or_default();
-        let source = PluginSource {
-            url: url.clone(),
-            tag: tag.clone(),
-            name: name.clone(),
-        };
+        let source = PluginSource { url, tag, name };
+        let wanted = source.clone();
+        let installed: Vec<PathBuf> = self
+            .config
+            .plugins
+            .iter()
+            .map(|entry| entry.program.clone())
+            .collect();
         let (sender, receiver) = async_channel::bounded(1);
         worker::spawn(move || {
             let parent = config.with_file_name("plugin-src");
-            let result = std::fs::create_dir_all(&parent)
-                .map_err(|error| error.to_string())
-                .and_then(|()| {
-                    let folder = source_folder(&url, &tag, name.as_deref());
-                    git.clone_at_tag(&url, &tag, &parent, &folder)
-                })
-                .and_then(|dir| plugin::build(&dir, name.as_deref(), &env));
+            let result = fetch_and_build(&git, &parent, &wanted, &installed, &env);
             drop(sender.send_blocking(result));
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -244,7 +271,52 @@ impl Keel {
 
 #[cfg(test)]
 mod tests {
-    use super::source_folder;
+    use std::fs;
+
+    use keel_git::Git;
+
+    use super::{fetch_and_build, source_folder};
+    use crate::config::PluginSource;
+    use crate::view::tests::{git, isolation};
+
+    #[test]
+    fn a_failed_or_left_over_install_does_not_block_the_next() {
+        let root = std::env::temp_dir().join(format!("keel plugin again {}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (repo, parent) = (root.join("tool"), root.join("plugin-src"));
+        fs::create_dir_all(repo.join("src")).unwrap();
+        let commit = |main: &str| {
+            fs::write(repo.join("src/main.rs"), main).unwrap();
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-q", "-m", "x"]);
+            git(&repo, &["tag", "-f", "v1"]);
+        };
+        git(&repo, &["init", "-q", "-b", "main"]);
+        fs::write(
+            repo.join("Cargo.toml"),
+            "[package]\nname = \"tool\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
+        )
+        .unwrap();
+        let source = PluginSource {
+            url: repo.to_str().unwrap().into(),
+            tag: "v1".into(),
+            name: None,
+        };
+        let runner = Git::new(isolation(), None);
+        let install = |installed: &[_]| fetch_and_build(&runner, &parent, &source, installed, &[]);
+
+        commit("not rust");
+        assert!(install(&[]).is_err());
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 0);
+        commit("fn main() {}");
+        let program = install(&[]).unwrap();
+        // One that is installed is left alone, one that no longer is gets replaced.
+        let error = install(std::slice::from_ref(&program)).unwrap_err();
+        assert!(error.contains("already exists"), "{error}");
+        assert!(program.is_file());
+        assert_eq!(install(&[]).unwrap(), program);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn names_the_folder_after_repository_and_tag() {
