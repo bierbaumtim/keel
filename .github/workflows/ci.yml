@@ -30,6 +30,22 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      # Cargo.lock is not in the repository. Without the one of the last run, every
+      # new release of a dependency makes the cached build below useless. A changed
+      # Cargo.toml or a new week starts without it, so with the newest versions.
+      - name: Get the week
+        run: echo "WEEK=$(date +%G-%V)" >> "$GITHUB_ENV"
+
+      - name: Cache Cargo.lock
+        uses: actions/cache@v6
+        with:
+          path: Cargo.lock
+          key: cargo-lock-macos-${{ env.WEEK }}-${{ hashFiles('**/Cargo.toml') }}
+
+      # Creates the file if there is none; versions already in it stay.
+      - name: Create Cargo.lock
+        run: cargo update --workspace
+
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
@@ -41,10 +57,17 @@ jobs:
         run: cargo fmt --check
 
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        # If it fails, once more with the newest versions: a kept Cargo.lock must never be the reason.
+        run: cargo clippy --workspace --all-targets -- -D warnings || { cargo update && cargo clippy --workspace --all-targets -- -D warnings; }
 
       - name: Test
-        run: cargo test --workspace
+        # As above, but only if there are newer versions: a flaky test must not pass by a second try.
+        run: |
+          cargo test --workspace && exit 0
+          old=$(shasum Cargo.lock)
+          cargo update
+          [ "$old" != "$(shasum Cargo.lock)" ]
+          cargo test --workspace
 
   windows:
     name: test (windows)
@@ -62,9 +85,7 @@ jobs:
         with:
           components: clippy
 
-      # Cargo.lock is not in the repository. Without the one of the last run, every
-      # new release of a dependency makes the cached build below useless. A changed
-      # Cargo.toml or a new week starts without it, so with the newest versions.
+      # Why and how: see the macOS job.
       - name: Get the week
         run: echo "WEEK=$(Get-Date -UFormat '%G-%V')" >> $env:GITHUB_ENV
 
@@ -96,7 +117,15 @@ jobs:
           }
 
       - name: Test
-        run: cargo test --workspace
+        # As above, but only if there are newer versions: a flaky test must not pass by a second try.
+        run: |
+          cargo test --workspace
+          if ($LASTEXITCODE -ne 0) {
+            $old = (Get-FileHash Cargo.lock).Hash
+            cargo update
+            if ((Get-FileHash Cargo.lock).Hash -eq $old) { exit 1 }
+            cargo test --workspace
+          }
         env:
           # Less to compile and link; nobody debugs these programs.
           CARGO_PROFILE_DEV_DEBUG: 0
