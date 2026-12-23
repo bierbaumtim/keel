@@ -130,6 +130,7 @@ The release notes are made from the commits since the last tag of the same kind 
 
 - Types, each a group of its own: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`. A `!` before the colon marks a breaking change.
 - Targets: `keel`, `sdk` (the protocol and the SDK) and `plugin-dotnet`; several with a comma, `fix(keel,sdk): …`. A commit is only in the notes of its targets, without a target in all of them.
+- CI warns about messages in another form, but does not fail.
 
 Keel and the plugin are only released with a released protocol: if it has changed since the last `protocol/v…` tag, release it first. `scripts/check-release.sh <tag>` checks this for a local tag.
 

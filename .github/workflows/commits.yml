@@ -1,0 +1,28 @@
+name: Commit messages
+
+# Apart from CI, which skips documentation and cancels replaced runs: every
+# commit is to be looked at. Only warns.
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check the commit messages
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check
+        continue-on-error: true
+        run: bash scripts/check-commits.sh "$OLD" "$NEW"
+        env:
+          OLD: ${{ github.event.pull_request.base.sha || github.event.before }}
+          NEW: ${{ github.event.pull_request.head.sha || github.sha }}
