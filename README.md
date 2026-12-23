@@ -112,13 +112,24 @@ cargo test -p keel-dotnet -- --ignored
 
 ### Releases
 
-A tag starts the pipeline of its kind. Set the version in the `Cargo.toml` first; a tag that differs is refused.
+`scripts/release.sh` sets the version, tests, commits, tags and, after a question, pushes. In Claude Code, `/release` does the same and watches the pipelines.
+
+```bash
+scripts/release.sh keel 0.1.1
+```
+
+Several go in one call, such as `protocol 0.2.0 keel 0.2.0`; the kinds are `keel`, `protocol` and `dotnet`. The pushed tag starts the pipeline of its kind; one that differs from the version in the `Cargo.toml` is refused.
 
 | Tag | Releases | Version in |
 | --- | --- | --- |
 | `vX.X.X` | Keel for macOS (signed) and Windows | `Cargo.toml` |
 | `protocol/vX.X.X` | Protocol and SDK, for plugins | `crates/keel-plugin-protocol` and `crates/keel-plugin-sdk` |
 | `plugin/dotnet/vX.X.X` | The .NET plugin, built by Keel from the tag | `crates/keel-dotnet` |
+
+The release notes are made from the commits since the last tag of the same kind (`scripts/changelog.sh <tag>`), so commit messages have the form `<type>(<target>): <text>`, such as `fix(keel): keep the tab when a repository is removed`.
+
+- Types, each a group of its own: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`. A `!` before the colon marks a breaking change.
+- Targets: `keel`, `sdk` (the protocol and the SDK) and `plugin-dotnet`; several with a comma, `fix(keel,sdk): …`. A commit is only in the notes of its targets, without a target in all of them.
 
 Keel and the plugin are only released with a released protocol: if it has changed since the last `protocol/v…` tag, release it first. `scripts/check-release.sh <tag>` checks this for a local tag.
 

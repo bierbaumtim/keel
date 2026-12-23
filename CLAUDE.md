@@ -35,6 +35,7 @@ Releases: `vX.X.X` (Keel), `protocol/vX.X.X` (protocol and SDK, same version), `
 
 ## Git
 
+- Commit messages: `<type>(<target>): <text>`. Types: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`. Targets: `keel`, `sdk`, `plugin-dotnet`. The release notes are made from them (`README.md`, Releases).
 - Never commit or push `Cargo.lock`, though it is tracked: stage files by name, not with `git add -u` or `-a`.
 
 ## Safety rules
