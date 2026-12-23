@@ -1,6 +1,6 @@
 # Keel – Spezifikation (Entwurf)
 
-Stand: 18.12.2026 · „Keel“ ist der Arbeitstitel (Name des Repos).
+Stand: 18.12.2026
 
 ## 1. Vision und Umfang
 

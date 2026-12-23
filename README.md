@@ -1,8 +1,15 @@
+<img src="assets/icon.svg" alt="" width="128">
+
 # Keel
 
-A desktop app for developers, written in Rust with [GPUI](https://www.gpui.rs). It works with many Git repositories at once and runs ASP.NET servers. "Keel" is a working title.
+A desktop app for developers, written in Rust with [GPUI](https://www.gpui.rs). It works with many Git repositories at once and runs ASP.NET servers.
 
-Early stage (0.1.0), for personal use. Developed on macOS; Windows is a target but has not been tried on a real machine yet.
+> [!WARNING]
+> **Keel is beta software.** Expect bugs and unfinished parts.
+>
+> It is a private tool that I build for my own use and make publicly available. You are welcome to use it, but it comes without support or any warranty, and features can change or disappear at any time.
+
+Developed on macOS; Windows is a target but has not been tried on a real machine yet.
 
 ## Features
 
