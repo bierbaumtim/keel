@@ -4,6 +4,7 @@
 use crate::worker;
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::tab::{Tab as TabItem, TabBar};
 use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -20,6 +21,9 @@ const STALE: Duration = Duration::from_secs(60);
 /// The most that are listed.
 const SHOWN: usize = 100;
 
+/// The tabs, in their order.
+const SOURCES: [TextSource; 2] = [TextSource::GitHub, TextSource::GitLab];
+
 #[derive(Default)]
 pub(super) struct Notifications {
     items: Vec<HostNotification>,
@@ -27,11 +31,19 @@ pub(super) struct Notifications {
     errors: Vec<(&'static str, String)>,
     loading: bool,
     read: Option<Instant>,
+    /// The tab that is shown, as an index into `SOURCES`.
+    tab: usize,
 }
 
 impl Notifications {
     pub(super) fn unread(&self) -> usize {
         self.items.iter().filter(|item| item.unread).count()
+    }
+
+    /// What the shown tab lists.
+    fn listed(&self) -> impl Iterator<Item = &HostNotification> {
+        let source = SOURCES[self.tab];
+        self.items.iter().filter(move |item| item.source == source)
     }
 
     /// Read again at the next showing, if it has been a while.
@@ -66,7 +78,7 @@ impl Keel {
         let (sender, receiver) = async_channel::bounded(1);
         worker::spawn(move || {
             let read = |source| (source, git.host_notifications(source));
-            let both = [TextSource::GitHub, TextSource::GitLab].map(read);
+            let both = SOURCES.map(read);
             drop(sender.send_blocking(both));
         });
         cx.spawn(async move |this, cx| {
@@ -98,11 +110,25 @@ impl Keel {
             self.read_notifications(cx);
         }
         let state = &self.notifications;
+        let name = service(SOURCES[state.tab]);
+        let unread = state.listed().filter(|item| item.unread).count();
         let bar = h_flex()
             .gap_2()
             .child(
+                TabBar::new("notifications-source")
+                    .segmented()
+                    .selected_index(state.tab)
+                    .on_click(cx.listener(|this, index: &usize, _, cx| {
+                        this.notifications.tab = *index;
+                        cx.notify();
+                    }))
+                    .children(
+                        SOURCES
+                            .map(|source| TabItem::new().cursor_pointer().label(service(source))),
+                    ),
+            )
+            .child(
                 clickable("reread-notifications")
-                    .small()
                     .icon(icon(Lucide::RotateCw))
                     .tooltip(t!("refresh").to_string())
                     .accessibility_label(t!("refresh").to_string())
@@ -111,16 +137,23 @@ impl Keel {
                         this.read_notifications(cx);
                     })),
             )
-            .child(t!("notifications_unread", n = state.unread()).to_string());
-        let errors = state.errors.iter().map(|(name, error)| {
-            div()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t!("notifications_unread", n = unread)),
+            );
+        let error = state.errors.iter().find(|(from, _)| *from == name);
+        let error = error.map(|(_, error)| {
+            h_flex()
+                .gap_2()
                 .text_sm()
-                .text_color(cx.theme().muted_foreground)
+                .text_color(cx.theme().red_light)
+                .child(icon(Lucide::BadgeInfo))
                 .child(format!("{name}: {error}"))
         });
         let rows: Vec<_> = state
-            .items
-            .iter()
+            .listed()
             .take(SHOWN)
             .enumerate()
             .map(|(index, item)| {
@@ -151,7 +184,12 @@ impl Keel {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(Tag::secondary().small().child(item.kind.clone()))
+                            .child(
+                                Tag::secondary()
+                                    .rounded_full()
+                                    .small()
+                                    .child(item.kind.clone()),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -165,7 +203,7 @@ impl Keel {
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!("{title} · {}", item.reason)),
+                            .child(format!("{title} · {} · {}", item.reason, item.time)),
                     )
             })
             .collect();
@@ -173,11 +211,12 @@ impl Keel {
             if state.loading {
                 waiting(t!("running"), cx).into_any_element()
             } else {
-                nothing(Lucide::Bell, t!("no_notifications")).into_any_element()
+                nothing(Lucide::Bell, t!("no_notifications", service = name)).into_any_element()
             }
         } else {
             div()
-                .id("notifications")
+                // One id per tab, so that each keeps its own scroll position.
+                .id(("notifications", state.tab))
                 .size_full()
                 .overflow_y_scroll()
                 .children(rows)
@@ -186,7 +225,15 @@ impl Keel {
         v_flex()
             .size_full()
             .gap_2()
-            .child(panel(cx).gap_1().child(bar).children(errors))
+            .child(
+                panel(cx).child(
+                    h_flex()
+                        .gap_4()
+                        .justify_between()
+                        .child(bar)
+                        .children(error),
+                ),
+            )
             .child(panel(cx).flex_1().min_h_0().child(body))
             .into_any_element()
     }
@@ -207,7 +254,35 @@ impl Keel {
 
 #[cfg(test)]
 mod tests {
-    use super::web;
+    use super::{HostNotification, Notifications, SOURCES, web};
+
+    #[test]
+    fn a_tab_lists_only_its_service() {
+        let item = |source, id: &str| HostNotification {
+            source,
+            id: id.into(),
+            title: String::new(),
+            repo: String::new(),
+            kind: String::new(),
+            reason: String::new(),
+            time: String::new(),
+            unread: true,
+            url: None,
+            repo_url: None,
+        };
+        let [github, gitlab] = SOURCES;
+        let mut state = Notifications {
+            items: vec![item(github, "1"), item(gitlab, "2"), item(github, "3")],
+            ..Default::default()
+        };
+        let ids = |state: &Notifications| -> Vec<String> {
+            state.listed().map(|item| item.id.clone()).collect()
+        };
+        assert_eq!(ids(&state), ["1", "3"]);
+        state.tab = 1;
+        assert_eq!(ids(&state), ["2"]);
+        assert_eq!(state.unread(), 3);
+    }
 
     #[test]
     fn opens_only_web_addresses() {

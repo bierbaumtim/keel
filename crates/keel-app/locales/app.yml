@@ -1239,11 +1239,11 @@ notifications:
   en: 'Notifications'
   de: 'Benachrichtigungen'
 no_notifications:
-  en: 'Nothing new on GitHub or GitLab'
-  de: 'Nichts Neues bei GitHub oder GitLab'
+  en: 'Nothing new on %{service}'
+  de: 'Nichts Neues bei %{service}'
 notifications_unread:
-  en: '%{n} unread. Read through gh and glab, which need to be installed and logged in.'
-  de: '%{n} ungelesen. Gelesen über gh und glab; beide müssen installiert und angemeldet sein.'
+  en: '%{n} unread'
+  de: '%{n} ungelesen'
 no_activity:
   en: 'No commits in this period'
   de: 'Keine Commits in diesem Zeitraum'
