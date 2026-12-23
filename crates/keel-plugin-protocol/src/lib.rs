@@ -558,6 +558,12 @@ mod tests {
         assert!(matches!(new, FromPlugin::Register { overview, .. } if overview.len() == 1));
     }
 
+    /// The tag of a release says which protocol it has.
+    #[test]
+    fn the_package_has_the_version_of_the_protocol() {
+        assert!(env!("CARGO_PKG_VERSION").starts_with(&format!("{VERSION}.")));
+    }
+
     #[test]
     fn what_a_newer_minor_version_adds_is_ignored() {
         let message: FromPlugin =

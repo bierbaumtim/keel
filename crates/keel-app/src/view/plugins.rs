@@ -945,7 +945,28 @@ impl Keel {
         self.add_plugins_from(programs, None, cx);
     }
 
-    pub(super) fn add_plugins_from(
+    /// Adds a plugin that Keel built, in place of its older version if there is
+    /// one: that keeps the id, and with it the data and the open tabs.
+    pub(super) fn add_built_plugin(
+        &mut self,
+        program: PathBuf,
+        source: PluginSource,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.config.replaced_by(&program, &source) else {
+            return self.add_plugins_from(vec![program], Some(source), cx);
+        };
+        entry.program = program;
+        entry.source = Some(source);
+        let (id, enabled) = (entry.id.clone(), entry.enabled);
+        self.plugin_updates.remove(&id);
+        self.save();
+        if enabled {
+            self.start_plugin(&id, cx);
+        }
+    }
+
+    fn add_plugins_from(
         &mut self,
         programs: Vec<PathBuf>,
         source: Option<PluginSource>,

@@ -141,6 +141,30 @@ fn clones_a_tag_and_nothing_else() {
 }
 
 #[test]
+fn finds_the_newest_tag_of_the_same_kind() {
+    let f = Fixture::new("latest tag");
+    let (origin, _) = f.origin_and_clone();
+    let (url, git) = (origin.to_str().unwrap(), f.runner());
+    for tag in [
+        "v1.9.0",
+        "v1.10.0",
+        "protocol/v3.0.0",
+        "plugin/dotnet/v0.9.0",
+        "plugin/dotnet/v0.10.0",
+        "plugin/other/v7.0.0",
+    ] {
+        f.git(&origin, &["tag", tag]);
+    }
+    let latest = |like: &str| git.latest_tag(url, like).unwrap();
+    assert_eq!(latest("v1.0.0").as_deref(), Some("v1.10.0"));
+    assert_eq!(
+        latest("plugin/dotnet/v0.1.0").as_deref(),
+        Some("plugin/dotnet/v0.10.0")
+    );
+    assert_eq!(latest("plugin/gone/v1.0.0"), None);
+}
+
+#[test]
 fn makes_a_folder_a_repository_and_keeps_its_files() {
     let f = Fixture::new("init");
     let git = f.runner();

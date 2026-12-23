@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use keel_git::PullMode;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoEntry {
@@ -66,8 +65,8 @@ pub struct PluginSource {
     pub name: Option<String>,
 }
 
-/// The id of the plugin that has the servers, which Keel had built in before.
-pub const DOTNET_PLUGIN: &str = "dotnet";
+/// The plugin whose pages the tabs of Keel's own servers became.
+const DOTNET_PLUGIN: &str = "dotnet";
 
 /// A page open in the window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,20 +154,6 @@ pub struct Config {
     /// Programs the user added as plugins.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub plugins: Vec<PluginEntry>,
-    // What Keel kept for the servers before the .NET plugin. Read once, handed
-    // to the plugin by `migrate_servers`, and never written again.
-    #[serde(skip_serializing)]
-    pub(crate) server_roots: Option<Value>,
-    #[serde(skip_serializing)]
-    pub(crate) servers: Option<Value>,
-    #[serde(skip_serializing)]
-    pub(crate) groups: Option<Value>,
-    #[serde(skip_serializing)]
-    pub(crate) dotnet: Option<Value>,
-    #[serde(skip_serializing)]
-    pub(crate) console_lines: Option<Value>,
-    #[serde(skip_serializing)]
-    pub(crate) stop_grace: Option<Value>,
     /// The sizes dragged dividers were left at, the same for every repository.
     pub panes: BTreeMap<String, f32>,
     // `None` below follows the built-in default, also one that changes later.
@@ -217,12 +202,6 @@ impl Default for Config {
             active_tab: 0,
             repos: Vec::new(),
             plugins: Vec::new(),
-            server_roots: None,
-            servers: None,
-            groups: None,
-            dotnet: None,
-            console_lines: None,
-            stop_grace: None,
             panes: BTreeMap::new(),
             scan_depth: None,
             scan_skip: Vec::new(),
@@ -247,71 +226,34 @@ impl Config {
     /// so that the caller does not overwrite it.
     pub fn load(path: &Path) -> Result<Self, String> {
         match fs::read_to_string(path) {
-            Ok(text) => {
-                let mut config: Self = toml::from_str(&text).map_err(|error| error.to_string())?;
-                config.migrate_servers(path)?;
-                Ok(config)
-            }
+            Ok(text) => toml::from_str(&text).map_err(|error| error.to_string()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error.to_string()),
         }
     }
 
-    /// Hands the servers Keel kept itself to the .NET plugin, once: its data
-    /// file is written first, so that nothing is lost if this stops half way.
-    fn migrate_servers(&mut self, path: &Path) -> Result<(), String> {
-        let mut data = serde_json::Map::new();
-        let old = [
-            ("roots", self.server_roots.take()),
-            ("servers", self.servers.take()),
-            ("groups", self.groups.take()),
-            ("dotnet", self.dotnet.take()),
-            ("console_lines", self.console_lines.take()),
-            ("stop_grace", self.stop_grace.take()),
-        ];
-        for (name, value) in old {
-            match value {
-                Some(Value::Null) | None => {}
-                Some(Value::Array(list)) if list.is_empty() => {}
-                Some(value) => {
-                    data.insert(name.into(), value);
-                }
-            }
-        }
-        if data.is_empty() {
-            return Ok(());
-        }
-        // The scan settings are shared with the repositories: copied, not moved.
-        if let Some(depth) = self.scan_depth {
-            data.insert("scan_depth".into(), depth.into());
-        }
-        if !self.scan_skip.is_empty() {
-            data.insert("scan_skip".into(), self.scan_skip.clone().into());
-        }
-        let file = path
-            .with_file_name("plugins")
-            .join(format!("{DOTNET_PLUGIN}.json"));
-        // Data the plugin has saved since is newer than these.
-        if !file.exists() {
-            crate::plugin::save_data(path, DOTNET_PLUGIN, &Value::Object(data))?;
-        }
-        if !self.plugins.iter().any(|plugin| plugin.id == DOTNET_PLUGIN) {
-            let name = if cfg!(windows) {
-                "keel-dotnet.exe"
-            } else {
-                "keel-dotnet"
-            };
-            // Next to the program, where the packages put it.
-            let program = std::env::current_exe()
-                .map_or_else(|_| PathBuf::from(name), |exe| exe.with_file_name(name));
-            self.plugins.push(PluginEntry {
-                id: DOTNET_PLUGIN.into(),
-                program,
-                enabled: true,
-                source: None,
-            });
-        }
-        Ok(())
+    /// The plugin that one built from `source` replaces: an older version of it,
+    /// or one of that name whose program is gone, as Keel's packages had one.
+    pub fn replaced_by(
+        &mut self,
+        program: &Path,
+        source: &PluginSource,
+    ) -> Option<&mut PluginEntry> {
+        let older = |entry: &PluginEntry| {
+            entry
+                .source
+                .as_ref()
+                .is_some_and(|old| old.url == source.url && old.name == source.name)
+        };
+        let gone = |entry: &PluginEntry| {
+            entry.program.file_name() == program.file_name() && !entry.program.exists()
+        };
+        let at = self
+            .plugins
+            .iter()
+            .position(older)
+            .or_else(|| self.plugins.iter().position(gone))?;
+        self.plugins.get_mut(at)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -476,35 +418,21 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A file of Keel before the plugin: its servers go to the plugin's data,
-    /// its tabs to the plugin's pages, and nothing of it is written again.
+    /// A file of Keel before the plugin can still be read, with its tabs.
     #[test]
-    fn hands_the_servers_of_an_old_file_to_the_plugin() {
-        let dir = std::env::temp_dir().join(format!("keel config old {}", std::process::id()));
-        let path = dir.join("config.toml");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            &path,
+    fn reads_an_old_file_with_servers() {
+        let config: Config = toml::from_str(
             r#"
 server_roots = ["/s"]
-dotnet = "/usr/bin/dotnet"
 stop_grace = 5
-servers_collapsed = true
 scan_depth = 3
 tabs = [{ Server = "/s/Api/Api.csproj" }, { Group = "All" }, "Overview"]
 
 [[servers]]
 path = "/s/Api/Api.csproj"
-root = "/s"
-label = "Shop"
-
-[[groups]]
-name = "All"
-servers = ["/s/Api/Api.csproj"]
 "#,
         )
         .unwrap();
-        let config = Config::load(&path).unwrap();
         let page = |page: &str| Tab::Plugin {
             plugin: "dotnet".into(),
             page: page.into(),
@@ -513,25 +441,48 @@ servers = ["/s/Api/Api.csproj"]
             config.tabs,
             [page("s:/s/Api/Api.csproj"), page("g:All"), Tab::Overview]
         );
-        assert_eq!(config.plugins.len(), 1);
-        assert_eq!(config.plugins[0].id, "dotnet");
-        let data = crate::plugin::load_data(&path, "dotnet").unwrap();
-        assert_eq!(data["roots"][0], "/s");
-        assert_eq!(data["servers"][0]["label"], "Shop");
-        assert_eq!(data["groups"][0]["name"], "All");
-        assert_eq!(data["stop_grace"], 5);
-        assert_eq!(data["scan_depth"], 3);
-        // Saved and read again: nothing is handed over twice.
-        config.save(&path).unwrap();
-        let text = fs::read_to_string(&path).unwrap();
-        assert!(!text.contains("servers") && !text.contains("stop_grace"));
-        crate::plugin::save_data(&path, "dotnet", &serde_json::json!({"roots": ["/new"]})).unwrap();
-        let again = Config::load(&path).unwrap();
-        assert_eq!(again.plugins.len(), 1);
-        assert_eq!(
-            crate::plugin::load_data(&path, "dotnet").unwrap()["roots"][0],
-            "/new"
+        assert_eq!(config.scan_depth, Some(3));
+        assert!(config.plugins.is_empty());
+    }
+
+    #[test]
+    fn a_built_plugin_replaces_its_older_version_or_a_missing_program() {
+        let here = std::env::current_exe().unwrap();
+        let file = here.file_name().unwrap();
+        let source = |url: &str, name: &str| PluginSource {
+            url: url.into(),
+            tag: "v1".into(),
+            name: Some(name.into()),
+        };
+        let entry = |id: &str, program: PathBuf, source| PluginEntry {
+            id: id.into(),
+            program,
+            enabled: true,
+            source,
+        };
+        let mut config = Config {
+            plugins: vec![
+                entry("gone", Path::new("/gone").join(file), None),
+                entry("present", here.clone(), None),
+                entry("other", "/x/other".into(), Some(source("u", "other"))),
+                entry("old", "/x/old".into(), Some(source("u", "p"))),
+            ],
+            ..Config::default()
+        };
+        let new = Path::new("/new").join(file);
+        let mut id = |url: &str, name: &str| {
+            config
+                .replaced_by(&new, &source(url, name))
+                .map(|entry| entry.id.clone())
+        };
+        assert_eq!(id("u", "p").as_deref(), Some("old"));
+        assert_eq!(id("elsewhere", "p").as_deref(), Some("gone"));
+        config.plugins.remove(0);
+        // A program that is there is the user's own choice.
+        assert!(
+            config
+                .replaced_by(&new, &source("elsewhere", "p"))
+                .is_none()
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 }

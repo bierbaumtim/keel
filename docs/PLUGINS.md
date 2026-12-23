@@ -235,9 +235,22 @@ Das Programm `keel-dotnet` (Crate `keel-dotnet`, `src/main.rs`) ersetzt das eing
 | `busy { count, paths }` | Das Plugin meldet, was läuft. Keel fragt vor dem Beenden und gibt dem Plugin bis zu 30 Sekunden, und es warnt vor Pull und Wechsel unter einem laufenden Server |
 | `Plugin::closed` im SDK | Keel schließt stdin, das Plugin stoppt seine Server und endet. Ein Signal würde sie zurücklassen, denn sie laufen in eigenen Sitzungen |
 
-**Einmalige Übernahme.** Beim Laden einer alten `config.toml` mit Servern schreibt Keel die Server, Gruppen, Ordner und Einstellungen in die Daten des Plugins `dotnet` und trägt das mitgelieferte Programm neben der App-Datei ein. Das ist die **einzige Ausnahme** von „Ein Plugin startet nur durch eine ausdrückliche Handlung“ (Abschnitt 7): Der Nutzer hat die Server selbst angelegt, und das Programm gehört zur App. Tabs `Server` und `Group` werden zu Seiten `s:<Projekt>` und `g:<Name>` des Plugins. Bei Neuinstallationen trägt der Nutzer `keel-dotnet` selbst ein.
+**Installation.** Das Plugin gehört nicht zu Keels Paketen. Der Nutzer installiert es unter Einstellungen → Plugins aus Git: Adresse dieses Repositorys, ein Tag `plugin/dotnet/vX.X.X` und der Paketname `keel-dotnet`. Ein neuerer Tag ersetzt den vorhandenen Eintrag und behält ID, Daten und Tabs. Das gilt auch für einen Eintrag, dessen gleichnamiges Programm es nicht mehr gibt, etwa das früher mitgelieferte. Tabs `Server` und `Group` aus alten Dateien werden zu Seiten `s:<Projekt>` und `g:<Name>` des Plugins.
 
 **Weggefallen:** die Server-Seite der Übersicht, das Ziehen von Ordnern auf die Server-Übersicht (stattdessen auf die Seite „Server“ des Plugins), Umbenennen in der Seitenleiste (Feld „Eigener Name“ auf der Server-Seite), Port-Klick zeigt im Plugin als Knopf. Die Konsole zeigt die letzten 500 Zeilen; der Filter durchsucht alle gehaltenen.
+
+## 11. Versionen und Releases
+
+| Tag | Inhalt |
+|---|---|
+| `protocol/vX.X.X` | Protokoll und SDK mit derselben Version; sie beginnt mit der Protokollversion (`VERSION`) |
+| `plugin/dotnet/vX.X.X` | das .NET-Plugin |
+| `vX.X.X` | Keel |
+
+- Plugins in eigenen Repositorys binden das SDK aus Git über einen `protocol/v…`-Tag ein.
+- In diesem Repository bleibt es bei Pfad-Abhängigkeiten. Dafür prüft `scripts/check-release.sh`, dass Keel und das .NET-Plugin nur mit einem veröffentlichten Protokoll erscheinen.
+- Der Hinweis auf neuere Versionen vergleicht nur Tags mit demselben Teil vor dem letzten `/`.
+- Hat ein Plugin eine `Cargo.lock`, baut Keel genau damit. Ohne sie nimmt Cargo die neuesten passenden Versionen.
 
 ## Verworfen
 

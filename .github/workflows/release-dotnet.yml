@@ -1,0 +1,60 @@
+name: Release .NET plugin
+
+on:
+  push:
+    tags:
+      - "plugin/dotnet/v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check
+        run: bash scripts/check-release.sh "$GITHUB_REF_NAME"
+
+  test:
+    name: Test
+    needs: check
+    # The tests do not support Linux, and macOS costs far more.
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test
+        run: cargo test -p keel-dotnet -p keel-process
+
+  release:
+    name: Publish
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Release
+        run: |
+          cat > release_notes.md <<EOF
+          In Keel under Settings → Plugins, add a plugin from git. It is built on your machine, which needs Rust.
+
+          - Address: \`$GITHUB_SERVER_URL/$GITHUB_REPOSITORY\`
+          - Tag: \`$GITHUB_REF_NAME\`
+          - Package name: \`keel-dotnet\`
+          EOF
+          bash scripts/create-release.sh "$GITHUB_REF_NAME" release_notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}

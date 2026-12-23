@@ -1,0 +1,59 @@
+name: Release protocol
+
+on:
+  push:
+    tags:
+      - "protocol/v[0-9]+.[0-9]+.[0-9]+"
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check
+        run: bash scripts/check-release.sh "$GITHUB_REF_NAME"
+
+  test:
+    name: Test
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test
+        run: cargo test -p keel-plugin-protocol -p keel-plugin-sdk
+
+  release:
+    name: Publish
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Release
+        run: |
+          cat > release_notes.md <<EOF
+          For a plugin, in its \`Cargo.toml\`:
+
+          \`\`\`toml
+          keel-plugin-sdk = { git = "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY", tag = "$GITHUB_REF_NAME" }
+          \`\`\`
+          EOF
+          bash scripts/create-release.sh "$GITHUB_REF_NAME" release_notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}

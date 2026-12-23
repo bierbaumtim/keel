@@ -228,7 +228,8 @@ pub fn new_id(program: &Path, taken: impl Fn(&str) -> bool) -> String {
 /// project's build code, so it is only called after the user asked for it.
 ///
 /// With a `name`, the package of that name is built, wherever below `dir` its
-/// `Cargo.toml` is; without one, the project at `dir`.
+/// `Cargo.toml` is; without one, the project at `dir`. A `Cargo.lock` that comes
+/// with the project is kept to; without one the newest versions are taken.
 pub fn build(
     dir: &Path,
     name: Option<&str>,
@@ -240,12 +241,21 @@ pub fn build(
     command.args([
         "build",
         "--release",
-        "--locked",
         "--message-format=json-render-diagnostics",
     ]);
+    let mut package = dir.to_owned();
     if let Some(name) = name {
         let manifest = find_package(dir, name, 0)?;
-        command.arg("--manifest-path").arg(manifest);
+        command.arg("--manifest-path").arg(&manifest);
+        package = manifest;
+    }
+    // It is next to the workspace, which may be above the package.
+    if package
+        .ancestors()
+        .take_while(|folder| folder.starts_with(dir))
+        .any(|folder| folder.join("Cargo.lock").is_file())
+    {
+        command.arg("--locked");
     }
     let output = command
         .current_dir(dir)
@@ -377,18 +387,17 @@ mod tests {
         )
         .unwrap();
         fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
-        // `--locked` needs the lock file that a published plugin has.
-        assert!(build(&dir, None, &[]).is_err_and(|e| e.contains("lock")));
-        fs::write(dir.join("src/bin2.rs"), "fn main() {}").unwrap();
-        let ok = Command::new("cargo")
-            .args(["generate-lockfile"])
-            .current_dir(&dir)
-            .status()
-            .unwrap();
-        assert!(ok.success());
-        fs::remove_file(dir.join("src/bin2.rs")).unwrap();
-        let program = build(&dir, None, &[]).unwrap();
-        assert!(program.is_file());
+        // Without a lock file; cargo then writes one.
+        assert!(build(&dir, None, &[]).unwrap().is_file());
+        assert!(build(&dir, Some("p"), &[]).unwrap().is_file());
+        // One that does not fit is refused, not changed.
+        let lock = dir.join("Cargo.lock");
+        let text = fs::read_to_string(&lock).unwrap();
+        fs::write(&lock, text.replace("0.1.0", "0.0.9")).unwrap();
+        for name in [None, Some("p")] {
+            assert!(build(&dir, name, &[]).is_err_and(|e| e.contains("lock")));
+        }
+        fs::write(&lock, text).unwrap();
         fs::create_dir(dir.join("src/bin")).unwrap();
         fs::write(dir.join("src/bin/two.rs"), "fn main() {}").unwrap();
         assert!(build(&dir, None, &[]).is_err_and(|e| e.contains("more than one")));

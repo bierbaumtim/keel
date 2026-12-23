@@ -113,7 +113,7 @@ impl Keel {
                         let tag = source.tag.clone();
                         this.toasts
                             .push(Notification::success(t!("plugin_installed", tag = tag)));
-                        this.add_plugins_from(vec![program], Some(source), cx);
+                        this.add_built_plugin(program, source, cx);
                     }
                     Err(error) => {
                         if let Some(dialog) = &mut this.plugin_install {
@@ -149,7 +149,7 @@ impl Keel {
                     sources
                         .into_iter()
                         .filter_map(|(id, source)| {
-                            let latest = git.latest_tag(&source.url).ok()??;
+                            let latest = git.latest_tag(&source.url, &source.tag).ok()??;
                             (latest != source.tag).then_some((id, latest))
                         })
                         .collect::<Vec<_>>()

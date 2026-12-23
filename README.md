@@ -24,7 +24,7 @@ Keel stores no credentials. It uses your existing credential helpers, SSH agent 
 
 **Notifications** from GitHub and GitLab, read through the `gh` and `glab` CLIs with their own login (install and log in to them first; Keel stores nothing). The sidebar shows the unread count.
 
-**Servers** (ASP.NET), as the bundled `keel-dotnet` plugin (an older Keel's server list is handed over on the first start):
+**Servers** (ASP.NET), as the `keel-dotnet` plugin, which is not part of Keel's packages. Add it under Settings → Plugins from git, with this repository's address, a `plugin/dotnet/v…` tag and the package name `keel-dotnet`; Keel builds it, which needs Rust:
 
 - Finds `.csproj` files under a folder
 - Builds, runs, restarts and stops them, with coloured, filterable console output
@@ -38,6 +38,7 @@ The interface is available in English and German, with a light and a dark theme.
 **Plugins**, programs of your own that add pages, commands, menus, shortcuts and dialogs without rebuilding Keel:
 
 - Written in Rust with `crates/keel-plugin-sdk`; the interface is described there and drawn by Keel
+- In a repository of its own, a plugin depends on a released version: `keel-plugin-sdk = { git = "https://github.com/bierbaumtim/keel", tag = "protocol/v1.2.0" }`
 - Added under Settings → Plugins; a plugin is a program with all your rights, so add only ones you trust
 - Example with a gallery of elements: `cargo build -p keel-plugin-sdk --example demo`, then add `target/debug/examples/demo`
 - Design and protocol: `docs/PLUGINS.md` (German)
@@ -108,5 +109,17 @@ One test runs a real web app and needs the .NET SDK:
 ```bash
 cargo test -p keel-dotnet -- --ignored
 ```
+
+### Releases
+
+A tag starts the pipeline of its kind. Set the version in the `Cargo.toml` first; a tag that differs is refused.
+
+| Tag | Releases | Version in |
+| --- | --- | --- |
+| `vX.X.X` | Keel for macOS (signed) and Windows | `Cargo.toml` |
+| `protocol/vX.X.X` | Protocol and SDK, for plugins | `crates/keel-plugin-protocol` and `crates/keel-plugin-sdk` |
+| `plugin/dotnet/vX.X.X` | The .NET plugin, built by Keel from the tag | `crates/keel-dotnet` |
+
+Keel and the plugin are only released with a released protocol: if it has changed since the last `protocol/v…` tag, release it first. `scripts/check-release.sh <tag>` checks this for a local tag.
 
 The design is described in [docs/SPEC.md](docs/SPEC.md) (German).

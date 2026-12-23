@@ -334,8 +334,10 @@ impl crate::Git {
         self.clone_into(url, Some(tag), parent, name)
     }
 
-    /// The newest tag of the repository at `url`, by version order.
-    pub fn latest_tag(&self, url: &str) -> Result<Option<String>> {
+    /// The newest tag of the repository at `url`, by version order, among those
+    /// with the same part before the last `/` as `like`: a repository may
+    /// release several things, such as `protocol/v1.0.0` and `v1.0.0`.
+    pub fn latest_tag(&self, url: &str, like: &str) -> Result<Option<String>> {
         if url.is_empty() || url.starts_with('-') {
             return Err("an address is needed".into());
         }
@@ -351,11 +353,13 @@ impl crate::Git {
             .remote_with(&std::env::temp_dir(), &args, None, &[], LONG_TIMEOUT)
             .map_err(|error| error.to_string())?;
         let text = said(output)?;
+        let prefix = |tag: &str| tag.rsplit_once('/').map(|(prefix, _)| prefix.to_owned());
         Ok(text
             .lines()
-            .next()
-            .and_then(|line| line.split_once("refs/tags/"))
-            .map(|(_, tag)| tag.trim().to_owned()))
+            .filter_map(|line| line.split_once("refs/tags/"))
+            .map(|(_, tag)| tag.trim())
+            .find(|tag| prefix(tag) == prefix(like))
+            .map(str::to_owned))
     }
 
     fn clone_into(

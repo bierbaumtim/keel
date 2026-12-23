@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::demo;
 use super::menus::Choose;
 use super::surface::SurfaceEvent;
-use crate::config::{Config, PluginEntry, Tab};
+use crate::config::{Config, PluginEntry, PluginSource, Tab};
 use crate::view::tests::{isolation, remove_when_idle, wait};
 use crate::view::{Keel, Setup};
 
@@ -898,5 +898,50 @@ async fn an_overview_side_is_chosen_by_plugin_and_falls_back_to_git(cx: &mut Tes
         assert_eq!(keel.overview_selected(&[]), 0);
         assert!(keel.config.overview_side.is_some());
     });
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
+async fn a_newer_version_takes_the_place_of_the_old_one(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = std::env::temp_dir().join(format!("keel plugin newer {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let config = root.join("config.toml");
+    let saved = Config {
+        plugins: vec![PluginEntry {
+            id: "dotnet".into(),
+            program: root.join("app/keel-dotnet"),
+            enabled: true,
+            source: None,
+        }],
+        ..Default::default()
+    };
+    saved.save(&config).unwrap();
+    let (_, view) = open(cx, config.clone()).await;
+    wait(cx, &view, |keel| keel.plugins.contains_key("dotnet"));
+    for tag in ["plugin/dotnet/v1.0.0", "plugin/dotnet/v1.1.0"] {
+        let source = PluginSource {
+            url: "u".into(),
+            tag: tag.into(),
+            name: Some("keel-dotnet".into()),
+        };
+        let program = root.join(tag).join("keel-dotnet");
+        view.update(cx, |keel, cx| {
+            keel.plugin_updates.insert("dotnet".into(), tag.into());
+            keel.add_built_plugin(program.clone(), source.clone(), cx);
+            assert!(keel.plugin_updates.is_empty());
+        });
+        let now = Config::load(&config).unwrap().plugins;
+        assert_eq!(
+            now,
+            [PluginEntry {
+                id: "dotnet".into(),
+                program,
+                enabled: true,
+                source: Some(source),
+            }]
+        );
+    }
     remove_when_idle(cx, &root);
 }

@@ -3,22 +3,36 @@ name: Release
 on:
   push:
     tags:
-      - "[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+"
   workflow_dispatch: {}
 
 permissions:
   contents: write
 
 jobs:
+  check:
+    name: Check the tag
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check version and protocol
+        if: startsWith(github.ref, 'refs/tags/')
+        run: bash scripts/check-release.sh "$GITHUB_REF_NAME"
+
   macos:
     name: Build and sign (macos)
+    needs: check
     runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Get the release version from the tag
-        run: echo "VERSION=${GITHUB_REF#refs/tags/}" >> "$GITHUB_ENV"
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -60,6 +74,7 @@ jobs:
   windows:
     # Not signed: there is no certificate yet.
     name: Build (windows)
+    needs: check
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -74,15 +89,15 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build
-        run: cargo build --release -p keel-app -p keel-dotnet --target x86_64-pc-windows-msvc
+        run: cargo build --release -p keel-app --target x86_64-pc-windows-msvc
 
       - name: Archive
         shell: bash
         run: |
-          VERSION="${GITHUB_REF#refs/tags/}"
+          VERSION="${GITHUB_REF_NAME#v}"
           dir="Keel-$VERSION-x86_64-pc-windows-msvc"
           mkdir "$dir"
-          cp target/x86_64-pc-windows-msvc/release/keel.exe target/x86_64-pc-windows-msvc/release/keel-dotnet.exe assets/keel.ico "$dir/"
+          cp target/x86_64-pc-windows-msvc/release/keel.exe assets/keel.ico "$dir/"
           7z a "$dir.zip" "$dir"
 
       - name: Upload
@@ -99,6 +114,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Download
         uses: actions/download-artifact@v8
@@ -121,9 +138,6 @@ jobs:
 
       - name: Release
         if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v3
-        with:
-          body_path: release_notes.md
-          generate_release_notes: true
-          append_body: true
-          files: files/*.zip
+        run: bash scripts/create-release.sh "$GITHUB_REF_NAME" release_notes.md files/*.zip
+        env:
+          GH_TOKEN: ${{ github.token }}
