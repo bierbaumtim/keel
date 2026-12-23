@@ -5,6 +5,7 @@ members = ["crates/keel-plugin-protocol", "crates/keel-plugin-sdk", "crates/keel
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 publish = false
 
 [profile.dev.package."*"]

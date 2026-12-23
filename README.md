@@ -123,3 +123,7 @@ A tag starts the pipeline of its kind. Set the version in the `Cargo.toml` first
 Keel and the plugin are only released with a released protocol: if it has changed since the last `protocol/v…` tag, release it first. `scripts/check-release.sh <tag>` checks this for a local tag.
 
 The design is described in [docs/SPEC.md](docs/SPEC.md) (German).
+
+## License
+
+[MIT](LICENSE)
