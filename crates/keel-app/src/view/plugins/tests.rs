@@ -438,7 +438,7 @@ async fn lists_pages_by_section_and_asks_before_quitting(cx: &mut TestAppContext
     // Ends when its input does, as a plugin that stops what it runs does.
     script(
         &program,
-        r#"echo '{"type":"register","protocol":"1.2","name":"Servers","pages":[{"id":"s:a","title":"A","section":".NET","section_icon":"square-terminal","tone":"good","detail":":5000","action":{"icon":"square","label":"Stop","command":"stop:a"}},{"id":"plain","title":"Plain"}]}'
+        r#"echo '{"type":"register","protocol":"0.1","name":"Servers","pages":[{"id":"s:a","title":"A","section":".NET","section_icon":"square-terminal","tone":"good","detail":":5000","action":{"icon":"square","label":"Stop","command":"stop:a"}},{"id":"plain","title":"Plain"}]}'
 echo '{"type":"busy","count":1,"paths":["/r/a/a.csproj"],"message":"1 server runs"}'
 echo '{"type":"open_url","url":"file:///etc/passwd"}'
 cat > /dev/null"#,

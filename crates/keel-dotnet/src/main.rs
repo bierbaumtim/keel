@@ -1320,7 +1320,7 @@ mod tests {
         });
         let input = format!(
             "{}\n{}\n",
-            json!({"type": "hello", "protocol": "1.2", "language": "de"}),
+            json!({"type": "hello", "protocol": "0.1", "language": "de"}),
             json!({"type": "ready", "data": data}),
         );
         let mut out = Vec::new();
@@ -1354,7 +1354,7 @@ mod tests {
         let data = json!({"servers": [{"path": "/s/Api/Api.csproj", "root": "/s"}]});
         let input = format!(
             "{}\n{}\n{}\n",
-            json!({"type": "hello", "protocol": "1.2", "language": "en"}),
+            json!({"type": "hello", "protocol": "0.1", "language": "en"}),
             json!({"type": "ready", "data": data}),
             json!({"type": "section", "section": ".NET", "collapsed": true}),
         );
@@ -1379,7 +1379,7 @@ mod tests {
     fn takes_its_settings_from_keels_settings_page() {
         let input = format!(
             "{}\n{}\n{}\n{}\n",
-            json!({"type": "hello", "protocol": "1.2", "language": "en"}),
+            json!({"type": "hello", "protocol": "0.1", "language": "en"}),
             json!({"type": "ready", "data": json!({})}),
             json!({"type": "setting", "id": "grace", "value": 12.0}),
             json!({"type": "setting", "id": "dotnet", "value": " /opt/dotnet "}),

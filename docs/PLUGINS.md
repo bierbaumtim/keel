@@ -41,8 +41,8 @@ Nur `keel-app` hängt weiterhin von UI-Crates ab. Das private Repo hängt vom SD
 Die Protokollversion ist unabhängig von der Version von `gpui-kit`. Keel beginnt, das Plugin meldet sich mit dem, was es beiträgt, und Keel übergibt die gespeicherten Daten. Meldet sich ein Plugin nicht binnen 10 Sekunden, wird es beendet.
 
 ```json
-{"type":"hello","protocol":"1.1","language":"de"}
-{"type":"register","protocol":"1.1","name":"Demo","commands":[],"pages":[{"id":"notes","title":"Notes"}]}
+{"type":"hello","protocol":"0.1","language":"de"}
+{"type":"register","protocol":"0.1","name":"Demo","commands":[],"pages":[{"id":"notes","title":"Notes"}]}
 {"type":"ready","data":null}
 ```
 
@@ -178,7 +178,7 @@ Code-Editor oder Commit-Graph eines Plugins sind damit nicht sinnvoll umsetzbar.
 
 ## 9. Stand der Umsetzung
 
-Protokollversion 1.2. Die Ergänzungen gegenüber 1.0 sind nur optionale Felder und neue Nachrichten, die ältere Fassungen ignorieren.
+Protokollversion 0.1, die erste veröffentlichte. Vor der Veröffentlichung hießen die Stände 1.0 bis 1.2.
 
 ### Menüs, Tasten, Ziehen
 
@@ -223,9 +223,9 @@ Die von Hand geschriebenen Komponenten gelten als experimentell: Der Generator p
 - Ereignisse tragen ID und Name statt der Nachricht; Zusatztasten und Klickzahl werden nicht übertragen.
 - Ein Programm, das erneut hinzugefügt wird, bekommt seine alte ID und damit seine Daten. Entfernen löscht weder Programm noch Daten.
 
-## 10. Das Server-Modul als Plugin (1.2)
+## 10. Das Server-Modul als Plugin
 
-Das Programm `keel-dotnet` (Crate `keel-dotnet`, `src/main.rs`) ersetzt das eingebaute Server-Modul. Dafür kamen in 1.2 hinzu:
+Das Programm `keel-dotnet` (Crate `keel-dotnet`, `src/main.rs`) ersetzt das eingebaute Server-Modul. Dafür kamen hinzu:
 
 | Ergänzung | Zweck |
 |---|---|

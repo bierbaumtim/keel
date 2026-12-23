@@ -27,8 +27,8 @@ and the tests would see two copies of the protocol.
 
 ## Versions
 
-- `keel-plugin-protocol` and `keel-plugin-sdk` get their own version, starting at `1.2.0`. A test
-  checks that it starts with the protocol's `VERSION` (`1.2`).
+- `keel-plugin-protocol` and `keel-plugin-sdk` get their own version, starting at `0.1.0`. A test
+  checks that it starts with the protocol's `VERSION` (`0.1`).
 - `keel-dotnet` gets its own version.
 - The workspace version stays Keel's.
 - A tag that differs from its version stops the release.
@@ -83,6 +83,6 @@ same prefix.
 
 ## Order of the first releases
 
-1. `protocol/v1.2.0`
+1. `protocol/v0.1.0`
 2. `plugin/dotnet/v…`
 3. `v…`

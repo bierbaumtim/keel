@@ -1,5 +1,6 @@
 //! Messages as plugins and Keel of earlier versions sent them. Add the file of a
-//! version when it is released; never change one.
+//! version when it is released; never change one. 1.0 to 1.2 are the numbers from
+//! before the first release, which is 0.1 and has the messages of 1.2.
 
 use keel_plugin_protocol::{FromPlugin, ToPlugin};
 

@@ -38,7 +38,7 @@ The interface is available in English and German, with a light and a dark theme.
 **Plugins**, programs of your own that add pages, commands, menus, shortcuts and dialogs without rebuilding Keel:
 
 - Written in Rust with `crates/keel-plugin-sdk`; the interface is described there and drawn by Keel
-- In a repository of its own, a plugin depends on a released version: `keel-plugin-sdk = { git = "https://github.com/bierbaumtim/keel", tag = "protocol/v1.2.0" }`
+- In a repository of its own, a plugin depends on a released version: `keel-plugin-sdk = { git = "https://github.com/bierbaumtim/keel", tag = "protocol/v0.1.0" }`
 - Added under Settings → Plugins; a plugin is a program with all your rights, so add only ones you trust
 - Example with a gallery of elements: `cargo build -p keel-plugin-sdk --example demo`, then add `target/debug/examples/demo`
 - Design and protocol: `docs/PLUGINS.md` (German)

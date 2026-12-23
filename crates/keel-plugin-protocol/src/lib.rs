@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// The version of this protocol, independent of Keel's and of `gpui-kit`'s.
-pub const VERSION: &str = "1.2";
+pub const VERSION: &str = "0.1";
 
 /// The surface of the one dialog; every other surface is a page.
 pub const DIALOG: &str = "dialog";
@@ -42,14 +42,13 @@ pub enum ToPlugin {
         #[serde(default)]
         value: Value,
     },
-    /// A folder chosen after `pick_folder`. Since 1.2.
+    /// A folder chosen after `pick_folder`.
     Folder { id: String, path: String },
     /// The user folded or unfolded a section of the sidebar; `collapsed` is what
     /// it should be now. The plugin keeps it and says so with `section_collapsed`.
-    /// Since 1.2.
     Section { section: String, collapsed: bool },
     /// The user changed a setting of the plugin: its id and the new value, a
-    /// string, a number or a boolean as the setting's kind says. Since 1.2.
+    /// string, a number or a boolean as the setting's kind says.
     Setting { id: String, value: Value },
     #[serde(other)]
     Unknown,
@@ -61,30 +60,30 @@ pub struct Item {
     pub id: String,
     pub title: String,
     /// Keys that run a command, such as `secondary-shift-d`; `secondary` is Cmd
-    /// on macOS and Ctrl elsewhere. Since 1.1.
+    /// on macOS and Ctrl elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
     /// How a page is marked in the sidebar and its tab: `good`, `warn`, `bad` or
-    /// `info`, drawn as a colored dot. Since 1.2.
+    /// `info`, drawn as a colored dot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<String>,
-    /// A short text after the title of a page in the sidebar. Since 1.2.
+    /// A short text after the title of a page in the sidebar.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// Pages with the same section are listed together under its name. Since 1.2.
+    /// Pages with the same section are listed together under its name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
     /// The Lucide icon of the section these pages are listed under (the first
-    /// page of a section that has one decides). Since 1.2.
+    /// page of a section that has one decides).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section_icon: Option<String>,
     /// Whether the section these pages are listed under is folded (the first page
     /// of a section that says decides). Without it the section cannot be folded
-    /// by this plugin. Since 1.2.
+    /// by this plugin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section_collapsed: Option<bool>,
     /// A button after the title of a page in the sidebar; it runs the command
-    /// of this id. Since 1.2.
+    /// of this id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<ItemAction>,
 }
@@ -161,7 +160,7 @@ impl Item {
 }
 
 /// A setting a plugin adds to Keel's settings page, under its name. Keel keeps
-/// nothing: the plugin is told each change and keeps the value (`save`). Since 1.2.
+/// nothing: the plugin is told each change and keeps the value (`save`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Setting {
     pub id: String,
@@ -225,7 +224,7 @@ impl Setting {
     }
 }
 
-/// One line of a context menu; without an id it is a separator. Since 1.1.
+/// One line of a context menu; without an id it is a separator.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MenuEntry {
     #[serde(default)]
@@ -280,10 +279,10 @@ pub enum FromPlugin {
         /// Sides it adds to the Overview, next to Git. Each is shown like a page
         /// (`show`, `view`, events) under its id, which must not be the id of a
         /// page; `title` is the label of the switch and `detail` a short count
-        /// after it. Since 1.2.
+        /// after it.
         #[serde(default)]
         overview: Vec<Item>,
-        /// Settings for Keel's settings page, under the plugin's name. Since 1.2.
+        /// Settings for Keel's settings page, under the plugin's name.
         #[serde(default)]
         settings: Vec<Setting>,
     },
@@ -317,7 +316,7 @@ pub enum FromPlugin {
     },
     /// How many things the plugin keeps running that must be stopped in an
     /// orderly way, such as servers. Keel asks before quitting while it is not 0,
-    /// and gives the plugin time to stop them. Since 1.2.
+    /// and gives the plugin time to stop them.
     Busy {
         count: u32,
         /// Files or folders the running things belong to; Keel warns before a
@@ -330,15 +329,15 @@ pub enum FromPlugin {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
-    /// Opens an `http` or `https` address in the browser. Since 1.2.
+    /// Opens an `http` or `https` address in the browser.
     OpenUrl {
         url: String,
     },
-    /// Puts text on the clipboard. Since 1.2.
+    /// Puts text on the clipboard.
     Copy {
         text: String,
     },
-    /// Asks the user for folders; each one chosen comes back as `folder`. Since 1.2.
+    /// Asks the user for folders; each one chosen comes back as `folder`.
     PickFolder {
         id: String,
     },
@@ -367,10 +366,10 @@ pub struct Node {
     /// The names of the events the plugin wants.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<String>,
-    /// The context menu. Since 1.1.
+    /// The context menu.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub menu: Vec<MenuEntry>,
-    /// What is dropped elsewhere when this is dragged. Since 1.1.
+    /// What is dropped elsewhere when this is dragged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drag: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -549,11 +548,11 @@ mod tests {
     #[test]
     fn register_has_overview_sides_only_when_the_plugin_adds_them() {
         let old: FromPlugin =
-            serde_json::from_value(json!({"type": "register", "protocol": "1.2", "name": "p"}))
+            serde_json::from_value(json!({"type": "register", "protocol": "0.1", "name": "p"}))
                 .unwrap();
         assert!(matches!(old, FromPlugin::Register { overview, .. } if overview.is_empty()));
         let new: FromPlugin = serde_json::from_value(json!({"type": "register",
-            "protocol": "1.2", "name": "p", "overview": [{"id": "o", "title": "O"}]}))
+            "protocol": "0.1", "name": "p", "overview": [{"id": "o", "title": "O"}]}))
         .unwrap();
         assert!(matches!(new, FromPlugin::Register { overview, .. } if overview.len() == 1));
     }
@@ -580,6 +579,6 @@ mod tests {
                 ..
             }
         ));
-        assert!(compatible("1.9") && !compatible("2.0") && !compatible("x"));
+        assert!(compatible("0.9") && !compatible("1.0") && !compatible("x"));
     }
 }
