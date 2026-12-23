@@ -12,6 +12,11 @@ on:
       - "**.md"
       - "docs/**"
 
+# A newer push to the same branch or pull request replaces the run before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: test (macos)
@@ -57,11 +62,44 @@ jobs:
         with:
           components: clippy
 
+      # Cargo.lock is not in the repository. Without the one of the last run, every
+      # new release of a dependency makes the cached build below useless. A changed
+      # Cargo.toml or a new week starts without it, so with the newest versions.
+      - name: Get the week
+        run: echo "WEEK=$(Get-Date -UFormat '%G-%V')" >> $env:GITHUB_ENV
+
+      - name: Cache Cargo.lock
+        uses: actions/cache@v6
+        with:
+          path: Cargo.lock
+          key: cargo-lock-windows-${{ env.WEEK }}-${{ hashFiles('**/Cargo.toml') }}
+
+      # Creates the file if there is none; versions already in it stay.
+      - name: Create Cargo.lock
+        run: cargo update --workspace
+
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2
 
+      # The tests start git thousands of times. This skips the launcher that is on
+      # PATH, as `keel_git` does by itself.
+      - name: Use git without its launcher
+        run: echo "C:\Program Files\Git\mingw64\bin" >> $env:GITHUB_PATH
+
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        # If it fails, once more with the newest versions: a kept Cargo.lock must never be the reason.
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          if ($LASTEXITCODE -ne 0) {
+            cargo update
+            cargo clippy --workspace --all-targets -- -D warnings
+          }
 
       - name: Test
         run: cargo test --workspace
+        env:
+          # Less to compile and link; nobody debugs these programs.
+          CARGO_PROFILE_DEV_DEBUG: 0
+          # The checkout's drive is faster than C:, where the temporary repositories go otherwise.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
