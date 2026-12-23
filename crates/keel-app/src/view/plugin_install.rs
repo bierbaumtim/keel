@@ -1,8 +1,8 @@
 //! Adding a plugin from a git repository at a tag: clone it, build it, add it.
 
+use crate::worker;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::thread;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
@@ -90,7 +90,7 @@ impl Keel {
             name: name.clone(),
         };
         let (sender, receiver) = async_channel::bounded(1);
-        thread::spawn(move || {
+        worker::spawn(move || {
             let parent = config.with_file_name("plugin-src");
             let result = std::fs::create_dir_all(&parent)
                 .map_err(|error| error.to_string())

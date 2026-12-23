@@ -51,6 +51,21 @@ pub(super) fn wait(cx: &mut TestAppContext, view: &Entity<Keel>, done: impl Fn(&
     }
 }
 
+/// Windows cannot delete a folder a git process still works in, so this first
+/// waits for all workers, also those of closed tabs.
+pub(super) fn remove_when_idle(cx: &mut TestAppContext, folder: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        cx.run_until_parked();
+        if crate::worker::is_idle() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 fn outcomes(keel: &Keel) -> Vec<(String, Outcome)> {
     keel.rows
         .iter()
@@ -735,13 +750,7 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     .unwrap();
     frame(cx);
     cx.update(|cx| assert_eq!(view.read(cx).rows.len(), 1));
-    // git may still be reading for the closed tab, and Windows keeps a folder
-    // that a process works in.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while let Err(error) = std::fs::remove_dir_all(&root) {
-        assert!(Instant::now() < deadline, "{error}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    remove_when_idle(cx, &root);
 }
 
 #[test]
@@ -831,6 +840,10 @@ async fn focus_reads_each_repository_once(cx: &mut TestAppContext) {
 
     // Just read: focus leaves it, but not what asks for a read after a change.
     view.update(cx, |keel, cx| {
+        // A start ahead of the clock stays fresh however slow this machine is.
+        for at in keel.read_started.values_mut() {
+            *at = Instant::now() + super::FRESH;
+        }
         keel.refresh_on_focus(cx);
         assert!(keel.refreshing.is_empty());
         let path = keel.rows[0].entry.path.clone();
@@ -838,7 +851,7 @@ async fn focus_reads_each_repository_once(cx: &mut TestAppContext) {
         assert_eq!(keel.refreshing.len(), 1);
     });
     wait(cx, &view, read);
-    let _ = std::fs::remove_dir_all(&root);
+    remove_when_idle(cx, &root);
 }
 
 #[gpui_kit::test]
@@ -998,5 +1011,5 @@ async fn looks_across_repositories(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(10));
         frame(cx);
     }
-    let _ = std::fs::remove_dir_all(&root);
+    remove_when_idle(cx, &root);
 }

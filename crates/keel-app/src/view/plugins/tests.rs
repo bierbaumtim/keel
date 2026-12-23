@@ -14,7 +14,7 @@ use super::demo;
 use super::menus::Choose;
 use super::surface::SurfaceEvent;
 use crate::config::{Config, PluginEntry, Tab};
-use crate::view::tests::{isolation, wait};
+use crate::view::tests::{isolation, remove_when_idle, wait};
 use crate::view::{Keel, Setup};
 
 const AS_PLUGIN: &str = "view::plugins::tests::as_plugin";
@@ -367,7 +367,7 @@ async fn runs_a_plugin_with_a_page_a_dialog_and_stored_data(cx: &mut TestAppCont
     });
 
     view.update(cx, |keel, _| keel.stop_plugins_now());
-    std::fs::remove_dir_all(root).unwrap();
+    remove_when_idle(cx, &root);
 }
 
 #[cfg(unix)]
@@ -422,7 +422,7 @@ async fn refuses_another_major_version_and_reports_what_is_wrong(cx: &mut TestAp
         assert!(keel.plugin_commands().is_empty());
     });
     view.update(cx, |keel, _| keel.stop_plugins_now());
-    std::fs::remove_dir_all(root).unwrap();
+    remove_when_idle(cx, &root);
 }
 
 /// A plugin that runs servers: its pages are listed by section with a dot, it
@@ -483,7 +483,7 @@ cat > /dev/null"#,
     assert!(!allowed);
     assert!(view.read_with(cx, |keel, _| keel.quit_asked));
     view.update(cx, |keel, _| keel.stop_plugins_now());
-    std::fs::remove_dir_all(root).unwrap();
+    remove_when_idle(cx, &root);
 }
 
 /// The SDK writes styles without GPUI, so it is held to what GPUI writes.
@@ -847,7 +847,7 @@ async fn limits_what_a_plugin_can_flood_or_take(cx: &mut TestAppContext) {
         keel.stop_plugins_now();
         assert_eq!(crate::plugin::load_data(&config, "x").unwrap(), json!(3));
     });
-    std::fs::remove_dir_all(root).unwrap();
+    remove_when_idle(cx, &root);
 }
 
 #[gpui_kit::test]
@@ -898,5 +898,5 @@ async fn an_overview_side_is_chosen_by_plugin_and_falls_back_to_git(cx: &mut Tes
         assert_eq!(keel.overview_selected(&[]), 0);
         assert!(keel.config.overview_side.is_some());
     });
-    std::fs::remove_dir_all(root).unwrap();
+    remove_when_idle(cx, &root);
 }

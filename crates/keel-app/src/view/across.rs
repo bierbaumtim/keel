@@ -1,12 +1,12 @@
 //! Pages about all repositories at once: searching their files, and what was
 //! committed lately.
 
+use crate::worker;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
 
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::pagination::Pagination;
@@ -178,7 +178,7 @@ impl Keel {
         };
         let jobs = self.config.jobs();
         let (sender, receiver) = async_channel::unbounded();
-        thread::spawn(move || {
+        worker::spawn(move || {
             run_pool(paths, jobs, |path| {
                 if !cancel.load(Ordering::Relaxed) {
                     let result = read(&git, &path);

@@ -11,6 +11,7 @@ mod plugin;
 mod redact;
 mod remote;
 mod view;
+mod worker;
 
 rust_i18n::i18n!("locales", fallback = "en");
 

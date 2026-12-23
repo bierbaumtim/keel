@@ -3,10 +3,10 @@
 use super::style::OffIf as _;
 use crate::view::style::clickable;
 use crate::view::style::{Lucide, icon, loading};
+use crate::worker;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::thread;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -122,7 +122,7 @@ impl Keel {
             return;
         };
         let (sender, receiver) = async_channel::bounded(1);
-        thread::spawn(move || drop(sender.send_blocking(git.init_repository(&folder))));
+        worker::spawn(move || drop(sender.send_blocking(git.init_repository(&folder))));
         cx.spawn_in(window, async move |this, cx| {
             let Ok(result) = receiver.recv().await else {
                 return Ok(());
@@ -230,7 +230,7 @@ impl Keel {
             .cancellable(cancel.clone())
             .with_asker(self.prompts.asker(cancel));
         let (sender, receiver) = async_channel::bounded(1);
-        thread::spawn(move || {
+        worker::spawn(move || {
             let result = if remote {
                 add_cache(&git, &url, &folder.join(&name), lean)
             } else {

@@ -21,6 +21,7 @@ mod xsd_tree;
 
 pub(super) use align::MAX_EDIT;
 
+use crate::worker;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -292,7 +293,7 @@ fn background<T: Send + 'static>(
     done: impl FnOnce(&mut RepoView, T, &mut Context<RepoView>) + 'static,
 ) {
     let (sender, receiver) = async_channel::bounded(1);
-    thread::spawn(move || drop(sender.send_blocking(work())));
+    worker::spawn(move || drop(sender.send_blocking(work())));
     cx.spawn(async move |this, cx| {
         if let Ok(result) = receiver.recv().await {
             this.update(cx, |this, cx| done(this, result, cx))?;

@@ -1,6 +1,7 @@
 //! What GitHub and GitLab want you to look at, read through their own CLI
 //! (`gh`, `glab`) and the login it already has. Nothing is stored.
 
+use crate::worker;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::tag::Tag;
@@ -63,7 +64,7 @@ impl Keel {
         }
         self.notifications.loading = true;
         let (sender, receiver) = async_channel::bounded(1);
-        std::thread::spawn(move || {
+        worker::spawn(move || {
             let read = |source| (source, git.host_notifications(source));
             let both = [TextSource::GitHub, TextSource::GitLab].map(read);
             drop(sender.send_blocking(both));

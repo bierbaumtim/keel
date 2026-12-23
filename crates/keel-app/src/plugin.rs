@@ -15,6 +15,8 @@ use std::time::Duration;
 use keel_plugin_protocol::{FromPlugin, MAX_LINE, ToPlugin};
 use serde_json::Value;
 
+use crate::worker;
+
 /// How long a plugin has to leave before it is killed.
 const GRACE: Duration = Duration::from_secs(2);
 
@@ -181,7 +183,7 @@ impl Drop for Process {
     fn drop(&mut self) {
         if let Some(child) = self.child.take() {
             let (input, busy) = (self.input.take(), self.busy);
-            thread::spawn(move || end(child, input, busy));
+            worker::spawn(move || end(child, input, busy));
         }
     }
 }

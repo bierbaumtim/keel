@@ -13,7 +13,7 @@ use gpui_kit::{
 use gpui_kit::{InputEvent as _, ScrollDelta, ScrollEvent};
 use keel_git::{Area, Git, Line};
 
-use super::super::tests::{git, isolation};
+use super::super::tests::{git, isolation, remove_when_idle};
 use super::history::CommitTip;
 use super::history::{Page, Purpose};
 use super::render::LIST_WIDTH;
@@ -75,9 +75,11 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
     view.update(cx, |view, cx| {
         view.refresh(cx);
         let begun = view.generation;
+        // A start ahead of the clock stays fresh however slow this machine is.
+        view.refreshed = Instant::now() + crate::view::FRESH;
         view.refresh_if_stale(cx);
         assert_eq!(view.generation, begun);
-        view.refreshed -= crate::view::FRESH;
+        view.refreshed = Instant::now() - crate::view::FRESH;
         view.refresh_if_stale(cx);
         assert_eq!(view.generation, begun + 1);
     });
@@ -343,7 +345,7 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
     });
     wait(cx, &view, |view| view.text.is_some());
     frame(cx);
-    std::fs::remove_dir_all(&repo).unwrap();
+    remove_when_idle(cx, &repo);
 }
 
 #[gpui_kit::test]
@@ -514,7 +516,7 @@ async fn edits_a_file_and_guards_unsaved_text(cx: &mut TestAppContext) {
         std::fs::read(repo.join("b.rs")).unwrap(),
         b"a\tc  \n\n\tlast "
     );
-    std::fs::remove_dir_all(&repo).unwrap();
+    remove_when_idle(cx, &repo);
 }
 
 #[gpui_kit::test]
@@ -656,7 +658,7 @@ async fn merges_resolves_a_conflict_and_rebases(cx: &mut TestAppContext) {
         cx.notify();
     });
     frame(cx);
-    std::fs::remove_dir_all(&repo).unwrap();
+    remove_when_idle(cx, &repo);
 }
 
 #[gpui_kit::test]
@@ -1086,7 +1088,7 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
         // No sides to compare for a tree.
         assert!(view.read(cx).text.as_ref().unwrap().preview.is_none());
     });
-    std::fs::remove_dir_all(&root).unwrap();
+    remove_when_idle(cx, &root);
 }
 
 #[gpui_kit::test]
@@ -1149,7 +1151,7 @@ async fn pull_asks_before_it_stashes(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| assert!(view.operation_bar(cx).is_some()));
     cx.update_window(window, |_, window, cx| window.render_frame(cx))
         .unwrap();
-    drop(std::fs::remove_dir_all(&root));
+    remove_when_idle(cx, &root);
 }
 
 /// Buttons that throw something away only ask. Cancel leaves all as it was;
@@ -1426,7 +1428,7 @@ async fn destructive_actions_wait_for_yes(cx: &mut TestAppContext) {
         ran(&["rev-parse", "-q", "--verify", "MERGE_HEAD"], &repo)
     });
 
-    std::fs::remove_dir_all(&root).unwrap();
+    remove_when_idle(cx, &root);
 }
 
 /// Git cannot take apart the patch that stages a deletion or unstages a new
@@ -1494,7 +1496,7 @@ async fn whole_files_only_for_deleted_and_new_ones(cx: &mut TestAppContext) {
         })
         .unwrap();
     }
-    std::fs::remove_dir_all(&repo).unwrap();
+    remove_when_idle(cx, &repo);
 }
 
 #[gpui_kit::test]
@@ -1592,7 +1594,7 @@ async fn hides_secret_values_until_they_are_revealed(cx: &mut TestAppContext) {
     frame(cx);
     assert_eq!(shown(cx), "TOKEN=typed-secret\n");
 
-    std::fs::remove_dir_all(repo).unwrap();
+    remove_when_idle(cx, &repo);
 }
 
 #[gpui_kit::test]
@@ -1641,5 +1643,5 @@ async fn counts_a_long_history_after_listing_it(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.show_commits(1, cx));
     cx.update(|cx| assert_eq!(listed(view.read(cx)).1, 600));
     wait(cx, &view, |view| listed(view) == (600, 600));
-    let _ = std::fs::remove_dir_all(&repo);
+    remove_when_idle(cx, &repo);
 }

@@ -23,13 +23,13 @@ mod tests;
 mod viewer;
 mod xsd;
 
+use crate::worker;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -513,7 +513,7 @@ impl Keel {
         let (sender, receiver) =
             async_channel::unbounded::<(PathBuf, Option<Result<Snapshot, String>>)>();
         let jobs = self.config.jobs();
-        thread::spawn(move || {
+        worker::spawn(move || {
             run_pool(paths, jobs, |path| {
                 let _ = sender.send_blocking((path.clone(), None));
                 let snapshot = git.snapshot(&path);
@@ -663,7 +663,7 @@ impl Keel {
         let (sender, receiver) = async_channel::unbounded();
         let work = action.clone();
         let workers = self.config.jobs();
-        thread::spawn(move || {
+        worker::spawn(move || {
             run_pool(jobs, workers, |family| {
                 let send = |progress| drop(sender.send_blocking(progress));
                 // One fetch covers all worktrees of a repository.
