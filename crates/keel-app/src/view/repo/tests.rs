@@ -1772,3 +1772,100 @@ async fn unclear_markers_show_no_conflict_view(cx: &mut TestAppContext) {
     });
     remove_when_idle(cx, &repo);
 }
+
+/// Opens the merge editor for the selected file and waits for the reading.
+fn open_three(cx: &mut TestAppContext, view: &Entity<RepoView>, window: gpui_kit::AnyWindowHandle) {
+    view.update(cx, |view, cx| view.open_three(cx));
+    wait(cx, view, |view| {
+        view.three_read.is_some() || view.three.is_some()
+    });
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn accept(
+    cx: &mut TestAppContext,
+    view: &Entity<RepoView>,
+    window: gpui_kit::AnyWindowHandle,
+    choice: keel_git::Choice,
+) {
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |view, cx| view.three_accept(choice, window, cx));
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn merge_editor_saves_the_result_with_its_line_endings(cx: &mut TestAppContext) {
+    let (repo, view, window) = conflicted_view(
+        cx,
+        "saved.txt",
+        [
+            b"\xef\xbb\xbfa\r\nb\r\nz\r\n",
+            b"\xef\xbb\xbfa\r\ntheirs\r\nz\r\n",
+            b"\xef\xbb\xbfa\r\nmine\r\nz\r\n",
+        ],
+    )
+    .await;
+    let conflicted = std::fs::read(repo.join("saved.txt")).unwrap();
+    open_three(cx, &view, window);
+    // Unresolved: nothing is written.
+    view.update(cx, |view, cx| view.three_save(cx));
+    assert_eq!(std::fs::read(repo.join("saved.txt")).unwrap(), conflicted);
+    accept(cx, &view, window, keel_git::Choice::Both);
+    // The first press on close only warns.
+    view.update(cx, |view, cx| assert!(view.close_three(cx)));
+    assert!(cx.update(|cx| view.read(cx).three.is_some()));
+    view.update(cx, |view, cx| view.three_save(cx));
+    wait(cx, &view, |view| !view.busy && view.conflict.is_none());
+    assert_eq!(
+        std::fs::read(repo.join("saved.txt")).unwrap(),
+        b"\xef\xbb\xbfa\r\nmine\r\ntheirs\r\nz\r\n"
+    );
+    assert!(!cx.update(|cx| view.read(cx).conflicted(&"saved.txt".into())));
+    remove_when_idle(cx, &repo);
+}
+
+#[gpui_kit::test]
+async fn merge_editor_asks_before_replacing_edits_and_keeps_newer_ones(cx: &mut TestAppContext) {
+    let (repo, view, window) =
+        conflicted_view(cx, "edited.txt", [b"b\n", b"theirs\n", b"mine\n"]).await;
+    std::fs::write(repo.join("edited.txt"), b"by hand\n").unwrap();
+    view.update(cx, |view, cx| view.refresh(cx));
+    wait(cx, &view, |view| {
+        view.conflict_file_read()
+            .is_none_or(|(_, disk)| disk == b"by hand\n")
+    });
+    // Without markers there is no conflict view to open it from.
+    assert!(cx.update(|cx| view.read(cx).conflict_file_read().is_none()));
+
+    let edited = b"<<<<<<< HEAD\nmine, edited\n=======\ntheirs\n>>>>>>> side\n";
+    std::fs::write(repo.join("edited.txt"), edited).unwrap();
+    view.update(cx, |view, cx| view.refresh(cx));
+    wait(cx, &view, |view| view.conflict_file_read().is_some());
+    open_three(cx, &view, window);
+    cx.update(|cx| {
+        let view = view.read(cx);
+        assert!(matches!(view.confirm, Some(Confirm::MergeEditor(_))));
+        assert!(view.three.is_none());
+    });
+    view.update(cx, |view, cx| view.confirmed(cx));
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    accept(cx, &view, window, keel_git::Choice::Current);
+
+    // Changed again while the editor is open: that wins.
+    std::fs::write(repo.join("edited.txt"), b"newer\n").unwrap();
+    view.update(cx, |view, cx| view.three_save(cx));
+    assert!(cx.update(|cx| view.read(cx).three.is_some()));
+    assert_eq!(std::fs::read(repo.join("edited.txt")).unwrap(), b"newer\n");
+    view.update(cx, |view, cx| {
+        view.close_three(cx);
+        view.close_three(cx);
+    });
+    assert!(cx.update(|cx| view.read(cx).three.is_none()));
+    remove_when_idle(cx, &repo);
+}

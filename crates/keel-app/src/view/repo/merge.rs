@@ -143,7 +143,7 @@ impl RepoView {
         self.operation().is_some()
     }
 
-    fn labels_of_sides(&self) -> (String, String) {
+    pub(super) fn labels_of_sides(&self) -> (String, String) {
         self.state
             .as_ref()
             .and_then(|state| state.sides.clone())
@@ -259,6 +259,12 @@ impl RepoView {
         if let Some(conflict) = &mut self.conflict {
             conflict.masked = masked;
         }
+    }
+
+    /// The conflicted file on display, as read.
+    pub(in crate::view) fn conflict_file_read(&self) -> Option<(PathBuf, Vec<u8>)> {
+        let conflict = self.conflict.as_ref()?;
+        Some((conflict.path.clone(), conflict.disk.clone()))
     }
 
     /// Writes the chosen sides and marks the file resolved.
@@ -676,6 +682,20 @@ impl RepoView {
                             this.set_editing(edited.clone(), true, cx)
                         }))
                 }))
+                .children(
+                    // Hidden values stay hidden, and a deleted side has no column.
+                    (conflict.is_some()
+                        && self.hidden().is_none()
+                        && !unknown
+                        && has_current
+                        && has_incoming)
+                        .then(|| {
+                            button("merge-editor", t!("open_merge_editor").into())
+                                .icon(icon(Lucide::Columns3))
+                                .off_if(self.busy || dirty)
+                                .on_click(cx.listener(|this, _, _, cx| this.open_three(cx)))
+                        }),
+                )
                 .children(chosen.then(|| {
                     button("resolve", t!("save_resolved").into())
                         .icon(icon(Lucide::Check))

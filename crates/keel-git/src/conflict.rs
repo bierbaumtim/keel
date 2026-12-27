@@ -6,6 +6,8 @@ pub enum Part {
     Conflict {
         /// The upper side: what HEAD has.
         current: Vec<u8>,
+        /// The common ancestor; empty unless the markers carry it.
+        base: Vec<u8>,
         incoming: Vec<u8>,
         /// The whole block with its markers, to leave it as it is.
         raw: Vec<u8>,
@@ -44,6 +46,7 @@ pub fn parse_conflicts(content: &[u8]) -> Option<Vec<Part>> {
     }
     let mut parts = Vec::new();
     let (mut text, mut current, mut incoming, mut raw) = (vec![], vec![], vec![], vec![]);
+    let mut base = vec![];
     let mut state = In::Text;
     for line in content.split_inclusive(|&byte| byte == b'\n') {
         if state == In::Text {
@@ -70,13 +73,15 @@ pub fn parse_conflicts(content: &[u8]) -> Option<Vec<Part>> {
             In::Incoming if is_marker(line, b'>') => {
                 parts.push(Part::Conflict {
                     current: std::mem::take(&mut current),
+                    base: std::mem::take(&mut base),
                     incoming: std::mem::take(&mut incoming),
                     raw: std::mem::take(&mut raw),
                 });
                 state = In::Text;
             }
             In::Incoming => incoming.extend_from_slice(line),
-            In::Base | In::Text => {}
+            In::Base => base.extend_from_slice(line),
+            In::Text => {}
         }
     }
     if !text.is_empty() {
@@ -100,6 +105,7 @@ pub fn resolve(parts: &[Part], choices: &[Option<Choice>]) -> Vec<u8> {
                 current,
                 incoming,
                 raw,
+                ..
             } => {
                 match choices.get(conflict).copied().flatten() {
                     Some(Choice::Current) => out.extend_from_slice(current),

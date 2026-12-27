@@ -553,7 +553,7 @@ impl crate::Git {
         Ok(Some((tree, names.map(os_path).collect())))
     }
 
-    fn git_dir(&self, repo: &Path) -> Result<PathBuf> {
+    pub(crate) fn git_dir(&self, repo: &Path) -> Result<PathBuf> {
         self.line(repo, &["rev-parse", "--path-format=absolute", "--git-dir"])
             .map(PathBuf::from)
     }

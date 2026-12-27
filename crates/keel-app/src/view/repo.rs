@@ -2,6 +2,7 @@
 //! and committing and pushing.
 
 mod align;
+mod columns;
 mod edit;
 mod explorer;
 mod extra;
@@ -15,6 +16,7 @@ mod reveal;
 mod sparse;
 #[cfg(test)]
 mod tests;
+mod three;
 mod tree;
 mod words;
 mod xsd_tree;
@@ -77,6 +79,7 @@ pub(super) enum RepoModal {
     Merge,
     Rebase,
     Sparse,
+    ThreeWay,
 }
 pub(super) use history::date;
 pub(super) use nav::{Reveal, moved};
@@ -172,6 +175,8 @@ enum Confirm {
     AbortSquash,
     /// The incoming side if true.
     TakeSide(PathBuf, bool),
+    /// Open the merge editor although the file was edited by hand.
+    MergeEditor(PathBuf),
     Rebase(String, String),
     /// Forced if true.
     RemoveWorktree(PathBuf, bool),
@@ -240,6 +245,8 @@ pub struct RepoView {
     rebase: Option<merge::Rebase>,
     /// The dialog that chooses what is checked out.
     sparse: Option<sparse::Sparse>,
+    three_read: Option<three::Read>,
+    three: Option<three::Three>,
     conflict: Option<merge::Conflict>,
     inspect: Option<extra::Inspect>,
     /// The file chosen in the explorer, and the editor showing it.
@@ -358,6 +365,8 @@ impl RepoView {
             rebase: None,
             sparse: None,
             conflict: None,
+            three_read: None,
+            three: None,
             inspect: None,
             file: None,
             file_view: None,
@@ -650,7 +659,7 @@ impl RepoView {
             .map(Cow::into_owned)
     }
 
-    fn select(&mut self, path: PathBuf, area: Area, cx: &mut Context<Self>) {
+    pub(in crate::view) fn select(&mut self, path: PathBuf, area: Area, cx: &mut Context<Self>) {
         let Some(change) = self.change(&path, area) else {
             return;
         };
@@ -943,6 +952,12 @@ impl RepoView {
                 move |git, repo| git.take_side(repo, &path, incoming).map(|()| String::new()),
                 |_, _, _| {},
             ),
+            Some(Confirm::MergeEditor(_)) => {
+                if let Some(read) = &mut self.three_read {
+                    read.allowed = true;
+                }
+                cx.notify();
+            }
             Some(Confirm::Rebase(onto, _)) => {
                 self.may_conflict(cx, move |git, repo| git.rebase(repo, &onto))
             }
@@ -1093,6 +1108,9 @@ impl RepoView {
             Confirm::AbortSquash => t!("confirm_abort_squash"),
             Confirm::TakeSide(path, _) => {
                 t!("confirm_take_side", file = path.display().to_string())
+            }
+            Confirm::MergeEditor(path) => {
+                t!("confirm_merge_editor", file = path.display().to_string())
             }
             Confirm::Rebase(_, name) => t!("confirm_rebase", name = name),
             Confirm::RemoveWorktree(path, force) => {

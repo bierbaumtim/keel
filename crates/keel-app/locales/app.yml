@@ -608,6 +608,39 @@ take_deleted:
 edit_by_hand:
   en: 'Edit by hand'
   de: 'Von Hand bearbeiten'
+open_merge_editor:
+  en: 'Open merge editor'
+  de: 'Merge-Editor öffnen'
+merge_editor_title:
+  en: 'Merge %{file}'
+  de: '%{file} zusammenführen'
+merge_result:
+  en: 'Result'
+  de: 'Ergebnis'
+previous_conflict:
+  en: 'Previous'
+  de: 'Zurück'
+next_conflict:
+  en: 'Next'
+  de: 'Weiter'
+conflict_position:
+  en: '%{n} of %{of}'
+  de: '%{n} von %{of}'
+accept_current:
+  en: 'Accept current'
+  de: 'Aktuellen übernehmen'
+accept_incoming:
+  en: 'Accept incoming'
+  de: 'Eingehenden übernehmen'
+accept_both:
+  en: 'Accept both'
+  de: 'Beide übernehmen'
+discard_merge:
+  en: 'Discard changes'
+  de: 'Änderungen verwerfen'
+confirm_merge_editor:
+  en: '%{file} was edited by hand. The merge editor starts from the three versions, and saving there replaces your edits. Open it?'
+  de: '%{file} wurde von Hand bearbeitet. Der Merge-Editor beginnt mit den drei Ständen, und Speichern dort ersetzt deine Änderungen. Öffnen?'
 save_resolved:
   en: 'Save and mark resolved'
   de: 'Speichern und als gelöst markieren'

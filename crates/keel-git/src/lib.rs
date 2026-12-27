@@ -22,6 +22,7 @@ mod program;
 mod runner;
 mod scan;
 mod status;
+mod three;
 mod work;
 
 pub use actions::{Action, Outcome, PullMode, Skip};
@@ -39,6 +40,7 @@ pub use patch::{Hunk, Line, hunks, lines_between};
 pub use pool::{joined, run_pool};
 pub use scan::{Found, MAX_DEPTH, normalize, scan};
 pub use status::{Head, Inspection, Operation, Snapshot, Status};
+pub use three::ThreeWay;
 pub use work::{Apply, Area, Change, Kind, MAX_CONTENT, Saved};
 
 pub use env::login_env;

@@ -1101,3 +1101,113 @@ async fn asks_once_about_repositories_local_changes_block(cx: &mut TestAppContex
     cx.update(|cx| assert!(view.read(cx).stash.is_none()));
     remove_when_idle(cx, &root);
 }
+
+#[gpui_kit::test]
+async fn opens_the_merge_editor_as_a_dialog(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root: PathBuf =
+        std::env::temp_dir().join(format!("keel merge dialog {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let repo = root.join("repos").join("r");
+    std::fs::create_dir_all(&repo).unwrap();
+    let commit = |text: &str| {
+        std::fs::write(repo.join("f"), text).unwrap();
+        git(&repo, &["add", "f"]);
+        git(&repo, &["commit", "-q", "-m", "c"]);
+    };
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    commit("base\n");
+    git(&repo, &["switch", "-q", "-c", "side"]);
+    commit("theirs\n");
+    git(&repo, &["switch", "-q", "main"]);
+    commit("mine\n");
+    assert!(
+        !std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["merge", "side"])
+            .envs(isolation())
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+
+    cx.update(gpui_kit::init);
+    let path = root.join("config.toml");
+    let (window, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let load = || {
+                    let git = Git::new(isolation(), None);
+                    let version = git.version();
+                    Setup {
+                        git,
+                        env_read: true,
+                        env: Vec::new(),
+                        version,
+                    }
+                };
+                cx.new(|cx| Keel::new(Some(path), load, window, cx))
+            })
+        })
+        .await
+        .unwrap();
+    wait(cx, &view, |keel| keel.setup.is_some());
+    view.update(cx, |keel, cx| {
+        keel.add_folders(vec![root.join("repos")], cx)
+    });
+    wait(cx, &view, |keel| keel.pending.is_some());
+    view.update(cx, |keel, cx| keel.accept_pending(cx));
+    wait(cx, &view, |keel| {
+        keel.rows.len() == 1 && keel.rows[0].info().is_some()
+    });
+    let tab = cx.update(|cx| crate::config::Tab::Repo(view.read(cx).rows[0].entry.path.clone()));
+    let frame = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| keel.open_tab(tab, window, cx))
+    })
+    .unwrap();
+    let shown = cx.update(|cx| view.read(cx).shown_repo().unwrap());
+    let until =
+        |cx: &mut TestAppContext, what: &str, done: &dyn Fn(&mut TestAppContext) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !done(cx) {
+                assert!(Instant::now() < deadline, "timed out: {what}");
+                std::thread::sleep(Duration::from_millis(10));
+                frame(cx);
+            }
+        };
+    until(cx, "status", &|cx| {
+        cx.update(|cx| shown.read(cx).status_line().branch.is_some())
+    });
+    shown.update(cx, |repo, cx| {
+        repo.select("f".into(), keel_git::Area::Unstaged, cx)
+    });
+    until(cx, "conflict", &|cx| {
+        cx.update(|cx| shown.read(cx).conflict_file_read().is_some())
+    });
+    frame(cx);
+    shown.update(cx, |repo, cx| repo.open_three(cx));
+    // No forced frames from here: the app has to redraw by itself.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !cx.update(|cx| {
+        view.read(cx).modals.iter().any(|(modal, _)| {
+            matches!(
+                modal,
+                super::modal::Modal::Repo(_, super::repo::RepoModal::ThreeWay)
+            )
+        })
+    }) {
+        assert!(Instant::now() < deadline, "timed out: dialog");
+        std::thread::sleep(Duration::from_millis(10));
+        cx.run_until_parked();
+    }
+    frame(cx);
+    remove_when_idle(cx, &root);
+}

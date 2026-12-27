@@ -85,6 +85,7 @@ Regeln für Sammelaktionen:
 - Merge-Dialog mit Vorschau: betroffene Commits, Dateien und erwartete Konflikte, ohne den Working Tree anzufassen (`git merge-tree --write-tree`).
 - Optionen: fast-forward, `--no-ff`, `--squash`.
 - Konfliktansicht: Liste der Konfliktdateien, je Konflikt **Current / Incoming / Beide** übernehmen, rückgängig machen oder manuell im Editor bearbeiten.
+- Merge-Editor, aus der Konfliktansicht: Current, bearbeitbares Ergebnis und Incoming nebeneinander; Speichern erst, wenn jeder Konflikt behandelt ist.
 - Danach Datei als gelöst markieren (`git add`), fortsetzen oder abbrechen.
 - Gilt ebenso für Konflikte aus Rebase, Cherry-Pick, Revert und Stash-Pop.
 - Die Seiten werden nach der laufenden Operation beschriftet (Branch- und Commit-Namen), nicht als „ours/theirs“: Beim Rebase ist „Current“ der Upstream und „Incoming“ der eigene Commit.
