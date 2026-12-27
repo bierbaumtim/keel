@@ -1,7 +1,8 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use keel_git::{Action, Head, Outcome, Proceed, PullMode, Skip};
+use keel_git::{Action, Head, MergeMode, Outcome, Proceed, PullMode, Skip};
 
 mod common;
 use common::Fixture;
@@ -54,10 +55,12 @@ fn pull_ignores_the_users_pull_settings_and_never_stashes() {
 
     f.commit(&origin, "file", "two");
     f.write(&clone, "file", "local edit");
-    assert_eq!(
-        runner.perform(&clone, &ff),
-        Outcome::Skipped(Skip::LocalChanges)
+    let outcome = runner.perform(&clone, &ff);
+    assert!(
+        matches!(outcome, Outcome::NeedsStash(_, ref paths) if paths == &[PathBuf::from("file")]),
+        "{outcome:?}"
     );
+    assert_eq!(read(&clone, "file"), "local edit");
     assert_eq!(f.git(&clone, &["stash", "list"]), "");
     f.git(&clone, &["checkout", "-q", "--", "file"]);
 
@@ -90,6 +93,58 @@ fn pull_ignores_the_users_pull_settings_and_never_stashes() {
         runner.perform(&clone, &ff),
         Outcome::Skipped(Skip::NoUpstream)
     );
+}
+
+#[test]
+fn a_bulk_pull_goes_through_beside_local_changes() {
+    let f = Fixture::new("pull beside");
+    let (origin, clone) = f.origin_and_clone();
+    f.commit(&origin, "other", "one");
+    f.write(&clone, "file", "local edit");
+    done(f.runner().perform(&clone, &Action::Pull(PullMode::FfOnly)));
+    assert_eq!(read(&clone, "file"), "local edit");
+    assert_eq!(read(&clone, "other"), "one");
+}
+
+#[test]
+fn a_conflicting_bulk_pull_is_aborted_beside_local_changes() {
+    for mode in [PullMode::Merge, PullMode::Rebase] {
+        let f = Fixture::new(&format!("pull aborted beside {mode:?}"));
+        let (origin, clone) = f.origin_and_clone();
+        f.commit(&origin, "other", "one");
+        let runner = f.runner();
+        done(runner.perform(&clone, &Action::Pull(PullMode::FfOnly)));
+        f.commit(&origin, "file", "theirs");
+        f.commit(&clone, "file", "ours");
+        f.write(&clone, "other", "local");
+        let head = f.git(&clone, &["rev-parse", "HEAD"]);
+
+        let outcome = runner.perform(&clone, &Action::Pull(mode));
+        match mode {
+            // Git refuses to rebase a changed tree before it starts.
+            PullMode::Rebase => {
+                assert!(matches!(outcome, Outcome::NeedsStash(..)), "{outcome:?}")
+            }
+            _ => assert!(matches!(outcome, Outcome::Conflict(_)), "{outcome:?}"),
+        }
+        assert_eq!(f.git(&clone, &["rev-parse", "HEAD"]), head);
+        assert_eq!(read(&clone, "other"), "local");
+        assert_eq!(runner.snapshot(&clone).unwrap().operation, None);
+
+        // Unresolved files with nothing under way are left alone.
+        f.git(&clone, &["checkout", "-q", "--", "other"]);
+        f.git(&clone, &["fetch", "-q"]);
+        assert!(
+            runner
+                .merge(&clone, "origin/main", MergeMode::NoFf)
+                .is_err()
+        );
+        f.git(&clone, &["merge", "--quit"]);
+        assert_eq!(
+            runner.perform(&clone, &Action::Pull(mode)),
+            Outcome::Skipped(Skip::LocalChanges)
+        );
+    }
 }
 
 #[test]
@@ -365,4 +420,43 @@ fn a_stash_pull_cancelled_early_does_not_hide_the_changes() {
         kept == "local" || stashes == 1,
         "{kept} {stashes} {after:?}"
     );
+}
+
+/// A formatter hook stages what it finds; aborting the merge would throw the
+/// local change away with it.
+#[cfg(unix)]
+#[test]
+fn a_bulk_pull_stopped_by_a_hook_keeps_what_the_hook_staged() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = Fixture::new("pull hook");
+    let (origin, clone) = f.origin_and_clone();
+    f.commit(&origin, "other", "one");
+    let runner = f.runner();
+    done(runner.perform(&clone, &Action::Pull(PullMode::FfOnly)));
+    f.commit(&origin, "theirs", "x");
+    f.commit(&clone, "ours", "y");
+    f.write(&clone, "other", "local");
+    let hook = clone.join(".git/hooks/pre-merge-commit");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\ngit add -u\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let outcome = runner.perform(&clone, &Action::Pull(PullMode::Merge));
+    assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+    assert_eq!(read(&clone, "other"), "local");
+}
+
+#[test]
+fn a_pull_that_cannot_reach_the_remote_does_not_blame_local_changes() {
+    for mode in [PullMode::FfOnly, PullMode::Merge, PullMode::Rebase] {
+        let f = Fixture::new(&format!("pull offline {mode:?}"));
+        let (origin, clone) = f.origin_and_clone();
+        f.commit(&origin, "file", "two");
+        let runner = f.runner();
+        done(runner.perform(&clone, &FETCH));
+        std::fs::remove_dir_all(&origin).unwrap();
+        f.write(&clone, "file", "local");
+        let outcome = runner.perform(&clone, &Action::Pull(mode));
+        assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+    }
 }

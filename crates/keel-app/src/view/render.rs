@@ -848,7 +848,7 @@ impl Keel {
                     "retry",
                     Lucide::RotateCw,
                     t!("retry").into(),
-                    action.clone(),
+                    super::stash::again(action),
                     index,
                     cx,
                 ));

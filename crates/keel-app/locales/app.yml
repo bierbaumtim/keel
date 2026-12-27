@@ -1124,6 +1124,15 @@ no_release_commits:
 pull_unresolved:
   en: "conflicts to resolve"
   de: "Konflikte zu lösen"
+stash_pull_title:
+  en: 'Local changes are in the way'
+  de: 'Lokale Änderungen stehen im Weg'
+stash_pull_hint:
+  en: 'Keel stashes the changes, pulls and restores them. Staged changes come back unstaged; a staged version that differs from the file is lost.'
+  de: 'Keel legt die Änderungen im Stash ab, pullt und stellt sie wieder her. Vorgemerkte Änderungen kommen nicht vorgemerkt zurück; ein vorgemerkter Stand, der von der Datei abweicht, geht verloren.'
+stash_pull_run:
+  en: 'Stash, pull and restore'
+  de: 'Stashen, pullen, wiederherstellen'
 pull_needs_stash:
   en: "local changes are in the way"
   de: "lokale Änderungen stehen im Weg"

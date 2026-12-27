@@ -1013,3 +1013,91 @@ async fn looks_across_repositories(cx: &mut TestAppContext) {
     }
     remove_when_idle(cx, &root);
 }
+
+#[gpui_kit::test]
+async fn asks_once_about_repositories_local_changes_block(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root: PathBuf =
+        std::env::temp_dir().join(format!("keel bulk stash {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let repos = root.join("repos");
+    std::fs::create_dir_all(&repos).unwrap();
+    git(&root, &["init", "-q", "-b", "main", "origin"]);
+    let origin = root.join("origin");
+    let lines = |first: &str, last: &str| format!("{first}\n2\n3\n4\n5\n6\n7\n8\n9\n{last}\n");
+    let commit = |text: String| {
+        std::fs::write(origin.join("f"), text).unwrap();
+        git(&origin, &["add", "f"]);
+        git(&origin, &["commit", "-q", "-m", "c"]);
+    };
+    commit(lines("1", "10"));
+    for name in ["a", "b"] {
+        git(&repos, &["clone", "-q", "../origin", name]);
+        git(&repos.join(name), &["config", "core.autocrlf", "false"]);
+        std::fs::write(repos.join(name).join("f"), lines("1", "mine")).unwrap();
+    }
+    commit(lines("theirs", "10"));
+
+    cx.update(gpui_kit::init);
+    let path = root.join("config.toml");
+    let (window, view) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                let load = || {
+                    let git = Git::new(isolation(), None);
+                    let version = git.version();
+                    Setup {
+                        git,
+                        env_read: true,
+                        env: Vec::new(),
+                        version,
+                    }
+                };
+                cx.new(|cx| Keel::new(Some(path), load, window, cx))
+            })
+        })
+        .await
+        .unwrap();
+    wait(cx, &view, |keel| keel.setup.is_some());
+    view.update(cx, |keel, cx| keel.add_folders(vec![repos.clone()], cx));
+    wait(cx, &view, |keel| keel.pending.is_some());
+    view.update(cx, |keel, cx| keel.accept_pending(cx));
+    wait(cx, &view, |keel| {
+        keel.rows.len() == 2 && keel.rows.iter().all(|row| row.info().is_some())
+    });
+
+    view.update(cx, |keel, cx| {
+        keel.run(
+            Action::Pull(keel_git::PullMode::FfOnly),
+            keel.targets(),
+            true,
+            cx,
+        );
+    });
+    wait(cx, &view, |keel| {
+        keel.running.is_none() && keel.refreshing.is_empty()
+    });
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    view.update(cx, |keel, cx| {
+        let stash = keel.stash.as_mut().expect("asks");
+        let listed: Vec<_> = stash
+            .repos
+            .iter()
+            .map(|repo| (repo.path.file_name().unwrap(), repo.checked))
+            .collect();
+        assert_eq!(listed, [("a".as_ref(), true), ("b".as_ref(), true)]);
+        assert_eq!(stash.repos[0].files, [PathBuf::from("f")]);
+        stash.repos[1].checked = false;
+        keel.stash_confirmed(cx);
+        assert!(keel.stash.is_none());
+    });
+    wait(cx, &view, |keel| {
+        keel.running.is_none() && keel.refreshing.is_empty()
+    });
+    let read = |name: &str| std::fs::read_to_string(repos.join(name).join("f")).unwrap();
+    assert_eq!(read("a"), lines("theirs", "mine"));
+    assert_eq!(read("b"), lines("1", "mine"));
+    cx.update(|cx| assert!(view.read(cx).stash.is_none()));
+    remove_when_idle(cx, &root);
+}
