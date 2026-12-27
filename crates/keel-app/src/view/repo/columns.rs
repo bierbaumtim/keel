@@ -157,21 +157,43 @@ impl Columns {
         block.resolved = true;
     }
 
-    /// Blank rows that keep the columns level: the line, the rows, and whether
-    /// they stand above it.
+    /// The rows a conflict takes in every column: one for its buttons and
+    /// those of its longest side.
+    fn height(block: &Block) -> usize {
+        1 + block.len.into_iter().max().unwrap_or_default()
+    }
+
+    /// The screen row of the buttons of a conflict, counted from the top.
+    pub fn button_row(&self, index: usize, column: Column) -> usize {
+        let before: usize = self.blocks[..index]
+            .iter()
+            .map(|block| Self::height(block) - block.len[column as usize])
+            .sum();
+        self.blocks[index].start[column as usize] + before
+    }
+
+    /// Blank rows: the line, the rows, and whether they stand above it. One
+    /// above each conflict for its buttons, and what keeps the columns level.
     pub fn padding(&self, column: Column) -> Vec<(usize, usize, bool)> {
         let at = column as usize;
-        self.blocks
-            .iter()
-            .filter_map(|block| {
-                let (own, most) = (block.len[at], block.len.into_iter().max()?);
-                (own < most).then(|| {
-                    let above = own == 0;
-                    let line = block.start[at] + own.saturating_sub(1);
-                    (line, most - own, above)
-                })
-            })
-            .collect()
+        let mut padding: Vec<(usize, usize, bool)> = Vec::new();
+        for block in &self.blocks {
+            let (start, own) = (block.start[at], block.len[at]);
+            let short = Self::height(block) - 1 - own;
+            // Without lines of its own, the padding stands with the buttons.
+            let above = if own == 0 { 1 + short } else { 1 };
+            match padding
+                .iter_mut()
+                .find(|(line, _, up)| *line == start && *up)
+            {
+                Some((_, rows, _)) => *rows += above,
+                None => padding.push((start, above, true)),
+            }
+            if own > 0 && short > 0 {
+                padding.push((start + own - 1, short, false));
+            }
+        }
+        padding
     }
 }
 
@@ -228,10 +250,20 @@ mod tests {
     }
 
     #[test]
-    fn pads_the_shorter_columns() {
+    fn keeps_a_row_above_each_conflict_and_pads_the_shorter_columns() {
         let c = columns();
-        assert_eq!(c.padding(Column::Current), [(3, 1, false)]);
-        assert_eq!(c.padding(Column::Result), [(3, 2, true)]);
-        assert!(c.padding(Column::Incoming).is_empty());
+        // Both conflicts start with one row for their buttons.
+        assert_eq!(
+            c.padding(Column::Current),
+            [(1, 1, true), (3, 1, true), (3, 1, false)]
+        );
+        // Empty in the result: the padding joins the row above.
+        assert_eq!(c.padding(Column::Result), [(1, 1, true), (3, 3, true)]);
+        assert_eq!(c.padding(Column::Incoming), [(1, 1, true), (3, 1, true)]);
+        // The button rows stand level.
+        for column in [Column::Current, Column::Result, Column::Incoming] {
+            assert_eq!(c.button_row(0, column), 1);
+            assert_eq!(c.button_row(1, column), 4);
+        }
     }
 }

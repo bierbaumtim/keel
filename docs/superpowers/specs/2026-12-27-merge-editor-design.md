@@ -8,11 +8,11 @@ The conflict view is read-only. Harder conflicts need both sides next to a resul
 
 - Three columns: current (left, read-only), result (middle, editable), incoming (right, read-only), highlighted, headed with the branch names.
 - Matching lines level with each other, scrolling together.
-- A toolbar: previous, next, "n of m", Accept Current, Accept Incoming, Accept Both, Save and mark resolved.
+- A toolbar with icon buttons for previous and next, and "n of m".
+- Accept buttons at the top right of each conflict, in a row of their own: current in the left column, both in the result, incoming in the right one.
 
 ## Non-goals
 
-- Buttons between the lines (the editor component cannot place them).
 - Word-level highlighting inside a conflict, undo across files, binary or deleted files.
 
 ## Approaches

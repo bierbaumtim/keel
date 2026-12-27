@@ -1791,7 +1791,7 @@ fn accept(
     choice: keel_git::Choice,
 ) {
     cx.update_window(window, |_, window, cx| {
-        view.update(cx, |view, cx| view.three_accept(choice, window, cx));
+        view.update(cx, |view, cx| view.three_accept(0, choice, window, cx));
     })
     .unwrap();
     cx.run_until_parked();

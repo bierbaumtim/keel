@@ -11,7 +11,7 @@ use gpui_kit::component::input::{
     Editor, EditorState, InputEvent, LineDecoration, LineDecorationProvider, Position, Spacer,
     SpacerProvider,
 };
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::*;
 use keel_git::{Area, Choice, Saved, ThreeWay};
 use rust_i18n::t;
@@ -20,7 +20,7 @@ use super::align::Document;
 use super::columns::{Column, Columns};
 use super::{Confirm, RepoView, background};
 use crate::view::modal::{action, frame};
-use crate::view::style::{OffIf as _, clickable};
+use crate::view::style::{Lucide, OffIf as _, clickable, toggle};
 
 const COLUMNS: [Column; 3] = [Column::Current, Column::Result, Column::Incoming];
 
@@ -174,6 +174,8 @@ impl RepoView {
                 EditorState::new(window, cx)
                     .language(language)
                     .soft_wrap(false)
+                    // Folded lines would move the text away from its buttons.
+                    .folding(false)
                     .default_value(text)
             });
             let marks = Rc::new(Marks {
@@ -266,6 +268,7 @@ impl RepoView {
 
     pub(super) fn three_accept(
         &mut self,
+        block: usize,
         choice: Choice,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -273,7 +276,6 @@ impl RepoView {
         let Some(three) = &self.three else {
             return;
         };
-        let block = Self::three_block(three, cx);
         three.columns.borrow_mut().accept(block, choice);
         // Nothing may hold the columns while the editors read them.
         let text = three.columns.borrow().text(Column::Result).to_owned();
@@ -356,56 +358,88 @@ impl RepoView {
         let block = Self::three_block(three, cx);
         three.current.set(block);
         let count = three.columns.borrow().blocks();
-        let button = |id: &'static str, label: String| clickable(id).small().label(label);
-        let accept = |id: &'static str, label: String, choice: Choice| {
-            button(id, label)
-                .off_if(self.busy)
+        let step = |id: &'static str, glyph: Lucide, label: String, back: bool| {
+            toggle(id, glyph, label, false)
+                .small()
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.three_accept(choice, window, cx);
+                    this.three_step(back, window, cx);
                 }))
         };
         let toolbar = h_flex()
-            .gap_2()
-            .flex_wrap()
-            .child(
-                button("three-previous", t!("previous_conflict").into())
-                    .on_click(cx.listener(|this, _, window, cx| this.three_step(true, window, cx))),
-            )
-            .child(
-                button("three-next", t!("next_conflict").into()).on_click(
-                    cx.listener(|this, _, window, cx| this.three_step(false, window, cx)),
-                ),
-            )
-            .child(t!("conflict_position", n = block + 1, of = count).to_string())
-            .child(accept(
-                "three-current",
-                t!("accept_current").into(),
-                Choice::Current,
+            .gap_1()
+            .child(step(
+                "three-previous",
+                Lucide::ChevronUp,
+                t!("previous_conflict").into(),
+                true,
             ))
-            .child(accept(
-                "three-incoming",
-                t!("accept_incoming").into(),
-                Choice::Incoming,
+            .child(step(
+                "three-next",
+                Lucide::ChevronDown,
+                t!("next_conflict").into(),
+                false,
             ))
-            .child(accept("three-both", t!("accept_both").into(), Choice::Both));
-        let titles = [current, t!("merge_result").into(), incoming];
-        let panes = titles.into_iter().enumerate().map(|(index, title)| {
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .border_1()
-                .border_color(cx.theme().border)
-                .child(div().px_2().text_sm().truncate().child(title))
-                .child(
-                    div().flex_1().min_h_0().child(
-                        Editor::new(&three.editors[index])
-                            .readonly(index != 1)
-                            .bordered(false)
-                            .size_full(),
+            .child(t!("conflict_position", n = block + 1, of = count).to_string());
+        // At the top right of each conflict, in the row kept free for them.
+        let line_height = three.editors[1].read(cx).line_height();
+        let columns = three.columns.borrow();
+        let mut buttons = [vec![], vec![], vec![]];
+        for (index, column) in COLUMNS.into_iter().enumerate() {
+            let Some(line_height) = line_height else {
+                break;
+            };
+            let (label, choice) = match column {
+                Column::Current => (t!("accept_current"), Choice::Current),
+                Column::Result => (t!("accept_both"), Choice::Both),
+                Column::Incoming => (t!("accept_incoming"), Choice::Incoming),
+            };
+            for block in 0..count {
+                // Below the editor's own inset, scrolled with the text.
+                let top = Size::Medium.input_py()
+                    + line_height * columns.button_row(block, column) as f32
+                    + three.scroll[index];
+                buttons[index].push(
+                    h_flex().absolute().top(top).right_4().h(line_height).child(
+                        clickable(("three-accept", block * 3 + index))
+                            .xsmall()
+                            .label(label.to_string())
+                            .off_if(self.busy)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.three_accept(block, choice, window, cx);
+                            })),
                     ),
-                )
-        });
+                );
+            }
+        }
+        drop(columns);
+        let titles = [current, t!("merge_result").into(), incoming];
+        let panes = titles
+            .into_iter()
+            .zip(buttons)
+            .enumerate()
+            .map(|(index, (title, buttons))| {
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(div().px_2().text_sm().truncate().child(title))
+                    .child(
+                        div()
+                            .relative()
+                            .overflow_hidden()
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                Editor::new(&three.editors[index])
+                                    .readonly(index != 1)
+                                    .bordered(false)
+                                    .size_full(),
+                            )
+                            .children(buttons),
+                    )
+            });
         v_flex()
             .size_full()
             .gap_2()
@@ -420,6 +454,12 @@ impl RepoView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Dialog {
+        // The buttons need the line height, which the first frame brings.
+        if let Some(three) = &self.three
+            && three.editors[1].read(cx).line_height().is_none()
+        {
+            window.request_animation_frame();
+        }
         let size = window.viewport_size();
         let body = self.three_body(cx).h(size.height * 0.75);
         let Some(three) = &self.three else {
@@ -457,5 +497,20 @@ impl RepoView {
             ),
         ];
         frame(dialog, title, body, actions, leave, cx).w(size.width * 0.98)
+    }
+}
+
+#[cfg(test)]
+impl RepoView {
+    /// Where the first line of the first conflict was drawn in each column.
+    pub(in crate::view) fn three_conflict_tops(&self, cx: &App) -> Option<[Pixels; 3]> {
+        let three = self.three.as_ref()?;
+        let columns = three.columns.borrow();
+        let mut tops = [px(0.); 3];
+        for (index, column) in COLUMNS.into_iter().enumerate() {
+            let line = columns.lines(0, column).start;
+            tops[index] = three.editors[index].read(cx).row_bounds(line)?.origin.y;
+        }
+        Some(tops)
     }
 }

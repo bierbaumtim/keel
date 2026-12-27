@@ -1208,6 +1208,28 @@ async fn opens_the_merge_editor_as_a_dialog(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(10));
         cx.run_until_parked();
     }
+    for _ in 0..3 {
+        frame(cx);
+    }
+    // The app asks for another frame to learn the line height; tests run none.
+    view.update(cx, |_, cx| cx.notify());
     frame(cx);
+    // The buttons stand in the row above the lines they act on.
+    let tops = cx
+        .update(|cx| shown.read(cx).three_conflict_tops(cx))
+        .unwrap();
+    for (column, top) in tops.into_iter().enumerate() {
+        let button = cx
+            .update_window(window, |_, window, _| {
+                window.find(("three-accept", column)).bounds()
+            })
+            .unwrap();
+        // Centred in the row above the conflict's first line.
+        let off = button.center().y - (top - gpui_kit::px(10.));
+        assert!(
+            off.abs() < gpui_kit::px(1.),
+            "column {column}: off by {off:?}"
+        );
+    }
     remove_when_idle(cx, &root);
 }
