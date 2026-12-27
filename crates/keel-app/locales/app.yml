@@ -1199,6 +1199,9 @@ fetch_prune:
 signoff_default:
   en: "Sign off commits by default"
   de: "Commits standardmäßig mit Sign-off"
+merge_editor_default:
+  en: "Open conflicted files in the merge editor"
+  de: "Konfliktdateien im Merge-Editor öffnen"
 refresh_on_focus:
   en: "Refresh repositories when the window gets focus"
   de: "Repositories beim Aktivieren des Fensters aktualisieren"

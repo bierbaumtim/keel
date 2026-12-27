@@ -192,6 +192,11 @@ pub struct RepoView {
     pub pull_mode: PullMode,
     /// From the settings, like `pull_mode`.
     pub signoff_default: bool,
+    /// Selecting a conflicted file opens the merge editor.
+    pub merge_editor_default: bool,
+    /// The file the merge editor last opened by itself, so that a refresh
+    /// does not bring it back.
+    auto_merged: Option<PathBuf>,
     pub prune: bool,
     pub wrap: bool,
     /// More file name patterns whose values are hidden, from the settings.
@@ -328,6 +333,8 @@ impl RepoView {
             rev: None,
             pull_mode: PullMode::FfOnly,
             signoff_default: false,
+            merge_editor_default: false,
+            auto_merged: None,
             prune: true,
             wrap: false,
             redact: Vec::new(),
@@ -694,6 +701,7 @@ impl RepoView {
                     this.sides = sides;
                     this.follow_conflict(cx);
                     this.show(content, cx);
+                    this.follow_merge_default(cx);
                 }
             },
         );

@@ -617,6 +617,22 @@ impl RepoView {
         )
     }
 
+    /// Whether the selected file can be opened in the merge editor: a deleted
+    /// side has no column, hidden values stay hidden, typed text is not lost.
+    pub(super) fn merge_editor_offered(&self) -> bool {
+        let Some((path, Area::Unstaged)) = &self.selected else {
+            return false;
+        };
+        self.conflicted(path)
+            && !self.editors.get(path).is_some_and(|editing| editing.dirty)
+            && self.conflict.as_ref().is_some_and(|c| c.path == *path)
+            && self.hidden().is_none()
+            && self
+                .sides
+                .as_ref()
+                .is_some_and(|(of, sides)| of == path && *sides == (true, true))
+    }
+
     /// The selected conflicted file: its blocks, and ways to settle it.
     pub(super) fn conflict_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (path, area) = self.selected.clone()?;
@@ -682,20 +698,12 @@ impl RepoView {
                             this.set_editing(edited.clone(), true, cx)
                         }))
                 }))
-                .children(
-                    // Hidden values stay hidden, and a deleted side has no column.
-                    (conflict.is_some()
-                        && self.hidden().is_none()
-                        && !unknown
-                        && has_current
-                        && has_incoming)
-                        .then(|| {
-                            button("merge-editor", t!("open_merge_editor").into())
-                                .icon(icon(Lucide::Columns3))
-                                .off_if(self.busy || dirty)
-                                .on_click(cx.listener(|this, _, _, cx| this.open_three(cx)))
-                        }),
-                )
+                .children(self.merge_editor_offered().then(|| {
+                    button("merge-editor", t!("open_merge_editor").into())
+                        .icon(icon(Lucide::Columns3))
+                        .off_if(self.busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_three(cx)))
+                }))
                 .children(chosen.then(|| {
                     button("resolve", t!("save_resolved").into())
                         .icon(icon(Lucide::Check))

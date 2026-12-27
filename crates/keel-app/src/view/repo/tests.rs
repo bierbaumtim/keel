@@ -1869,3 +1869,38 @@ async fn merge_editor_asks_before_replacing_edits_and_keeps_newer_ones(cx: &mut 
     assert!(cx.update(|cx| view.read(cx).three.is_none()));
     remove_when_idle(cx, &repo);
 }
+
+#[gpui_kit::test]
+async fn merge_editor_opens_with_the_file_when_set_as_default(cx: &mut TestAppContext) {
+    let (repo, view, window) =
+        conflicted_view(cx, "auto.txt", [b"b\n", b"theirs\n", b"mine\n"]).await;
+    assert!(cx.update(|cx| view.read(cx).three_read.is_none()));
+    view.update(cx, |view, cx| {
+        view.merge_editor_default = true;
+        view.selected = None;
+        view.select("auto.txt".into(), Area::Unstaged, cx);
+    });
+    wait(cx, &view, |view| {
+        view.three_read.is_some() || view.three.is_some()
+    });
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(cx.update(|cx| view.read(cx).three.is_some()));
+
+    // Closed stays closed, also across a refresh and a click on the same file.
+    view.update(cx, |view, cx| {
+        view.close_three(cx);
+        view.refresh(cx);
+        view.select("auto.txt".into(), Area::Unstaged, cx);
+    });
+    for _ in 0..30 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    cx.update(|cx| {
+        let view = view.read(cx);
+        assert!(view.three.is_none() && view.three_read.is_none());
+    });
+    remove_when_idle(cx, &repo);
+}

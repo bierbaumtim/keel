@@ -135,6 +135,18 @@ impl RepoView {
         );
     }
 
+    /// Opens the selected file by itself, once, if the settings say so.
+    pub(super) fn follow_merge_default(&mut self, cx: &mut Context<Self>) {
+        let selected = self.selected.as_ref().map(|(path, _)| path.clone());
+        if self.auto_merged != selected {
+            self.auto_merged = None;
+        }
+        if self.merge_editor_default && self.auto_merged.is_none() && self.merge_editor_offered() {
+            self.auto_merged = selected;
+            self.open_three(cx);
+        }
+    }
+
     /// Builds the editors for what was read.
     pub(super) fn ensure_three(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.three_read.as_ref().is_some_and(|read| read.allowed) {
