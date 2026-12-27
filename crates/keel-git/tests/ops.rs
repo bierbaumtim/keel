@@ -180,3 +180,29 @@ fn settles_a_conflicting_stash_pop_and_backs_out_of_a_squash() {
     assert!(!git.squash_pending(&repo));
     assert_eq!(git.changes(&repo).unwrap(), []);
 }
+
+#[test]
+fn tells_which_side_deleted_a_file() {
+    let f = Fixture::new("which side");
+    let repo = diverged(&f);
+    let git = f.runner();
+    let sides = || git.conflict_sides(&repo, "file".as_ref()).unwrap();
+
+    assert!(git.merge(&repo, "side", MergeMode::NoFf).is_err());
+    assert_eq!(sides(), (true, true));
+    git.proceed(&repo, Operation::Merge, Proceed::Abort)
+        .unwrap();
+
+    f.git(&repo, &["switch", "-q", "-c", "gone", "HEAD~1"]);
+    f.git(&repo, &["rm", "-q", "file"]);
+    f.git(&repo, &["commit", "-q", "-m", "gone"]);
+    f.git(&repo, &["switch", "-q", "main"]);
+    assert!(git.merge(&repo, "gone", MergeMode::NoFf).is_err());
+    assert_eq!(sides(), (true, false));
+    git.proceed(&repo, Operation::Merge, Proceed::Abort)
+        .unwrap();
+
+    f.git(&repo, &["switch", "-q", "gone"]);
+    assert!(git.merge(&repo, "main", MergeMode::NoFf).is_err());
+    assert_eq!(sides(), (false, true));
+}

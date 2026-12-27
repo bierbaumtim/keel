@@ -203,6 +203,8 @@ pub struct RepoView {
     content: Option<Content>,
     /// Of the selected file, read along with its content.
     versions: Option<(PathBuf, Versions)>,
+    /// Whether the two sides of the conflicted file last read have it.
+    sides: Option<(PathBuf, (bool, bool))>,
     text: Option<TextDiff>,
     /// Outdated answers of slow reads are dropped.
     generation: u64,
@@ -330,6 +332,7 @@ impl RepoView {
             selected: None,
             content: None,
             versions: None,
+            sides: None,
             text: None,
             generation: 0,
             refreshed: Instant::now(),
@@ -669,11 +672,18 @@ impl RepoView {
         let (git, repo) = (self.git.clone(), self.path.clone());
         background(
             cx,
-            move || viewer::load(&git, &repo, &change, &source),
-            move |this, (content, versions), cx| {
+            move || {
+                let sides = (change.unstaged == Some(Kind::Conflicted))
+                    .then(|| git.conflict_sides(&repo, &change.path).ok())
+                    .flatten()
+                    .map(|sides| (change.path.clone(), sides));
+                (viewer::load(&git, &repo, &change, &source), sides)
+            },
+            move |this, ((content, versions), sides), cx| {
                 if this.content_generation == generation {
                     this.follow(versions);
-                    this.follow_conflict();
+                    this.sides = sides;
+                    this.follow_conflict(cx);
                     this.show(content, cx);
                 }
             },

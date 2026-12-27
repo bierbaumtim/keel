@@ -87,6 +87,7 @@ impl RepoView {
         if self.revealed.is_some() && self.revealed != self.viewed_path() {
             self.revealed = None;
         }
+        self.sync_conflict_redaction(cx);
         let masked = self.hidden();
         let Some(patch) = self
             .text

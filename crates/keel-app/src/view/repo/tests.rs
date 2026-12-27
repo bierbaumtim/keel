@@ -4,7 +4,7 @@ use crate::view::xsd::Mark;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::diff::{DiffLineRange, DiffSide};
+use gpui_kit::component::diff::{DiffConflictResolution, DiffLineRange, DiffSide};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
     AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, WindowOptions, point,
@@ -576,11 +576,9 @@ async fn merges_resolves_a_conflict_and_rebases(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.select(file.clone(), Area::Unstaged, cx));
     wait(cx, &view, |view| view.conflict.is_some());
     frame(cx);
-    view.update(cx, |view, cx| {
-        view.choose(0, Some(keel_git::Choice::Incoming), cx);
-        view.choose(0, None, cx);
-        view.choose(0, Some(keel_git::Choice::Both), cx);
-    });
+    pick(cx, &view, Some(DiffConflictResolution::Incoming));
+    pick(cx, &view, None);
+    pick(cx, &view, Some(DiffConflictResolution::Both));
     frame(cx);
     view.update(cx, |view, cx| view.resolve_file(cx));
     wait(cx, &view, |view| {
@@ -1643,5 +1641,134 @@ async fn counts_a_long_history_after_listing_it(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.show_commits(1, cx));
     cx.update(|cx| assert_eq!(listed(view.read(cx)).1, 600));
     wait(cx, &view, |view| listed(view) == (600, 600));
+    remove_when_idle(cx, &repo);
+}
+
+/// Chooses for the first conflict of the file shown, as its buttons do.
+fn pick(cx: &mut TestAppContext, view: &Entity<RepoView>, choice: Option<DiffConflictResolution>) {
+    let state = cx.update(|cx| view.read(cx).conflict.as_ref().unwrap().state.clone());
+    state.update(cx, |state, cx| {
+        let path = state.files()[0].path().clone();
+        state.resolve_conflict(&path, 0, choice, cx);
+    });
+    cx.run_until_parked();
+}
+
+/// A repository in which merging left `name` in conflict, and a view on it
+/// with that file selected.
+async fn conflicted_view(
+    cx: &mut TestAppContext,
+    name: &str,
+    [base, theirs, mine]: [&[u8]; 3],
+) -> (PathBuf, Entity<RepoView>, gpui_kit::AnyWindowHandle) {
+    cx.executor().allow_parking();
+    let repo: PathBuf =
+        std::env::temp_dir().join(format!("keel conflict {name} {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&repo);
+    std::fs::create_dir_all(&repo).unwrap();
+    let commit = |text: &[u8]| {
+        std::fs::write(repo.join(name), text).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "c"]);
+    };
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    commit(base);
+    git(&repo, &["switch", "-q", "-c", "side"]);
+    commit(theirs);
+    git(&repo, &["switch", "-q", "main"]);
+    commit(mine);
+    let merge = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["merge", "side"])
+        .envs(isolation())
+        .output()
+        .unwrap();
+    assert!(!merge.status.success(), "no conflict");
+
+    cx.update(gpui_kit::init);
+    let path = repo.clone();
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let filled = slot.clone();
+    let (window, _) = cx
+        .update(|cx| {
+            gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+                let view =
+                    cx.new(|cx| RepoView::new(Git::new(isolation(), None), path, window, cx));
+                *filled.borrow_mut() = Some(view.clone());
+                view
+            })
+        })
+        .await
+        .unwrap();
+    let view = slot.borrow().clone().unwrap();
+    wait(cx, &view, |view| view.state.is_some());
+    let file = PathBuf::from(name);
+    view.update(cx, |view, cx| view.select(file, Area::Unstaged, cx));
+    wait(cx, &view, |view| {
+        view.versions.is_some() && view.content.is_some()
+    });
+    (repo, view, window)
+}
+
+#[gpui_kit::test]
+async fn conflict_keeps_crlf_and_non_utf8_bytes(cx: &mut TestAppContext) {
+    let (repo, view, _) = conflicted_view(
+        cx,
+        "f.txt",
+        [
+            b"a\r\nb\r\n.\r\n.\r\n.\r\n\xff\r\n",
+            b"a\r\ntheirs\r\n.\r\n.\r\n.\r\n\xff\r\n",
+            b"a\r\nmine\r\n.\r\n.\r\n.\r\n\xff\r\n",
+        ],
+    )
+    .await;
+    pick(cx, &view, Some(DiffConflictResolution::Incoming));
+    view.update(cx, |view, cx| view.resolve_file(cx));
+    wait(cx, &view, |view| !view.busy && view.conflict.is_none());
+    assert_eq!(
+        std::fs::read(repo.join("f.txt")).unwrap(),
+        b"a\r\ntheirs\r\n.\r\n.\r\n.\r\n\xff\r\n"
+    );
+    remove_when_idle(cx, &repo);
+}
+
+#[gpui_kit::test]
+async fn revealing_keeps_the_choices(cx: &mut TestAppContext) {
+    let (repo, view, window) =
+        conflicted_view(cx, ".env", [b"KEY=base\n", b"KEY=theirs\n", b"KEY=mine\n"]).await;
+    let frame = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+    };
+    let shown =
+        |cx: &mut TestAppContext| cx.update(|cx| view.read(cx).conflict.as_ref().unwrap().masked);
+    frame(cx);
+    assert!(shown(cx).is_some());
+    pick(cx, &view, Some(DiffConflictResolution::Current));
+    view.update(cx, |view, cx| {
+        view.revealed = Some(".env".into());
+        cx.notify();
+    });
+    frame(cx);
+    assert!(shown(cx).is_none());
+    cx.update(|cx| {
+        let choices = view.read(cx).conflict.as_ref().unwrap().choices(cx);
+        assert_eq!(choices, [Some(keel_git::Choice::Current)]);
+    });
+    remove_when_idle(cx, &repo);
+}
+
+#[gpui_kit::test]
+async fn unclear_markers_show_no_conflict_view(cx: &mut TestAppContext) {
+    let (repo, view, _) =
+        conflicted_view(cx, "f.md", [b"base\n", b"Title\n=======\n", b"mine\n"]).await;
+    cx.update(|cx| {
+        let view = view.read(cx);
+        assert!(view.conflict.is_none());
+        assert!(view.conflicted(&"f.md".into()));
+    });
     remove_when_idle(cx, &repo);
 }

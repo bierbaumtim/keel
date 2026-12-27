@@ -19,7 +19,8 @@ pub enum Choice {
     Both,
 }
 
-fn marker(line: &[u8], sign: u8) -> bool {
+/// Whether a line, with or without its ending, is a marker of `sign`.
+pub fn is_marker(line: &[u8], sign: u8) -> bool {
     line.len() >= 7
         && line[..7].iter().all(|&byte| byte == sign)
         && line.get(7).is_none_or(|&next| b" \r\n".contains(&next))
@@ -29,7 +30,7 @@ fn marker(line: &[u8], sign: u8) -> bool {
 pub fn has_conflict_markers(content: &[u8]) -> bool {
     content
         .split(|&byte| byte == b'\n')
-        .any(|line| marker(line, b'<') || marker(line, b'>'))
+        .any(|line| is_marker(line, b'<') || is_marker(line, b'>'))
 }
 
 /// `None` if there is no conflict in the file, or a block is not closed.
@@ -46,7 +47,7 @@ pub fn parse_conflicts(content: &[u8]) -> Option<Vec<Part>> {
     let mut state = In::Text;
     for line in content.split_inclusive(|&byte| byte == b'\n') {
         if state == In::Text {
-            if marker(line, b'<') {
+            if is_marker(line, b'<') {
                 if !text.is_empty() {
                     parts.push(Part::Text(std::mem::take(&mut text)));
                 }
@@ -60,13 +61,13 @@ pub fn parse_conflicts(content: &[u8]) -> Option<Vec<Part>> {
         raw.extend_from_slice(line);
         match state {
             // The common ancestor, shown with `merge.conflictStyle=diff3`.
-            In::Current if marker(line, b'|') => state = In::Base,
-            In::Current | In::Base if marker(line, b'=') => state = In::Incoming,
+            In::Current if is_marker(line, b'|') => state = In::Base,
+            In::Current | In::Base if is_marker(line, b'=') => state = In::Incoming,
             In::Current => current.extend_from_slice(line),
             // A second separator, such as a Markdown underline: which one
             // divides the sides cannot be told.
-            In::Incoming if marker(line, b'=') => return None,
-            In::Incoming if marker(line, b'>') => {
+            In::Incoming if is_marker(line, b'=') => return None,
+            In::Incoming if is_marker(line, b'>') => {
                 parts.push(Part::Conflict {
                     current: std::mem::take(&mut current),
                     incoming: std::mem::take(&mut incoming),

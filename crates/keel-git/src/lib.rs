@@ -28,7 +28,7 @@ pub use actions::{Action, Outcome, PullMode, Skip};
 pub use askpass::{Asker, Question, askpass_program};
 pub use cache::is_cache;
 pub use compare::{Compared, Source};
-pub use conflict::{Choice, Part, has_conflict_markers, parse_conflicts, resolve};
+pub use conflict::{Choice, Part, has_conflict_markers, is_marker, parse_conflicts, resolve};
 pub use extra::{BlameLine, IGNORED_REVS, Submodule, SubmoduleState, Worktree};
 pub use forge::{ReleaseText, TextSource};
 pub use history::{Commit, RefKind, Reference, Remote, Reset, Search, Stash};
