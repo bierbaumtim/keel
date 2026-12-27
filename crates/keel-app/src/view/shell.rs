@@ -525,7 +525,14 @@ impl Keel {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_repositories(cx)));
 
         // Same order as the unfiltered overview: worktrees below their repository.
-        let order = crate::model::lines(&self.rows, "", crate::model::Column::Name, false, false);
+        let order = crate::model::lines(
+            &self.rows,
+            "",
+            crate::model::Column::Name,
+            false,
+            false,
+            false,
+        );
         let repos = order.into_iter().filter_map(|line| {
             let crate::model::Line::Repo(index) = line else {
                 return None;

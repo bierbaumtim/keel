@@ -321,7 +321,11 @@ impl Item {
     }
 
     fn checked(&self) -> bool {
-        matches!(self, Item::Tick(tick) if tick.checked)
+        match self {
+            Item::Tick(tick) => tick.checked,
+            Item::Button(button) => button.selected,
+            _ => false,
+        }
     }
 
     /// `probe`: the copy that is only measured, which needs ids of its own.

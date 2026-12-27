@@ -90,12 +90,20 @@ fn compare(rows: &[Row], text: &[String], a: usize, b: usize, column: Column) ->
 }
 
 /// Filtered and sorted rows. Worktrees stay directly below their repository.
+/// A conflict, an unfinished merge or the like, or commits not pushed.
+fn needs_attention(info: &Snapshot) -> bool {
+    info.status.conflicted > 0
+        || info.operation.is_some()
+        || info.status.ahead_behind.is_some_and(|(ahead, _)| ahead > 0)
+}
+
 pub fn lines(
     rows: &[Row],
     filter: &str,
     column: Column,
     descending: bool,
     grouped: bool,
+    attention: bool,
 ) -> Vec<Line> {
     let filter = filter.to_lowercase();
     let by_path: HashMap<&Path, usize> = rows
@@ -134,6 +142,9 @@ pub fn lines(
     let mut shown: Vec<usize> = (0..rows.len())
         .filter(|&index| {
             let row = &rows[index];
+            if attention && !row.info().is_some_and(needs_attention) {
+                return false;
+            }
             filter.is_empty()
                 || row
                     .entry
@@ -172,6 +183,8 @@ pub fn lines(
 
 #[cfg(test)]
 mod tests {
+    use keel_git::{Head, Operation, Status};
+
     use super::*;
 
     fn row(path: &str, main: Option<&str>, root: &str) -> Row {
@@ -200,17 +213,47 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            repos(lines(&rows, "", Column::Name, false, false)),
+            repos(lines(&rows, "", Column::Name, false, false, false)),
             [2, 3, 0, 1]
         );
         assert_eq!(
-            repos(lines(&rows, "", Column::Name, true, false)),
+            repos(lines(&rows, "", Column::Name, true, false, false)),
             [0, 1, 3, 2]
         );
-        assert_eq!(repos(lines(&rows, "GAM", Column::Name, false, false)), [3]);
-        let grouped = lines(&rows, "", Column::Name, false, true);
+        assert_eq!(
+            repos(lines(&rows, "GAM", Column::Name, false, false, false)),
+            [3]
+        );
+        let grouped = lines(&rows, "", Column::Name, false, true, false);
         assert_eq!(grouped[0], Line::Group("/o".into()));
         assert_eq!(grouped[2], Line::Group("/w".into()));
         assert_eq!(repos(grouped), [3, 2, 0, 1]);
+    }
+
+    #[test]
+    fn attention_keeps_what_has_something_to_finish_or_push() {
+        let snapshot = |conflicted, ahead, operation| Snapshot {
+            status: Status {
+                head: Head::Branch("main".into()),
+                upstream: None,
+                ahead_behind: Some((ahead, 3)),
+                changed: 1,
+                untracked: 1,
+                conflicted,
+                blocking: 1,
+                changed_submodules: Vec::new(),
+            },
+            operation,
+            last_fetch: None,
+            submodules_missing: 0,
+            submodules_changed: 0,
+        };
+        assert!(!needs_attention(&snapshot(0, 0, None)));
+        assert!(needs_attention(&snapshot(1, 0, None)));
+        assert!(needs_attention(&snapshot(0, 2, None)));
+        assert!(needs_attention(&snapshot(0, 0, Some(Operation::Merge))));
+        // A row that was not read yet is not listed either.
+        let rows = [row("/w/zeta", None, "/w")];
+        assert!(lines(&rows, "", Column::Name, false, false, true).is_empty());
     }
 }

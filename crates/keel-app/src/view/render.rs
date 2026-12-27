@@ -1,4 +1,4 @@
-use super::bar::{ActionBar, Btn, MenuLine, SearchField, click};
+use super::bar::{ActionBar, Btn, Look, MenuLine, SearchField, click};
 use super::style::OffIf as _;
 use super::style::nothing;
 use crate::view::style::clickable;
@@ -46,7 +46,9 @@ pub(super) fn action_name(action: &Action) -> String {
     match action {
         Action::Fetch { .. } => t!("fetch").into(),
         Action::Pull(_) | Action::PullHere { .. } => t!("pull").into(),
-        Action::Switch(branch) => t!("switch_to", branch = branch).into(),
+        Action::Switch(branch) | Action::StashSwitch(branch) => {
+            t!("switch_to", branch = branch).into()
+        }
         Action::UpdateSubmodules => t!("update_submodules").into(),
     }
 }
@@ -344,6 +346,25 @@ impl Keel {
                 .text(t!("folders").to_string())
                 .tip(t!("group_by_folder").to_string())
                 .selected(self.grouped),
+            )
+            .button(
+                Btn::new(
+                    "attention",
+                    click(cx, |this, _, cx| {
+                        this.attention = !this.attention;
+                        this.arrange(cx);
+                    }),
+                )
+                .icon(icon(Lucide::TriangleAlert))
+                .text(t!("needs_attention").to_string())
+                .tip(t!("needs_attention_hint").to_string())
+                // A selected plain button hardly differs from the others.
+                .look(if self.attention {
+                    Look::Primary
+                } else {
+                    Look::Plain
+                })
+                .selected(self.attention),
             )
             .custom(
                 Some(MenuLine {
