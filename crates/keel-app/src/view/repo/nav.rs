@@ -100,6 +100,7 @@ impl RepoView {
             self.history.ask.is_some().then_some(RepoModal::Ask),
             self.merge.is_some().then_some(RepoModal::Merge),
             self.rebase.is_some().then_some(RepoModal::Rebase),
+            self.three.is_some().then_some(RepoModal::ThreeWay),
             self.sparse.is_some().then_some(RepoModal::Sparse),
         ]
         .into_iter()
@@ -120,6 +121,7 @@ impl RepoView {
             RepoModal::Merge => self.merge_dialog(dialog, window, cx),
             RepoModal::Rebase => self.rebase_dialog(dialog, window, cx),
             RepoModal::Sparse => self.sparse_dialog(dialog, cx),
+            RepoModal::ThreeWay => self.three_dialog(dialog, window, cx),
         }
     }
 
@@ -129,11 +131,13 @@ impl RepoView {
             || self.merge.is_some()
             || self.rebase.is_some()
             || self.sparse.is_some()
+            || self.three.is_some()
     }
 
     /// Closes what lies on top: a dialog, else the details on display.
     pub(in crate::view) fn escape(&mut self, cx: &mut Context<Self>) {
         if self.confirm.take().is_some()
+            || self.close_three(cx)
             || self.history.ask.take().is_some()
             || self.sparse.take().is_some()
             || self.close_merge(cx).is_some()

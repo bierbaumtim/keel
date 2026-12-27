@@ -22,13 +22,14 @@ mod program;
 mod runner;
 mod scan;
 mod status;
+mod three;
 mod work;
 
 pub use actions::{Action, Outcome, PullMode, Skip};
 pub use askpass::{Asker, Question, askpass_program};
 pub use cache::is_cache;
 pub use compare::{Compared, Source};
-pub use conflict::{Choice, Part, has_conflict_markers, parse_conflicts, resolve};
+pub use conflict::{Choice, Part, has_conflict_markers, is_marker, parse_conflicts, resolve};
 pub use extra::{BlameLine, IGNORED_REVS, Submodule, SubmoduleState, Worktree};
 pub use forge::{ReleaseText, TextSource};
 pub use history::{Commit, RefKind, Reference, Remote, Reset, Search, Stash};
@@ -39,6 +40,7 @@ pub use patch::{Hunk, Line, hunks, lines_between};
 pub use pool::{joined, run_pool};
 pub use scan::{Found, MAX_DEPTH, normalize, scan};
 pub use status::{Head, Inspection, Operation, Snapshot, Status};
+pub use three::ThreeWay;
 pub use work::{Apply, Area, Change, Kind, MAX_CONTENT, Saved};
 
 pub use env::login_env;

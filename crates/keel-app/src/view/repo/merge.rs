@@ -7,18 +7,18 @@ use crate::view::style::clickable;
 use crate::view::style::{Lucide, icon};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use crate::view::modal::{action, frame};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::Dialog;
+use gpui_kit::component::diff::{Diff, DiffConflictResolution, DiffEvent, DiffFile, DiffState};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use keel_git::{
     Area, Choice, Kind, MergeMode, Operation, Part, Preview, Proceed, RebaseAction, RebaseStep,
-    Saved, has_conflict_markers, parse_conflicts, resolve,
+    Saved, has_conflict_markers, is_marker, parse_conflicts, resolve,
 };
 use rust_i18n::t;
 
@@ -47,69 +47,58 @@ pub struct Rebase {
     pub messages: HashMap<String, Entity<TextareaState>>,
 }
 
-/// The conflict blocks of the selected file and what was chosen for them.
+/// The conflicted file on screen; what was chosen is held by `state`.
 pub struct Conflict {
     path: PathBuf,
     disk: Vec<u8>,
     pub parts: Vec<Part>,
-    pub choices: Vec<Option<Choice>>,
-    /// The view in pieces of bounded height, so that only shown ones are built.
-    items: Rc<Vec<Piece>>,
-    list: ListState,
+    /// How `state` was filled.
+    pub masked: Option<redact::Rule>,
+    pub state: Entity<DiffState>,
+    _events: Subscription,
 }
 
-/// Lines of one side drawn at once.
-const CHUNK: usize = 100;
-
-enum Piece {
-    /// What surrounds the conflicts.
-    Text(Vec<SharedString>),
-    /// The buttons of a conflict.
-    Head(usize),
-    Sides(usize, Vec<SharedString>, Vec<SharedString>),
-}
-
-fn lines(text: &[u8]) -> Vec<SharedString> {
-    String::from_utf8_lossy(text)
-        .lines()
-        .map(|line| line.to_owned().into())
-        .collect()
-}
-
-fn pieces(parts: &[Part]) -> Vec<Piece> {
-    let mut pieces = Vec::new();
-    let mut block = 0;
-    for part in parts {
-        match part {
-            Part::Text(text) => {
-                let mut shown = lines(text);
-                if shown.len() > 7 {
-                    let end = shown.split_off(shown.len() - 3);
-                    shown.truncate(3);
-                    shown.push("...".into());
-                    shown.extend(end);
-                }
-                pieces.push(Piece::Text(shown));
-            }
-            Part::Conflict {
-                current, incoming, ..
-            } => {
-                pieces.push(Piece::Head(block));
-                let (mine, theirs) = (lines(current), lines(incoming));
-                let count = mine.len().max(theirs.len()).div_ceil(CHUNK).max(1);
-                let chunk = |side: &[SharedString], at: usize| {
-                    side.chunks(CHUNK)
-                        .nth(at)
-                        .map_or_else(Vec::new, <[_]>::to_vec)
-                };
-                for at in 0..count {
-                    pieces.push(Piece::Sides(block, chunk(&mine, at), chunk(&theirs, at)));
-                }
-                block += 1;
-            }
-        }
+impl Conflict {
+    /// One per conflict, in the order of the file.
+    pub fn choices(&self, cx: &App) -> Vec<Option<Choice>> {
+        let state = self.state.read(cx);
+        let Some(file) = state.files().first() else {
+            return Vec::new();
+        };
+        (0..file.conflicts().len())
+            .map(|index| {
+                Some(match state.conflict_resolution(file.path(), index)? {
+                    DiffConflictResolution::Current => Choice::Current,
+                    DiffConflictResolution::Incoming => Choice::Incoming,
+                    _ => Choice::Both,
+                })
+            })
+            .collect()
     }
-    pieces
+}
+
+/// The text of a conflicted file as the view is to show it: the sides named,
+/// and the values of secret files hidden. Never what gets written.
+fn shown(disk: &[u8], masked: Option<redact::Rule>, current: &str, incoming: &str) -> String {
+    String::from_utf8_lossy(disk)
+        .split_inclusive('\n')
+        .map(|whole| {
+            let line = whole.trim_end_matches(['\r', '\n']);
+            let end = &whole[line.len()..];
+            let is = |sign| is_marker(line.as_bytes(), sign);
+            if is(b'<') {
+                format!("<<<<<<< {current}{end}")
+            } else if is(b'>') {
+                format!(">>>>>>> {incoming}{end}")
+            } else {
+                match masked {
+                    // Masking a marker would take the conflict apart.
+                    Some(rule) if !is(b'|') && !is(b'=') => redact::line(rule, line) + end,
+                    _ => whole.to_owned(),
+                }
+            }
+        })
+        .collect()
 }
 
 /// A row of the rebase list on its way.
@@ -154,7 +143,7 @@ impl RepoView {
         self.operation().is_some()
     }
 
-    fn labels_of_sides(&self) -> (String, String) {
+    pub(super) fn labels_of_sides(&self) -> (String, String) {
         self.state
             .as_ref()
             .and_then(|state| state.sides.clone())
@@ -181,9 +170,9 @@ impl RepoView {
         });
     }
 
-    /// Takes the conflict blocks from the file just read, keeping the choices
-    /// if it is still the same.
-    pub(super) fn follow_conflict(&mut self) {
+    /// Takes the conflict from the file just read, keeping the choices if it
+    /// is still the same.
+    pub(super) fn follow_conflict(&mut self, cx: &mut Context<Self>) {
         let fresh = self.versions.as_ref().and_then(|(path, versions)| {
             if !self.conflicted(path) {
                 return None;
@@ -191,42 +180,91 @@ impl RepoView {
             let parts = parse_conflicts(&versions.disk)?;
             Some((path.clone(), versions.disk.clone(), parts))
         });
-        match fresh {
-            Some((path, disk, parts)) => {
-                let same = self
-                    .conflict
-                    .as_ref()
-                    .is_some_and(|old| old.path == path && old.disk == disk);
-                if !same {
-                    let count = parts
-                        .iter()
-                        .filter(|part| matches!(part, Part::Conflict { .. }))
-                        .count();
-                    let items = Rc::new(pieces(&parts));
-                    let list = ListState::new(items.len(), ListAlignment::Top, px(200.));
-                    self.conflict = Some(Conflict {
-                        path,
-                        disk,
-                        items,
-                        list,
-                        parts,
-                        choices: vec![None; count],
-                    });
-                }
+        let Some((path, disk, parts)) = fresh else {
+            self.conflict = None;
+            return;
+        };
+        let same = self
+            .conflict
+            .as_ref()
+            .is_some_and(|old| old.path == path && old.disk == disk);
+        if same {
+            return;
+        }
+        let masked = self.hidden();
+        let blocks = parts
+            .iter()
+            .filter(|part| matches!(part, Part::Conflict { .. }))
+            .count();
+        // Buttons over other blocks than the ones written would be worse than
+        // none.
+        let file = self
+            .conflict_file(&path, &disk, masked)
+            .filter(|file| file.conflicts().len() == blocks);
+        self.conflict = file.map(|file| {
+            let state = cx.new(|cx| DiffState::new([file], cx).with_context_lines(None));
+            let events = cx.subscribe(&state, |_, _, _: &DiffEvent, cx| cx.notify());
+            Conflict {
+                path,
+                disk,
+                parts,
+                masked,
+                state,
+                _events: events,
             }
-            None => self.conflict = None,
+        });
+    }
+
+    fn conflict_file(
+        &self,
+        path: &Path,
+        disk: &[u8],
+        masked: Option<redact::Rule>,
+    ) -> Option<DiffFile> {
+        let (current, incoming) = self.labels_of_sides();
+        let text = shown(disk, masked, &current, &incoming);
+        DiffFile::parse_conflicts(path.to_string_lossy().into_owned(), &text).ok()
+    }
+
+    /// Fills the view again when values are hidden or revealed.
+    pub(super) fn sync_conflict_redaction(&mut self, cx: &mut Context<Self>) {
+        let Some(conflict) = &self.conflict else {
+            return;
+        };
+        // The rule goes by what is viewed, which may be something else.
+        if self.selected.as_ref().map(|(path, _)| path) != Some(&conflict.path)
+            || self.merge.is_some()
+            || self.inspect.is_some()
+        {
+            return;
+        }
+        let masked = self.hidden();
+        if conflict.masked == masked {
+            return;
+        }
+        let Some(file) = self.conflict_file(&conflict.path, &conflict.disk, masked) else {
+            return;
+        };
+        conflict.state.clone().update(cx, |state, cx| {
+            let path = file.path().clone();
+            let chosen: Vec<_> = (0..file.conflicts().len())
+                .map(|index| state.conflict_resolution(&path, index))
+                .collect();
+            // This forgets the choices.
+            state.set_files([file], cx);
+            for (index, choice) in chosen.into_iter().enumerate() {
+                state.resolve_conflict(&path, index, choice, cx);
+            }
+        });
+        if let Some(conflict) = &mut self.conflict {
+            conflict.masked = masked;
         }
     }
 
-    pub(super) fn choose(&mut self, block: usize, choice: Option<Choice>, cx: &mut Context<Self>) {
-        if let Some(slot) = self
-            .conflict
-            .as_mut()
-            .and_then(|conflict| conflict.choices.get_mut(block))
-        {
-            *slot = choice;
-            cx.notify();
-        }
+    /// The conflicted file on display, as read.
+    pub(in crate::view) fn conflict_file_read(&self) -> Option<(PathBuf, Vec<u8>)> {
+        let conflict = self.conflict.as_ref()?;
+        Some((conflict.path.clone(), conflict.disk.clone()))
     }
 
     /// Writes the chosen sides and marks the file resolved.
@@ -238,7 +276,7 @@ impl RepoView {
         let Some(change) = self.change(&path, Area::Unstaged) else {
             return;
         };
-        let content = resolve(&conflict.parts, &conflict.choices);
+        let content = resolve(&conflict.parts, &conflict.choices(cx));
         match self
             .git
             .save_file(&self.path, &path, &conflict.disk, &content, false)
@@ -579,6 +617,22 @@ impl RepoView {
         )
     }
 
+    /// Whether the selected file can be opened in the merge editor: a deleted
+    /// side has no column, hidden values stay hidden, typed text is not lost.
+    pub(super) fn merge_editor_offered(&self) -> bool {
+        let Some((path, Area::Unstaged)) = &self.selected else {
+            return false;
+        };
+        self.conflicted(path)
+            && !self.editors.get(path).is_some_and(|editing| editing.dirty)
+            && self.conflict.as_ref().is_some_and(|c| c.path == *path)
+            && self.hidden().is_none()
+            && self
+                .sides
+                .as_ref()
+                .is_some_and(|(of, sides)| of == path && *sides == (true, true))
+    }
+
     /// The selected conflicted file: its blocks, and ways to settle it.
     pub(super) fn conflict_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (path, area) = self.selected.clone()?;
@@ -599,25 +653,42 @@ impl RepoView {
                 cx.notify();
             })
         };
+        // A side without the file deleted it; taking it does the same.
+        let sides = self
+            .sides
+            .as_ref()
+            .filter(|(of, _)| *of == path)
+            .map(|(_, sides)| *sides);
+        // Until it is known which side deleted the file, neither is offered:
+        // taking a side might delete it under another name.
+        let unknown = sides.is_none();
+        let (has_current, has_incoming) = sides.unwrap_or((true, true));
+        let take = |has: bool, side: String| -> String {
+            if has {
+                t!("take_version", side = side).into()
+            } else {
+                t!("take_deleted", side = side).into()
+            }
+        };
         let edited = path.clone();
         // Without markers the file may have been settled by hand.
         let marked = read.is_some_and(|(_, versions)| has_conflict_markers(&versions.disk));
         let settled = conflict.is_none() && read.is_some() && !marked;
-        let chosen = conflict.is_some_and(|c| c.choices.iter().all(Option::is_some));
+        let chosen = conflict.is_some_and(|c| c.choices(cx).iter().all(Option::is_some));
         let actions =
             h_flex()
                 .gap_2()
                 .flex_wrap()
                 .child(
-                    button("take-current", t!("take_file", side = current).into())
+                    button("take-current", take(has_current, current))
                         .icon(icon(Lucide::ArrowLeft))
-                        .off_if(self.busy || dirty)
+                        .off_if(self.busy || dirty || unknown)
                         .on_click(side(false)),
                 )
                 .child(
-                    button("take-incoming", t!("take_file", side = incoming).into())
+                    button("take-incoming", take(has_incoming, incoming))
                         .icon(icon(Lucide::ArrowRight))
-                        .off_if(self.busy || dirty)
+                        .off_if(self.busy || dirty || unknown)
                         .on_click(side(true)),
                 )
                 .children(self.can_edit(&change).then(|| {
@@ -626,6 +697,12 @@ impl RepoView {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.set_editing(edited.clone(), true, cx)
                         }))
+                }))
+                .children(self.merge_editor_offered().then(|| {
+                    button("merge-editor", t!("open_merge_editor").into())
+                        .icon(icon(Lucide::Columns3))
+                        .off_if(self.busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_three(cx)))
                 }))
                 .children(chosen.then(|| {
                     button("resolve", t!("save_resolved").into())
@@ -643,13 +720,8 @@ impl RepoView {
                 }));
 
         let muted = cx.theme().muted_foreground;
-        let blocks = conflict.map(|conflict| {
-            let view = cx.entity();
-            list(conflict.list.clone(), move |index, _, cx| {
-                view.update(cx, |this, cx| this.conflict_piece(index, cx))
-            })
-            .size_full()
-        });
+        let blocks =
+            conflict.map(|conflict| Diff::new(&conflict.state).header_visible(false).size_full());
         // Binary files and pictures have no blocks to choose from.
         let note = if self.content.is_none() {
             Some(waiting(t!("loading_file"), cx))
@@ -679,85 +751,6 @@ impl RepoView {
                 )
                 .into_any_element(),
         )
-    }
-
-    fn conflict_piece(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(conflict) = &self.conflict else {
-            return div().into_any_element();
-        };
-        let hidden = self.hidden();
-        let muted = cx.theme().muted_foreground;
-        let code = |lines: &[SharedString]| {
-            v_flex().children(
-                lines
-                    .iter()
-                    .map(|line| {
-                        let shown = match hidden {
-                            // The dots stand for lines left out.
-                            Some(rule) if line.as_ref() != "..." => redact::line(rule, line).into(),
-                            _ => line.clone(),
-                        };
-                        div().whitespace_nowrap().child(shown)
-                    })
-                    .collect::<Vec<_>>(),
-            )
-        };
-        match conflict.items.get(index) {
-            None => div().into_any_element(),
-            Some(Piece::Text(lines)) => code(lines).py_1().text_color(muted).into_any_element(),
-            Some(&Piece::Head(block)) => {
-                let choice = conflict.choices[block];
-                let pick = |id: &'static str, label: String, value: Option<Choice>| {
-                    let button = clickable((id, block)).xsmall().label(label);
-                    let button = if choice == value && value.is_some() {
-                        button.primary()
-                    } else {
-                        button
-                    };
-                    button.on_click(cx.listener(move |this, _, _, cx| {
-                        this.choose(block, value, cx);
-                    }))
-                };
-                let (current, incoming) = self.labels_of_sides();
-                h_flex()
-                    .gap_1()
-                    .p_1()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(pick("current", "Current".into(), Some(Choice::Current)))
-                    .child(pick("incoming", "Incoming".into(), Some(Choice::Incoming)))
-                    .child(pick("both", t!("both").into(), Some(Choice::Both)))
-                    .children(choice.map(|_| pick("undo", t!("undo").into(), None)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_color(muted)
-                            .child(format!("{current}  |  {incoming}")),
-                    )
-                    .into_any_element()
-            }
-            Some(Piece::Sides(block, mine, theirs)) => {
-                let choice = conflict.choices[*block];
-                let column = |side: &str, lines: &[SharedString], taken: Choice| {
-                    let taken = matches!(choice, Some(c) if c == taken || c == Choice::Both);
-                    v_flex()
-                        .id(SharedString::from(format!("{side}-{index}")))
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_x_scroll()
-                        .px_1()
-                        .when(taken, |column| column.bg(cx.theme().success.opacity(0.15)))
-                        .child(code(lines))
-                };
-                h_flex()
-                    .items_start()
-                    .gap_2()
-                    .px_1()
-                    .child(column("current", mine, Choice::Current))
-                    .child(column("incoming", theirs, Choice::Incoming))
-                    .into_any_element()
-            }
-        }
     }
 
     pub(super) fn merge_dialog(
@@ -1116,5 +1109,51 @@ impl RepoView {
         ];
         let title = t!("rebase_title", n = count).to_string();
         frame(dialog, title, content, actions, leave, cx).w(size.width * 0.9)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{redact, shown};
+
+    #[test]
+    fn names_the_sides_and_keeps_every_line() {
+        let disk = b"a\r\n<<<<<<< HEAD\r\nmine\r\n=======\r\ntheirs\r\n>>>>>>> side\r\n";
+        assert_eq!(
+            shown(disk, None, "main", "feature/x"),
+            "a\r\n<<<<<<< main\r\nmine\r\n=======\r\ntheirs\r\n>>>>>>> feature/x\r\n"
+        );
+    }
+
+    #[test]
+    fn hides_values_but_not_markers() {
+        let disk =
+            b"<<<<<<< HEAD\nKEY=one\n||||||| base\nKEY=zero\n=======\nKEY=two\n>>>>>>> side\n";
+        let text = shown(disk, Some(redact::Rule::Whole), "main", "side");
+        assert!(
+            ["one", "zero", "two"]
+                .iter()
+                .all(|value| !text.contains(value))
+        );
+        assert_eq!(text.lines().count(), 7);
+        for marker in ["<<<<<<< main", "||||||| base", "=======", ">>>>>>> side"] {
+            assert!(text.lines().any(|line| line == marker), "{marker}");
+        }
+    }
+
+    #[test]
+    fn only_exact_markers_are_markers() {
+        let disk = b"=======hunter2\n|||||||value\n>>>>>>>>> deep\n<<<<<<<< wide\n";
+        assert_eq!(
+            shown(disk, None, "main", "side"),
+            String::from_utf8_lossy(disk)
+        );
+        let hidden = shown(disk, Some(redact::Rule::Whole), "main", "side");
+        assert!(
+            ["hunter2", "value", "deep", "wide"]
+                .iter()
+                .all(|value| !hidden.contains(value)),
+            "{hidden}"
+        );
     }
 }

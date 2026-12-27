@@ -599,12 +599,48 @@ skip_commit:
 abort:
   en: 'Abort'
   de: 'Abbrechen (rückgängig)'
-take_file:
-  en: 'Whole file: %{side}'
-  de: 'Ganze Datei: %{side}'
+take_version:
+  en: 'Keep the version from %{side}'
+  de: 'Version aus %{side} behalten'
+take_deleted:
+  en: 'Delete, as in %{side}'
+  de: 'Löschen wie in %{side}'
 edit_by_hand:
   en: 'Edit by hand'
   de: 'Von Hand bearbeiten'
+open_merge_editor:
+  en: 'Open merge editor'
+  de: 'Merge-Editor öffnen'
+merge_editor_title:
+  en: 'Merge %{file}'
+  de: '%{file} zusammenführen'
+merge_result:
+  en: 'Result'
+  de: 'Ergebnis'
+previous_conflict:
+  en: 'Previous'
+  de: 'Zurück'
+next_conflict:
+  en: 'Next'
+  de: 'Weiter'
+conflict_position:
+  en: '%{n} of %{of}'
+  de: '%{n} von %{of}'
+accept_current:
+  en: 'Accept current'
+  de: 'Aktuellen übernehmen'
+accept_incoming:
+  en: 'Accept incoming'
+  de: 'Eingehenden übernehmen'
+accept_both:
+  en: 'Accept both'
+  de: 'Beide übernehmen'
+discard_merge:
+  en: 'Discard changes'
+  de: 'Änderungen verwerfen'
+confirm_merge_editor:
+  en: '%{file} was edited by hand. The merge editor starts from the three versions, and saving there replaces your edits. Open it?'
+  de: '%{file} wurde von Hand bearbeitet. Der Merge-Editor beginnt mit den drei Ständen, und Speichern dort ersetzt deine Änderungen. Öffnen?'
 save_resolved:
   en: 'Save and mark resolved'
   de: 'Speichern und als gelöst markieren'
@@ -617,12 +653,6 @@ no_markers:
 unclear_markers:
   en: 'The conflict markers cannot be told apart from the content. Edit the file or take a whole side.'
   de: 'Die Konfliktmarker lassen sich nicht vom Inhalt unterscheiden. Bearbeite die Datei oder übernimm eine Seite ganz.'
-both:
-  en: 'Both'
-  de: 'Beide'
-undo:
-  en: 'Undo'
-  de: 'Rückgängig'
 changed_meanwhile:
   en: 'The file changed meanwhile; choose again.'
   de: 'Die Datei hat sich inzwischen geändert, bitte neu wählen.'
@@ -1127,6 +1157,15 @@ no_release_commits:
 pull_unresolved:
   en: "conflicts to resolve"
   de: "Konflikte zu lösen"
+stash_pull_title:
+  en: 'Local changes are in the way'
+  de: 'Lokale Änderungen stehen im Weg'
+stash_pull_hint:
+  en: 'Keel stashes the changes, pulls and restores them. Staged changes come back unstaged; a staged version that differs from the file is lost.'
+  de: 'Keel legt die Änderungen im Stash ab, pullt und stellt sie wieder her. Vorgemerkte Änderungen kommen nicht vorgemerkt zurück; ein vorgemerkter Stand, der von der Datei abweicht, geht verloren.'
+stash_pull_run:
+  en: 'Stash, pull and restore'
+  de: 'Stashen, pullen, wiederherstellen'
 pull_needs_stash:
   en: "local changes are in the way"
   de: "lokale Änderungen stehen im Weg"
@@ -1160,6 +1199,9 @@ fetch_prune:
 signoff_default:
   en: "Sign off commits by default"
   de: "Commits standardmäßig mit Sign-off"
+merge_editor_default:
+  en: "Open conflicted files in the merge editor"
+  de: "Konfliktdateien im Merge-Editor öffnen"
 refresh_on_focus:
   en: "Refresh repositories when the window gets focus"
   de: "Repositories beim Aktivieren des Fensters aktualisieren"

@@ -17,6 +17,7 @@ mod repo;
 mod schema;
 mod settings;
 mod shell;
+mod stash;
 mod style;
 #[cfg(test)]
 mod tests;
@@ -29,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -187,6 +188,7 @@ pub struct Keel {
     menu_bar: Option<Entity<AppMenuBar>>,
     /// A bulk action asked about because servers run.
     confirm: Option<link::Confirm>,
+    stash: Option<stash::Stash>,
     /// The theme's own code font and size.
     code_font: Option<(SharedString, Pixels)>,
     /// The text fields of the settings, once they are shown.
@@ -387,6 +389,7 @@ impl Keel {
             plugin_opens: Vec::new(),
             menu_bar: (!cfg!(target_os = "macos")).then(|| AppMenuBar::new(cx)),
             confirm: None,
+            stash: None,
             code_font: None,
             fields: Default::default(),
             plugin_inputs: Default::default(),
@@ -660,6 +663,9 @@ impl Keel {
         }
         let jobs: Vec<Vec<PathBuf>> = families.into_values().collect();
 
+        // Asked about once the run ends.
+        self.stash = None;
+        let mut refused = Vec::new();
         let (sender, receiver) = async_channel::unbounded();
         let work = action.clone();
         let workers = self.config.jobs();
@@ -693,11 +699,21 @@ impl Keel {
                                 running.done += 1;
                                 match outcome {
                                     Outcome::Done(_) => {}
-                                    Outcome::Skipped(_) | Outcome::Cancelled => {
-                                        running.skipped += 1
-                                    }
+                                    // Not a failure: the run asks about these.
+                                    Outcome::Skipped(_)
+                                    | Outcome::Cancelled
+                                    | Outcome::NeedsStash(..) => running.skipped += 1,
                                     _ => running.failed += 1,
                                 }
+                            }
+                            if let (Action::Pull(_), Outcome::NeedsStash(_, files)) =
+                                (&action, &outcome)
+                            {
+                                refused.push(stash::Refused {
+                                    path: path.clone(),
+                                    files: files.clone(),
+                                    checked: true,
+                                });
                             }
                             if let Some(row) = this.row_mut(&path) {
                                 row.job = Job::Finished(action.clone(), outcome);
@@ -710,7 +726,19 @@ impl Keel {
             }
             this.update(cx, |this, cx| {
                 if let Some(running) = this.running.take() {
+                    let cancelled = running.cancel.load(Ordering::Relaxed);
                     this.prompts.end(&running.cancel);
+                    if let Action::Pull(mode) = action
+                        && !cancelled
+                        && !refused.is_empty()
+                    {
+                        // In the order of their names, not of who finished first.
+                        refused.sort_by(|a, b| a.path.cmp(&b.path));
+                        this.stash = Some(stash::Stash {
+                            mode,
+                            repos: std::mem::take(&mut refused),
+                        });
+                    }
                     let text = t!(
                         "summary",
                         action = render::action_name(&action),

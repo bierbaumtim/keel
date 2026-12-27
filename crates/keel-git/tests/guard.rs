@@ -101,3 +101,14 @@ fn lines_of_a_file_with_a_disabled_filter_are_not_staged() {
             .is_err()
     );
 }
+
+#[test]
+fn asking_for_the_sides_of_a_conflict_does_not_start_the_fsmonitor() {
+    let f = Fixture::new("guard sides");
+    let (_, repo) = f.origin_and_clone();
+    let marker = f.root.join("ran");
+    let command = format!("touch '{}'", marker.display());
+    f.git(&repo, &["config", "core.fsmonitor", &command]);
+    f.runner().conflict_sides(&repo, "file".as_ref()).unwrap();
+    assert!(!marker.exists());
+}

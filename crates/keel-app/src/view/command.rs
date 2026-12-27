@@ -271,9 +271,10 @@ impl Keel {
             }
             return;
         }
-        if self.confirm.is_some() {
+        if self.confirm.is_some() || self.stash.is_some() {
             if event.keystroke.key == "escape" {
                 self.confirm = None;
+                self.stash = None;
                 cx.notify();
             }
             return;

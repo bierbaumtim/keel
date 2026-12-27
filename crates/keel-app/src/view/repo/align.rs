@@ -45,6 +45,10 @@ impl Document {
         })
     }
 
+    pub fn bom(&self) -> bool {
+        self.bom
+    }
+
     pub fn encode(&self, text: &str) -> Vec<u8> {
         let mut out = String::new();
         if self.bom {

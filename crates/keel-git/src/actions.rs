@@ -161,16 +161,26 @@ impl Git {
         Ok(status)
     }
 
+    /// A bulk pull: one that stops at a conflict is aborted again.
     fn pull(&self, repo: &Path, mode: PullMode) -> Result<Outcome, Stop> {
-        let status = self.clean_status(repo)?;
-        if let Some(skip) = unpullable(&status) {
+        let before = self.idle_status(repo)?;
+        // Git refuses to pull, and to stash, over unresolved files.
+        if before.conflicted > 0 {
+            return Ok(Outcome::Skipped(Skip::LocalChanges));
+        }
+        if let Some(skip) = unpullable(&before) {
             return Ok(Outcome::Skipped(skip));
         }
-        let output = self.run_pull(repo, mode, false, &status)?;
+        let changed = self.unstaged(repo)?;
+        let output = self.run_pull(repo, mode, false, &before)?;
         if output.success {
             return Ok(finish(output));
         }
+        if self.abort_would_lose(repo, &changed)? {
+            return Ok(finish(output));
+        }
         Ok(match self.abort_pull(repo)? {
+            None if before.blocking > 0 => self.needs_stash(repo, mode, output)?,
             None => finish(output),
             Some(aborted) if aborted.success => Outcome::Conflict(output.text()),
             Some(aborted) => Outcome::Failed(format!("{}\n{}", output.text(), aborted.text())),
@@ -201,6 +211,18 @@ impl Git {
         if output.success || stash || before.blocking == 0 {
             return Ok(finish(output));
         }
+        self.needs_stash(repo, mode, output)
+    }
+
+    /// What became of a pull without a stash that git refused in a changed
+    /// tree and left no operation behind.
+    fn needs_stash(&self, repo: &Path, mode: PullMode, output: GitOutput) -> Result<Outcome, Stop> {
+        // Offline or refused a login, stashing would not help either.
+        let fetch = [NO_RECURSE.as_slice(), &["fetch", "--no-recurse-submodules"]].concat();
+        if !self.remote(repo, &fetch)?.success {
+            return Ok(finish(output));
+        }
+        let after = self.idle_status(repo)?;
         // Without anything incoming, or with a fast-forward that is impossible
         // anyway, stashing would not help. A rebase refuses before it fetches.
         let (ahead, behind) = after.ahead_behind.unwrap_or_default();
@@ -241,6 +263,12 @@ impl Git {
             "--no-autostash"
         };
         args.extend(["pull", autostash, "--no-recurse-submodules"]);
+        // A stash takes the changes out of the way of an abort.
+        let changed = if stash {
+            Vec::new()
+        } else {
+            self.unstaged(repo)?
+        };
         args.extend(match mode {
             PullMode::FfOnly => ["--no-rebase", "--ff-only"].as_slice(),
             PullMode::Merge => &["--no-rebase", "--ff", "--no-edit"],
@@ -248,6 +276,9 @@ impl Git {
         });
         self.remote(repo, &args).or_else(|error| {
             let cleanup = self.uncancellable();
+            if cleanup.abort_would_lose(repo, &changed)? {
+                return Err(Stop(Outcome::Interrupted));
+            }
             cleanup.abort_pull(repo)?;
             // Cut off before git recorded the merge, a stash is in no list yet;
             // quitting the merge puts it there.
@@ -268,6 +299,27 @@ impl Git {
                 error.into()
             })
         })
+    }
+
+    /// The files with changes that are not staged.
+    fn unstaged(&self, repo: &Path) -> Result<Vec<Vec<u8>>, GitError> {
+        let names = ["diff", "--name-only", "-z", "--ignore-submodules=dirty"];
+        let output = self.local(repo, &names)?;
+        let paths = output.stdout.split(|&byte| byte == 0);
+        Ok(paths
+            .filter(|path| !path.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect())
+    }
+
+    /// Whether aborting would take uncommitted work with it: a local change
+    /// from before the pull that something, such as a hook, has staged since.
+    fn abort_would_lose(&self, repo: &Path, changed: &[Vec<u8>]) -> Result<bool, GitError> {
+        if changed.is_empty() {
+            return Ok(false);
+        }
+        let now = self.unstaged(repo)?;
+        Ok(changed.iter().any(|path| !now.contains(path)))
     }
 
     /// Aborts a merge or rebase a pull left behind. The repository was idle

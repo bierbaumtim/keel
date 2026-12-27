@@ -2,6 +2,7 @@
 //! and committing and pushing.
 
 mod align;
+mod columns;
 mod edit;
 mod explorer;
 mod extra;
@@ -15,6 +16,7 @@ mod reveal;
 mod sparse;
 #[cfg(test)]
 mod tests;
+mod three;
 mod tree;
 mod words;
 mod xsd_tree;
@@ -77,6 +79,7 @@ pub(super) enum RepoModal {
     Merge,
     Rebase,
     Sparse,
+    ThreeWay,
 }
 pub(super) use history::date;
 pub(super) use nav::{Reveal, moved};
@@ -172,6 +175,8 @@ enum Confirm {
     AbortSquash,
     /// The incoming side if true.
     TakeSide(PathBuf, bool),
+    /// Open the merge editor although the file was edited by hand.
+    MergeEditor(PathBuf),
     Rebase(String, String),
     /// Forced if true.
     RemoveWorktree(PathBuf, bool),
@@ -187,6 +192,11 @@ pub struct RepoView {
     pub pull_mode: PullMode,
     /// From the settings, like `pull_mode`.
     pub signoff_default: bool,
+    /// Selecting a conflicted file opens the merge editor.
+    pub merge_editor_default: bool,
+    /// The file the merge editor last opened by itself, so that a refresh
+    /// does not bring it back.
+    auto_merged: Option<PathBuf>,
     pub prune: bool,
     pub wrap: bool,
     /// More file name patterns whose values are hidden, from the settings.
@@ -203,6 +213,8 @@ pub struct RepoView {
     content: Option<Content>,
     /// Of the selected file, read along with its content.
     versions: Option<(PathBuf, Versions)>,
+    /// Whether the two sides of the conflicted file last read have it.
+    sides: Option<(PathBuf, (bool, bool))>,
     text: Option<TextDiff>,
     /// Outdated answers of slow reads are dropped.
     generation: u64,
@@ -238,6 +250,8 @@ pub struct RepoView {
     rebase: Option<merge::Rebase>,
     /// The dialog that chooses what is checked out.
     sparse: Option<sparse::Sparse>,
+    three_read: Option<three::Read>,
+    three: Option<three::Three>,
     conflict: Option<merge::Conflict>,
     inspect: Option<extra::Inspect>,
     /// The file chosen in the explorer, and the editor showing it.
@@ -319,6 +333,8 @@ impl RepoView {
             rev: None,
             pull_mode: PullMode::FfOnly,
             signoff_default: false,
+            merge_editor_default: false,
+            auto_merged: None,
             prune: true,
             wrap: false,
             redact: Vec::new(),
@@ -330,6 +346,7 @@ impl RepoView {
             selected: None,
             content: None,
             versions: None,
+            sides: None,
             text: None,
             generation: 0,
             refreshed: Instant::now(),
@@ -355,6 +372,8 @@ impl RepoView {
             rebase: None,
             sparse: None,
             conflict: None,
+            three_read: None,
+            three: None,
             inspect: None,
             file: None,
             file_view: None,
@@ -647,7 +666,7 @@ impl RepoView {
             .map(Cow::into_owned)
     }
 
-    fn select(&mut self, path: PathBuf, area: Area, cx: &mut Context<Self>) {
+    pub(in crate::view) fn select(&mut self, path: PathBuf, area: Area, cx: &mut Context<Self>) {
         let Some(change) = self.change(&path, area) else {
             return;
         };
@@ -669,12 +688,20 @@ impl RepoView {
         let (git, repo) = (self.git.clone(), self.path.clone());
         background(
             cx,
-            move || viewer::load(&git, &repo, &change, &source),
-            move |this, (content, versions), cx| {
+            move || {
+                let sides = (change.unstaged == Some(Kind::Conflicted))
+                    .then(|| git.conflict_sides(&repo, &change.path).ok())
+                    .flatten()
+                    .map(|sides| (change.path.clone(), sides));
+                (viewer::load(&git, &repo, &change, &source), sides)
+            },
+            move |this, ((content, versions), sides), cx| {
                 if this.content_generation == generation {
                     this.follow(versions);
-                    this.follow_conflict();
+                    this.sides = sides;
+                    this.follow_conflict(cx);
                     this.show(content, cx);
+                    this.follow_merge_default(cx);
                 }
             },
         );
@@ -933,6 +960,12 @@ impl RepoView {
                 move |git, repo| git.take_side(repo, &path, incoming).map(|()| String::new()),
                 |_, _, _| {},
             ),
+            Some(Confirm::MergeEditor(_)) => {
+                if let Some(read) = &mut self.three_read {
+                    read.allowed = true;
+                }
+                cx.notify();
+            }
             Some(Confirm::Rebase(onto, _)) => {
                 self.may_conflict(cx, move |git, repo| git.rebase(repo, &onto))
             }
@@ -1083,6 +1116,9 @@ impl RepoView {
             Confirm::AbortSquash => t!("confirm_abort_squash"),
             Confirm::TakeSide(path, _) => {
                 t!("confirm_take_side", file = path.display().to_string())
+            }
+            Confirm::MergeEditor(path) => {
+                t!("confirm_merge_editor", file = path.display().to_string())
             }
             Confirm::Rebase(_, name) => t!("confirm_rebase", name = name),
             Confirm::RemoveWorktree(path, force) => {

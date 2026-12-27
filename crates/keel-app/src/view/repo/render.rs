@@ -1253,6 +1253,7 @@ impl Render for RepoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_redaction(cx);
         self.ensure_editor(window, cx);
+        self.ensure_three(window, cx);
         self.ensure_file_view(window, cx);
         if self.history.page == Page::Files {
             self.ensure_file_rows();

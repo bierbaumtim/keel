@@ -553,7 +553,7 @@ impl crate::Git {
         Ok(Some((tree, names.map(os_path).collect())))
     }
 
-    fn git_dir(&self, repo: &Path) -> Result<PathBuf> {
+    pub(crate) fn git_dir(&self, repo: &Path) -> Result<PathBuf> {
         self.line(repo, &["rev-parse", "--path-format=absolute", "--git-dir"])
             .map(PathBuf::from)
     }
@@ -606,10 +606,39 @@ impl crate::Git {
         }
     }
 
+    /// Whether the current and the incoming side of a conflicted file have it;
+    /// the other one deleted it.
+    pub fn conflict_sides(&self, repo: &Path, path: &Path) -> Result<(bool, bool)> {
+        // Read on every look at a conflict: the repository's config must not
+        // start a program.
+        let mut full = args(&[
+            "-c",
+            "core.fsmonitor=false",
+            "--no-optional-locks",
+            "--literal-pathspecs",
+            "ls-files",
+            "-u",
+            "-z",
+            "--",
+        ]);
+        full.push(path.into());
+        let listed = self.filtering(repo, &full, None)?;
+        // `<mode> <object> <stage>\t<path>`
+        let has = |wanted: &[u8]| {
+            listed
+                .stdout
+                .split(|&byte| byte == 0)
+                .any(|entry| entry.windows(3).any(|window| window == wanted))
+        };
+        Ok((has(b" 2\t"), has(b" 3\t")))
+    }
+
     /// Settles a conflicted file with one side as a whole, also when that side
     /// deleted it. Marks it resolved.
     pub fn take_side(&self, repo: &Path, path: &Path, incoming: bool) -> Result<()> {
         let _lock = self.lock(repo);
+        let (current, theirs) = self.conflict_sides(repo, path)?;
+        let exists = if incoming { theirs } else { current };
         let with_path = |command: &[&str]| {
             let mut full = args(&["--literal-pathspecs"]);
             full.extend(args(command));
@@ -617,13 +646,6 @@ impl crate::Git {
             full.push(path.into());
             self.filtering(repo, &full, None)
         };
-        let listed = with_path(&["ls-files", "-u", "-z"])?;
-        // `<mode> <object> <stage>\t<path>`
-        let wanted: &[u8] = if incoming { b" 3\t" } else { b" 2\t" };
-        let exists = listed
-            .stdout
-            .split(|&byte| byte == 0)
-            .any(|entry| entry.windows(3).any(|window| window == wanted));
         if exists {
             let side = if incoming { "--theirs" } else { "--ours" };
             with_path(&["checkout", side])?;

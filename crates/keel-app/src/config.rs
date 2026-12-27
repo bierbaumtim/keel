@@ -170,6 +170,8 @@ pub struct Config {
     pub refresh_on_focus: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub signoff: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_editor: Option<bool>,
     /// Seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network_timeout: Option<u64>,
@@ -208,6 +210,7 @@ impl Default for Config {
             redact_patterns: Vec::new(),
             refresh_on_focus: None,
             signoff: None,
+            merge_editor: None,
             network_timeout: None,
             git_jobs: None,
             wrap_files: None,
@@ -397,6 +400,7 @@ mod tests {
             scan_skip: vec!["dist".into()],
             redact_patterns: vec!["*.local.yml".into()],
             signoff: Some(true),
+            merge_editor: Some(true),
             code_size: Some(15.),
             panes: [("sidebar".into(), 312.5)].into(),
             repos: vec![RepoEntry {

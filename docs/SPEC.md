@@ -66,7 +66,7 @@ Regeln für Sammelaktionen:
 
 - Begrenzte Parallelität (Vorschlag: 8), Fortschritt je Repo, abbrechbar.
 - Ein Fehler stoppt die anderen nicht. Am Ende steht je Repo: erledigt, übersprungen (mit Grund) oder fehlgeschlagen (mit Git-Ausgabe) und „erneut versuchen“.
-- Kein automatisches Stash. Beim Sammel-Pull und -Branchwechsel werden Repos mit lokalen Änderungen übersprungen. Ein Stash erfolgt nur auf ausdrückliche Wahl.
+- Kein automatisches Stash; ein Stash erfolgt nur auf ausdrückliche Wahl. Der Sammel-Pull versucht auch Repos mit lokalen Änderungen; wo sie im Weg stehen, fragt Keel nach dem Lauf einmal und wiederholt den Pull für die gewählten Repos mit `--autostash`. Der Sammel-Branchwechsel überspringt Repos mit lokalen Änderungen.
 - Pull in einem einzelnen Repo: Git entscheidet über lokale Änderungen. Stehen sie im Weg, fragt Keel und wiederholt den Pull mit `--autostash`. Konflikte bleiben zum Lösen in der Konfliktansicht stehen (beim Sammel-Pull wird abgebrochen). Der Pfeil neben „Pull“ führt jeden Modus einmalig aus.
 
 ### 2.3 Git-Standardfunktionen (Einzel-Repo)
@@ -85,6 +85,7 @@ Regeln für Sammelaktionen:
 - Merge-Dialog mit Vorschau: betroffene Commits, Dateien und erwartete Konflikte, ohne den Working Tree anzufassen (`git merge-tree --write-tree`).
 - Optionen: fast-forward, `--no-ff`, `--squash`.
 - Konfliktansicht: Liste der Konfliktdateien, je Konflikt **Current / Incoming / Beide** übernehmen, rückgängig machen oder manuell im Editor bearbeiten.
+- Merge-Editor, aus der Konfliktansicht: Current, bearbeitbares Ergebnis und Incoming nebeneinander; Speichern erst, wenn jeder Konflikt behandelt ist. Eine Einstellung öffnet ihn gleich beim Auswählen der Datei (Standard: aus).
 - Danach Datei als gelöst markieren (`git add`), fortsetzen oder abbrechen.
 - Gilt ebenso für Konflikte aus Rebase, Cherry-Pick, Revert und Stash-Pop.
 - Die Seiten werden nach der laufenden Operation beschriftet (Branch- und Commit-Namen), nicht als „ours/theirs“: Beim Rebase ist „Current“ der Upstream und „Incoming“ der eigene Commit.

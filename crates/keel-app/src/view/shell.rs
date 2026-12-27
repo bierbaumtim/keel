@@ -269,10 +269,12 @@ impl Keel {
         let (mode, as_list) = (self.config.pull_mode(), self.config.file_list);
         let wrap = self.config.wrap_files;
         let (signoff, prune) = (self.config.signoff, self.config.prune);
+        let merge_editor = self.config.merge_editor.unwrap_or(false);
         view.update(cx, |view, _| {
             view.pull_mode = mode;
             view.prune = prune;
             view.signoff_default = signoff.unwrap_or(false);
+            view.merge_editor_default = merge_editor;
             view.set_wrap(wrap.unwrap_or(false));
             view.redact.clone_from(&self.config.redact_patterns);
             view.as_list = as_list;

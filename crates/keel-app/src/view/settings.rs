@@ -410,6 +410,13 @@ impl Keel {
                 cx,
             ),
             Self::flag_item(
+                "merge_editor_default",
+                false,
+                |config| config.merge_editor.unwrap_or(false),
+                |config, value| config.merge_editor = value,
+                cx,
+            ),
+            Self::flag_item(
                 "refresh_on_focus",
                 true,
                 |config| config.refresh_on_focus.unwrap_or(true),

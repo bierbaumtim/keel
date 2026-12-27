@@ -1,5 +1,5 @@
 use keel_git::{
-    Choice, MergeMode, Operation, Proceed, RebaseAction, RebaseStep, parse_conflicts, resolve,
+    Choice, MergeMode, Operation, Part, Proceed, RebaseAction, RebaseStep, parse_conflicts, resolve,
 };
 
 mod common;
@@ -179,4 +179,79 @@ fn settles_a_conflicting_stash_pop_and_backs_out_of_a_squash() {
     git.abort_squash(&repo).unwrap();
     assert!(!git.squash_pending(&repo));
     assert_eq!(git.changes(&repo).unwrap(), []);
+}
+
+#[test]
+fn tells_which_side_deleted_a_file() {
+    let f = Fixture::new("which side");
+    let repo = diverged(&f);
+    let git = f.runner();
+    let sides = || git.conflict_sides(&repo, "file".as_ref()).unwrap();
+
+    assert!(git.merge(&repo, "side", MergeMode::NoFf).is_err());
+    assert_eq!(sides(), (true, true));
+    git.proceed(&repo, Operation::Merge, Proceed::Abort)
+        .unwrap();
+
+    f.git(&repo, &["switch", "-q", "-c", "gone", "HEAD~1"]);
+    f.git(&repo, &["rm", "-q", "file"]);
+    f.git(&repo, &["commit", "-q", "-m", "gone"]);
+    f.git(&repo, &["switch", "-q", "main"]);
+    assert!(git.merge(&repo, "gone", MergeMode::NoFf).is_err());
+    assert_eq!(sides(), (true, false));
+    git.proceed(&repo, Operation::Merge, Proceed::Abort)
+        .unwrap();
+
+    f.git(&repo, &["switch", "-q", "gone"]);
+    assert!(git.merge(&repo, "main", MergeMode::NoFf).is_err());
+    assert_eq!(sides(), (false, true));
+}
+
+#[test]
+fn reads_the_three_sides_of_a_conflicted_file() {
+    let f = Fixture::new("three way");
+    let repo = diverged(&f);
+    let git = f.runner();
+    assert!(git.merge(&repo, "side", MergeMode::NoFf).is_err());
+
+    let three = git.three_way(&repo, "file".as_ref()).unwrap();
+    let sides = three.parts.iter().find_map(|part| match part {
+        Part::Conflict {
+            current,
+            base,
+            incoming,
+            ..
+        } => Some((current.as_slice(), base.as_slice(), incoming.as_slice())),
+        Part::Text(_) => None,
+    });
+    let (current, base, incoming) = sides.unwrap();
+    assert_eq!((current, incoming), (&b"mine\n"[..], &b"theirs\n"[..]));
+    assert!(base != current && base != incoming);
+
+    let disk = std::fs::read(repo.join("file")).unwrap();
+    assert!(three.untouched(&disk));
+    let mut edited = disk;
+    edited.extend_from_slice(b"by hand\n");
+    assert!(!three.untouched(&edited));
+    assert!(!repo.join(".git").read_dir().unwrap().any(|entry| {
+        let name = entry.unwrap().file_name();
+        name.to_string_lossy().starts_with("keel-merge")
+    }));
+}
+
+#[test]
+fn a_file_both_sides_added_has_no_base() {
+    let f = Fixture::new("three added");
+    let (_, repo) = f.origin_and_clone();
+    f.git(&repo, &["switch", "-q", "-c", "side"]);
+    f.commit(&repo, "new", "theirs\n");
+    f.git(&repo, &["switch", "-q", "main"]);
+    f.commit(&repo, "new", "mine\n");
+    let git = f.runner();
+    assert!(git.merge(&repo, "side", MergeMode::NoFf).is_err());
+    let three = git.three_way(&repo, "new".as_ref()).unwrap();
+    assert!(three.parts.iter().any(|part| matches!(
+        part,
+        Part::Conflict { base, .. } if base.is_empty()
+    )));
 }
