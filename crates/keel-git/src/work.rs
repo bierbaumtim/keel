@@ -432,6 +432,17 @@ impl Git {
         said(output)
     }
 
+    /// Whether the remote has commits the current branch does not, asked
+    /// after a push was refused. `false` if that cannot be found out.
+    pub fn is_behind(&self, repo: &Path) -> bool {
+        let _lock = self.lock(repo);
+        let fetch = ["fetch", "--no-recurse-submodules"];
+        self.remote(repo, &fetch).is_ok_and(|output| output.success)
+            && self.status(repo).is_ok_and(|status| {
+                status.is_ok_and(|status| status.ahead_behind.is_some_and(|(_, n)| n > 0))
+            })
+    }
+
     /// The only remote, or `origin`.
     pub(crate) fn default_remote(&self, repo: &Path) -> Result<String> {
         let output = self.checked(repo, &args(&["remote"]))?;

@@ -128,6 +128,8 @@ pub struct Keel {
     lines: Vec<Line>,
     sort: (Column, bool),
     grouped: bool,
+    /// Only repositories with something to finish or push are listed.
+    attention: bool,
     /// The repository shown in the detail panel.
     focused: Option<PathBuf>,
     /// Files and commits of that repository, once read.
@@ -355,6 +357,7 @@ impl Keel {
             lines: Vec::new(),
             sort: (Column::Name, false),
             grouped: false,
+            attention: false,
             focused: None,
             details: None,
             overview_scroll: UniformListScrollHandle::new(),
@@ -432,7 +435,14 @@ impl Keel {
     fn arrange(&mut self, cx: &mut Context<Self>) {
         let filter = self.filter.read(cx).value();
         let (column, descending) = self.sort;
-        self.lines = crate::model::lines(&self.rows, &filter, column, descending, self.grouped);
+        self.lines = crate::model::lines(
+            &self.rows,
+            &filter,
+            column,
+            descending,
+            self.grouped,
+            self.attention,
+        );
         cx.notify();
     }
 
@@ -706,9 +716,7 @@ impl Keel {
                                     _ => running.failed += 1,
                                 }
                             }
-                            if let (Action::Pull(_), Outcome::NeedsStash(_, files)) =
-                                (&action, &outcome)
-                            {
+                            if let Outcome::NeedsStash(_, files) = &outcome {
                                 refused.push(stash::Refused {
                                     path: path.clone(),
                                     files: files.clone(),
@@ -728,14 +736,14 @@ impl Keel {
                 if let Some(running) = this.running.take() {
                     let cancelled = running.cancel.load(Ordering::Relaxed);
                     this.prompts.end(&running.cancel);
-                    if let Action::Pull(mode) = action
+                    if let Some(then) = stash::stashing(&action)
                         && !cancelled
                         && !refused.is_empty()
                     {
                         // In the order of their names, not of who finished first.
                         refused.sort_by(|a, b| a.path.cmp(&b.path));
                         this.stash = Some(stash::Stash {
-                            mode,
+                            then,
                             repos: std::mem::take(&mut refused),
                         });
                     }

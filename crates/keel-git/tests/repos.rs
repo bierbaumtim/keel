@@ -460,3 +460,101 @@ fn a_pull_that_cannot_reach_the_remote_does_not_blame_local_changes() {
         assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
     }
 }
+
+/// A clone on `main` whose branch `other` differs in `file`.
+fn switchable(f: &Fixture) -> std::path::PathBuf {
+    let (_, clone) = f.origin_and_clone();
+    f.git(&clone, &["config", "core.autocrlf", "false"]);
+    f.commit(&clone, "file", "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
+    f.git(&clone, &["switch", "-q", "-c", "other"]);
+    f.commit(&clone, "file", "theirs\n2\n3\n4\n5\n6\n7\n8\n9\n");
+    f.git(&clone, &["switch", "-q", "main"]);
+    clone
+}
+
+#[test]
+fn switch_carries_changes_and_asks_only_when_they_are_in_the_way() {
+    let f = Fixture::new("switch changes");
+    let clone = switchable(&f);
+    let git = f.runner();
+    let other = Action::Switch("other".into());
+
+    f.write(&clone, "new", "untracked and staged");
+    f.git(&clone, &["add", "new"]);
+    done(git.perform(&clone, &other));
+    assert_eq!(f.git(&clone, &["status", "--porcelain"]), "A  new");
+    done(git.perform(&clone, &Action::Switch("main".into())));
+
+    f.write(&clone, "file", "1\n2\n3\n4\n5\n6\n7\n8\nmine\n");
+    let outcome = git.perform(&clone, &other);
+    let Outcome::NeedsStash(_, files) = &outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(files, &[std::path::PathBuf::from("file")]);
+    assert_eq!(f.git(&clone, &["branch", "--show-current"]), "main");
+}
+
+#[test]
+fn a_stash_switch_restores_what_was_staged() {
+    let f = Fixture::new("stash switch");
+    let clone = switchable(&f);
+    let git = f.runner();
+    f.write(&clone, "file", "1\n2\n3\n4\n5\n6\n7\n8\nstaged\n");
+    f.git(&clone, &["add", "file"]);
+    f.write(&clone, "file", "1\n2\n3\n4\n5\n6\n7\n8\nunstaged\n");
+
+    done(git.perform(&clone, &Action::StashSwitch("other".into())));
+    assert_eq!(f.git(&clone, &["branch", "--show-current"]), "other");
+    assert_eq!(
+        read(&clone, "file"),
+        "theirs\n2\n3\n4\n5\n6\n7\n8\nunstaged\n"
+    );
+    assert!(f.git(&clone, &["show", ":file"]).ends_with("staged"));
+    assert!(!f.git(&clone, &["show", ":file"]).ends_with("unstaged"));
+    assert_eq!(f.git(&clone, &["stash", "list"]), "");
+}
+
+#[test]
+fn a_stash_switch_that_cannot_restore_keeps_the_stash() {
+    let f = Fixture::new("stash switch conflict");
+    let clone = switchable(&f);
+    let git = f.runner();
+    f.write(&clone, "file", "mine\n2\n3\n4\n5\n6\n7\n8\n9\n");
+    let outcome = git.perform(&clone, &Action::StashSwitch("other".into()));
+    assert!(matches!(outcome, Outcome::Unresolved(_)), "{outcome:?}");
+    assert_eq!(f.git(&clone, &["branch", "--show-current"]), "other");
+    assert_eq!(f.git(&clone, &["stash", "list"]).lines().count(), 1);
+}
+
+#[test]
+fn a_switch_that_fails_leaves_the_changes_in_place() {
+    let f = Fixture::new("stash switch refused");
+    let clone = switchable(&f);
+    let git = f.runner();
+    // Untracked here, tracked over there: a stash does not move it away.
+    f.git(&clone, &["switch", "-q", "other"]);
+    f.commit(&clone, "added", "theirs");
+    f.git(&clone, &["switch", "-q", "main"]);
+    f.write(&clone, "added", "mine");
+    f.write(&clone, "file", "1\n2\n3\n4\n5\n6\n7\n8\nmine\n");
+
+    let outcome = git.perform(&clone, &Action::StashSwitch("other".into()));
+    assert!(matches!(outcome, Outcome::Failed(_)), "{outcome:?}");
+    assert_eq!(f.git(&clone, &["branch", "--show-current"]), "main");
+    assert_eq!(read(&clone, "file"), "1\n2\n3\n4\n5\n6\n7\n8\nmine\n");
+    assert_eq!(read(&clone, "added"), "mine");
+    assert_eq!(f.git(&clone, &["stash", "list"]), "");
+}
+
+#[test]
+fn a_refused_push_is_told_apart_by_being_behind() {
+    let f = Fixture::new("push behind");
+    let (origin, clone) = f.origin_and_clone();
+    f.git(&origin, &["config", "receive.denyCurrentBranch", "ignore"]);
+    let git = f.runner();
+    f.commit(&clone, "mine", "x");
+    assert!(!git.is_behind(&clone));
+    f.commit(&origin, "theirs", "y");
+    assert!(git.push(&clone, false).is_err());
+    assert!(git.is_behind(&clone));
+}

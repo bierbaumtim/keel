@@ -37,7 +37,10 @@ impl Keel {
         targets: Vec<usize>,
         cx: &mut Context<Self>,
     ) {
-        let changes_files = matches!(action, Action::Pull(_) | Action::Switch(_));
+        let changes_files = matches!(
+            action,
+            Action::Pull(_) | Action::Switch(_) | Action::StashSwitch(_)
+        );
         // Plugins say which projects they run.
         let servers = self
             .busy_plugin_paths()

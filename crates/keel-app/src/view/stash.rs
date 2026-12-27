@@ -1,4 +1,4 @@
-//! Asking about the repositories local changes kept a bulk pull from.
+//! Asking about the repositories local changes kept a bulk pull or switch from.
 
 use std::path::PathBuf;
 
@@ -7,7 +7,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::*;
-use keel_git::{Action, PullMode};
+use keel_git::Action;
 use rust_i18n::t;
 
 use super::Keel;
@@ -16,10 +16,25 @@ use super::modal::{action, frame};
 /// How many changed files a repository lists.
 const FILES: usize = 3;
 
+/// The same action with the local changes set aside, once the user agreed.
+pub(super) fn stashing(action: &Action) -> Option<Action> {
+    match action {
+        Action::Pull(mode) | Action::PullHere { mode, .. } => Some(Action::PullHere {
+            mode: *mode,
+            stash: true,
+        }),
+        Action::Switch(branch) | Action::StashSwitch(branch) => {
+            Some(Action::StashSwitch(branch.clone()))
+        }
+        Action::Fetch { .. } | Action::UpdateSubmodules => None,
+    }
+}
+
 /// What "Retry" runs: a stash is only made after asking, so not again as is.
 pub(super) fn again(action: &Action) -> Action {
     match action {
         Action::PullHere { mode, stash: true } => Action::Pull(*mode),
+        Action::StashSwitch(branch) => Action::Switch(branch.clone()),
         other => other.clone(),
     }
 }
@@ -31,7 +46,8 @@ pub(super) struct Refused {
 }
 
 pub(super) struct Stash {
-    pub(super) mode: PullMode,
+    /// What to run for the ticked ones.
+    pub(super) then: Action,
     pub(super) repos: Vec<Refused>,
 }
 
@@ -53,11 +69,7 @@ impl Keel {
                     .any(|repo| repo.checked && &repo.path == path)
             })
             .collect();
-        let pull = Action::PullHere {
-            mode: stash.mode,
-            stash: true,
-        };
-        self.run(pull, targets, true, cx);
+        self.run(stash.then, targets, true, cx);
         cx.notify();
     }
 
@@ -66,6 +78,10 @@ impl Keel {
             return dialog;
         };
         let muted = cx.theme().muted_foreground;
+        let (hint, run) = match stash.then {
+            Action::StashSwitch(_) => ("stash_switch_hint", "stash_switch_run"),
+            _ => ("stash_pull_hint", "stash_pull_run"),
+        };
         let rows: Vec<Div> = stash
             .repos
             .iter()
@@ -107,7 +123,7 @@ impl Keel {
             .collect();
         let body = v_flex()
             .gap_2()
-            .child(div().text_sm().child(t!("stash_pull_hint").to_string()))
+            .child(div().text_sm().child(t!(hint).to_string()))
             .child(
                 v_flex()
                     .id("refused-repos")
@@ -131,7 +147,7 @@ impl Keel {
             action(
                 Button::new("stash-yes")
                     .primary()
-                    .label(t!("stash_pull_run").to_string()),
+                    .label(t!(run).to_string()),
                 none,
                 |this: &mut Self, _, cx| this.stash_confirmed(cx),
                 cx,
@@ -144,7 +160,9 @@ impl Keel {
 
 #[cfg(test)]
 mod tests {
-    use super::{Action, PullMode, again};
+    use keel_git::PullMode;
+
+    use super::{Action, again};
 
     #[test]
     fn retrying_a_stash_pull_asks_again() {
@@ -153,6 +171,8 @@ mod tests {
             stash: true,
         };
         assert_eq!(again(&stashed), Action::Pull(PullMode::Merge));
+        let switched = Action::StashSwitch("x".into());
+        assert_eq!(again(&switched), Action::Switch("x".into()));
         let fetch = Action::Fetch { prune: true };
         assert_eq!(again(&fetch), fetch);
     }

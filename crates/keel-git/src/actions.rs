@@ -26,7 +26,12 @@ pub enum Action {
         mode: PullMode,
         stash: bool,
     },
+    /// Git carries local changes over; where they are in the way, the outcome
+    /// is [`Outcome::NeedsStash`].
     Switch(String),
+    /// A switch with the local changes set aside and restored; only when the
+    /// user asked for it.
+    StashSwitch(String),
     /// Also checks out submodules that are missing.
     UpdateSubmodules,
 }
@@ -118,7 +123,8 @@ impl Git {
             Action::Fetch { prune } => self.fetch_all(repo, *prune),
             Action::Pull(mode) => self.pull(repo, *mode),
             Action::PullHere { mode, stash } => self.pull_here(repo, *mode, *stash),
-            Action::Switch(branch) => self.switch(repo, branch),
+            Action::Switch(branch) => self.switch(repo, branch, false),
+            Action::StashSwitch(branch) => self.switch(repo, branch, true),
             Action::UpdateSubmodules => self.update_submodules(repo),
         };
         result.unwrap_or_else(|Stop(outcome)| outcome)
@@ -150,15 +156,6 @@ impl Git {
         }
         self.status(repo)?
             .map_err(|error| Stop(Outcome::Failed(error)))
-    }
-
-    /// The status, unless the repository must not be touched.
-    fn clean_status(&self, repo: &Path) -> Result<Status, Stop> {
-        let status = self.idle_status(repo)?;
-        if status.blocking > 0 {
-            return Err(Stop(Outcome::Skipped(Skip::LocalChanges)));
-        }
-        Ok(status)
     }
 
     /// A bulk pull: one that stops at a conflict is aborted again.
@@ -229,20 +226,7 @@ impl Git {
         if mode != PullMode::Rebase && (behind == 0 || (mode == PullMode::FfOnly && ahead > 0)) {
             return Ok(finish(output));
         }
-        let names = [
-            "diff",
-            "--name-only",
-            "-z",
-            "--ignore-submodules=dirty",
-            "HEAD",
-        ];
-        let changed = self.local(repo, &names)?;
-        let changed = changed
-            .stdout
-            .split(|&byte| byte == 0)
-            .filter(|path| !path.is_empty())
-            .map(|path| PathBuf::from(String::from_utf8_lossy(path).into_owned()))
-            .collect();
+        let changed = self.changed_names(repo, &["HEAD"])?;
         Ok(Outcome::NeedsStash(output.text(), changed))
     }
 
@@ -337,7 +321,7 @@ impl Git {
         self.remote(repo, &args).map(Some)
     }
 
-    fn switch(&self, repo: &Path, branch: &str) -> Result<Outcome, Stop> {
+    fn switch(&self, repo: &Path, branch: &str, stash: bool) -> Result<Outcome, Stop> {
         let invalid = Ok(Outcome::Skipped(Skip::InvalidBranchName));
         if branch.starts_with('-') || branch.contains("@{") {
             return invalid;
@@ -348,7 +332,11 @@ impl Git {
         {
             return invalid;
         }
-        let status = self.clean_status(repo)?;
+        let status = self.idle_status(repo)?;
+        // Git refuses to switch, and to stash, over unresolved files.
+        if status.conflicted > 0 {
+            return Ok(Outcome::Skipped(Skip::LocalChanges));
+        }
         if status.head == Head::Branch(branch.to_owned()) {
             return Ok(Outcome::Skipped(Skip::AlreadyThere));
         }
@@ -381,7 +369,93 @@ impl Git {
             tracked = format!("{remote}/{branch}");
             args.extend(["--track", &tracked]);
         }
-        // A large checkout or a filter such as git-lfs takes long and may log in.
-        Ok(finish(self.remote(repo, &args)?))
+        if status.blocking == 0 {
+            // A large checkout or a filter such as git-lfs takes long and may
+            // log in.
+            return Ok(finish(self.remote(repo, &args)?));
+        }
+        if stash {
+            return self.switch_aside(repo, &args);
+        }
+        let output = self.remote(repo, &args)?;
+        if output.success || self.idle_status(repo)?.head != status.head {
+            return Ok(finish(output));
+        }
+        // A stash only helps where a changed file differs over there.
+        let target = if local { branch } else { args[args.len() - 1] };
+        let differs = self.changed_names(repo, &["HEAD", target])?;
+        let in_the_way: Vec<PathBuf> = self
+            .changed_names(repo, &["HEAD"])?
+            .into_iter()
+            .filter(|path| differs.contains(path))
+            .collect();
+        Ok(match in_the_way.is_empty() {
+            true => finish(output),
+            false => Outcome::NeedsStash(output.text(), in_the_way),
+        })
+    }
+
+    /// Stashes, runs the switch and restores, also when the switch fails.
+    fn switch_aside(&self, repo: &Path, switch: &[&str]) -> Result<Outcome, Stop> {
+        // Cancelling must not leave the changes behind in the stash.
+        let cleanup = self.uncancellable();
+        let latest = |git: &Git| {
+            git.local(repo, &["rev-parse", "-q", "--verify", "refs/stash"])
+                .map(|output| output.stdout)
+        };
+        let before = latest(self)?;
+        let push = [NO_RECURSE.as_slice(), &["stash", "push", "--quiet"]].concat();
+        let pushed = self.remote(repo, &push);
+        // Only a stash made here is restored, never one that was there before.
+        let made = latest(&cleanup)? != before;
+        let switched = match pushed {
+            Ok(output) if output.success => self.remote(repo, switch),
+            other => other,
+        };
+        let restored = match made {
+            true => cleanup.pop_stash(repo)?,
+            false => None,
+        };
+        let switched = switched?;
+        Ok(match restored {
+            None => finish(switched),
+            Some(text) => Outcome::Unresolved(format!("{}\n{text}", switched.text())),
+        })
+    }
+
+    /// Restores the last stash, staged changes as staged where git can. The
+    /// text is what it said when it could not; the stash is then kept.
+    fn pop_stash(&self, repo: &Path) -> Result<Option<String>, Stop> {
+        let pop = [NO_RECURSE.as_slice(), &["stash", "pop", "--quiet"]].concat();
+        let exact = self.remote(repo, &[pop.as_slice(), &["--index"]].concat())?;
+        if exact.success {
+            return Ok(None);
+        }
+        // Git gives up on the index before it touches anything.
+        if self.idle_status(repo)?.blocking == 0 {
+            let plain = self.remote(repo, &pop)?;
+            return Ok((!plain.success).then(|| plain.text()));
+        }
+        Ok(Some(exact.text()))
+    }
+
+    /// The files `git diff` names between the given revisions.
+    fn changed_names(&self, repo: &Path, revisions: &[&str]) -> Result<Vec<PathBuf>, GitError> {
+        let mut args = vec![
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--ignore-submodules=dirty",
+        ];
+        args.extend(revisions);
+        args.push("--");
+        let output = self.local(repo, &args)?;
+        Ok(output
+            .stdout
+            .split(|&byte| byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| PathBuf::from(String::from_utf8_lossy(path).into_owned()))
+            .collect())
     }
 }

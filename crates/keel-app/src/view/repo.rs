@@ -29,6 +29,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
@@ -160,8 +161,11 @@ enum Confirm {
     DeleteBranch(String, bool),
     DeleteTag(String),
     DropStash(Stash),
-    /// Pull again with the local changes (the paths) set aside.
-    StashPull(PullMode, Vec<PathBuf>),
+    /// Run again with the local changes (the paths) set aside; then push, if
+    /// that was the point.
+    StashFirst(Action, Vec<PathBuf>, bool),
+    /// A push was refused as the branch is behind.
+    PullThenPush(PullMode),
     Reset {
         mode: Reset,
         oid: String,
@@ -933,14 +937,17 @@ impl RepoView {
                 |_, _, _| {},
             ),
             Some(Confirm::DropStash(stash)) => self.stash("drop", stash, cx),
-            Some(Confirm::StashPull(mode, _)) => {
+            Some(Confirm::PullThenPush(mode)) => {
+                self.run_then(Action::PullHere { mode, stash: false }, true, cx)
+            }
+            Some(Confirm::StashFirst(action, _, push)) => {
                 self.stashed_before = Some(
                     self.stash_list()
                         .iter()
                         .map(|stash| stash.oid.clone())
                         .collect(),
                 );
-                self.run(Action::PullHere { mode, stash: true }, cx)
+                self.run_then(action, push, cx)
             }
             Some(Confirm::Reset { mode, oid, .. }) => self.act(
                 cx,
@@ -1025,25 +1032,40 @@ impl RepoView {
     }
 
     fn push(&mut self, force: bool, cx: &mut Context<Self>) {
+        let behind = Arc::new(AtomicBool::new(false));
+        let seen = behind.clone();
+        let mode = match self.pull_mode {
+            // Diverged by now: a fast-forward cannot work.
+            PullMode::FfOnly => PullMode::Rebase,
+            mode => mode,
+        };
         self.act(
             cx,
-            move |git, repo| git.push(repo, force),
-            |this, succeeded, cx| {
+            move |git, repo| {
+                git.push(repo, force).inspect_err(|_| {
+                    seen.store(!force && git.is_behind(repo), Ordering::Relaxed);
+                })
+            },
+            move |this, succeeded, cx| {
                 if succeeded {
                     this.announce(true, cx);
+                } else if behind.load(Ordering::Relaxed) {
+                    this.confirm = Some(Confirm::PullThenPush(mode));
                 }
             },
         );
     }
 
-    /// Fetch or pull, as in the overview but for this repository alone.
+    /// Fetch, pull or switch, as in the overview but for this repository alone.
     fn run(&mut self, action: Action, cx: &mut Context<Self>) {
+        self.run_then(action, false, cx);
+    }
+
+    /// [`RepoView::run`], and a push once it succeeded if `push` says so.
+    fn run_then(&mut self, action: Action, push: bool, cx: &mut Context<Self>) {
         let ended = Arc::new(Mutex::new(None));
         let slot = ended.clone();
-        let mode = match action {
-            Action::PullHere { mode, .. } => Some(mode),
-            _ => None,
-        };
+        let then = super::stash::stashing(&action);
         self.act_anyway(
             cx,
             move |git, repo| {
@@ -1066,13 +1088,14 @@ impl RepoView {
             },
             move |this, succeeded, cx| {
                 let outcome = ended.lock().ok().and_then(|mut slot| slot.take());
-                match (outcome, mode) {
-                    (Some(Outcome::NeedsStash(_, paths)), Some(mode)) => {
-                        this.confirm = Some(Confirm::StashPull(mode, paths));
+                match (outcome, then) {
+                    (Some(Outcome::NeedsStash(_, paths)), Some(then)) => {
+                        this.confirm = Some(Confirm::StashFirst(then, paths, push));
                     }
                     (Some(Outcome::Unresolved(_)), _) => this.show_page(Page::Changes, cx),
                     // Nothing was restored, so the stash is not a spare copy.
                     (Some(Outcome::Interrupted), _) => this.stashed_before = None,
+                    (Some(Outcome::Done(_)), _) if push => this.push(false, cx),
                     _ if succeeded => this.announce(true, cx),
                     _ => {}
                 }
@@ -1092,7 +1115,9 @@ impl RepoView {
             Confirm::DeleteBranch(name, true) => t!("confirm_force_delete", name = name),
             Confirm::DeleteTag(name) => t!("confirm_delete_tag", name = name),
             Confirm::DropStash(stash) => t!("confirm_drop_stash", name = stash.message),
-            Confirm::StashPull(_, paths) => {
+            Confirm::PullThenPush(PullMode::Merge) => t!("confirm_merge_then_push"),
+            Confirm::PullThenPush(_) => t!("confirm_rebase_then_push"),
+            Confirm::StashFirst(action, paths, _) => {
                 const SHOWN: usize = 8;
                 let mut files: Vec<String> = paths
                     .iter()
@@ -1102,7 +1127,13 @@ impl RepoView {
                 if paths.len() > SHOWN {
                     files.push(format!("… +{}", paths.len() - SHOWN));
                 }
-                t!("confirm_stash_pull", files = files.join("\n"))
+                t!(
+                    match action {
+                        Action::StashSwitch(_) => "confirm_stash_switch",
+                        _ => "confirm_stash_pull",
+                    },
+                    files = files.join("\n")
+                )
             }
             Confirm::Reset { mode, subject, .. } => match mode {
                 Reset::Soft => t!("confirm_reset_soft", subject = subject),

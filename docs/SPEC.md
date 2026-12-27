@@ -66,7 +66,9 @@ Regeln für Sammelaktionen:
 
 - Begrenzte Parallelität (Vorschlag: 8), Fortschritt je Repo, abbrechbar.
 - Ein Fehler stoppt die anderen nicht. Am Ende steht je Repo: erledigt, übersprungen (mit Grund) oder fehlgeschlagen (mit Git-Ausgabe) und „erneut versuchen“.
-- Kein automatisches Stash; ein Stash erfolgt nur auf ausdrückliche Wahl. Der Sammel-Pull versucht auch Repos mit lokalen Änderungen; wo sie im Weg stehen, fragt Keel nach dem Lauf einmal und wiederholt den Pull für die gewählten Repos mit `--autostash`. Der Sammel-Branchwechsel überspringt Repos mit lokalen Änderungen.
+- Kein automatisches Stash; ein Stash erfolgt nur auf ausdrückliche Wahl. Der Sammel-Pull versucht auch Repos mit lokalen Änderungen; wo sie im Weg stehen, fragt Keel nach dem Lauf einmal und wiederholt den Pull für die gewählten Repos mit `--autostash`. Der Branchwechsel versucht es ebenso: Git nimmt lokale Änderungen mit; wo sie im Weg stehen, fragt Keel und wechselt mit Stash und `stash pop --index`.
+- Wird ein Push abgewiesen, weil der Branch zurückliegt, bietet Keel „Pull, dann Push“ an (bei „ff-only“ mit Rebase).
+- „Offenes“ zeigt nur Repos mit Konflikten, laufender Operation oder nicht gepushten Commits.
 - Pull in einem einzelnen Repo: Git entscheidet über lokale Änderungen. Stehen sie im Weg, fragt Keel und wiederholt den Pull mit `--autostash`. Konflikte bleiben zum Lösen in der Konfliktansicht stehen (beim Sammel-Pull wird abgebrochen). Der Pfeil neben „Pull“ führt jeden Modus einmalig aus.
 
 ### 2.3 Git-Standardfunktionen (Einzel-Repo)

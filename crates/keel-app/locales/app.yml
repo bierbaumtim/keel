@@ -1169,6 +1169,27 @@ stash_pull_run:
 pull_needs_stash:
   en: "local changes are in the way"
   de: "lokale Änderungen stehen im Weg"
+stash_switch_hint:
+  en: 'Keel stashes the changes, switches and restores them.'
+  de: 'Keel legt die Änderungen im Stash ab, wechselt den Branch und stellt sie wieder her.'
+stash_switch_run:
+  en: 'Stash, switch and restore'
+  de: 'Stashen, wechseln, wiederherstellen'
+confirm_stash_switch:
+  en: "Stash these local changes, switch and restore them?\n\n%{files}"
+  de: "Diese lokalen Änderungen stashen, Branch wechseln und wiederherstellen?\n\n%{files}"
+confirm_rebase_then_push:
+  en: "The remote has commits you do not have. Pull with rebase, then push?"
+  de: "Der Remote hat Commits, die dir fehlen. Mit Rebase pullen und dann pushen?"
+confirm_merge_then_push:
+  en: "The remote has commits you do not have. Pull with a merge, then push?"
+  de: "Der Remote hat Commits, die dir fehlen. Mit Merge pullen und dann pushen?"
+needs_attention:
+  en: 'Attention'
+  de: 'Offenes'
+needs_attention_hint:
+  en: 'Show only repositories with conflicts, an unfinished operation or unpushed commits'
+  de: 'Nur Repositories mit Konflikten, offener Operation oder nicht gepushten Commits zeigen'
 confirm_stash_pull:
   en: "Stash these local changes, pull and restore them?\n\n%{files}"
   de: "Diese lokalen Änderungen stashen, pullen und wiederherstellen?\n\n%{files}"

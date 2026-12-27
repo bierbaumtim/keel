@@ -1130,7 +1130,7 @@ async fn pull_asks_before_it_stashes(cx: &mut TestAppContext) {
     };
     view.update(cx, |view, cx| view.command(pull, cx));
     wait(cx, &view, |view| {
-        matches!(view.confirm, Some(Confirm::StashPull(..)))
+        matches!(view.confirm, Some(Confirm::StashFirst(..)))
     });
     view.update(cx, |view, cx| view.confirmed(cx));
     // Both sides changed the line: conflicts, and git keeps the stash.
@@ -1903,4 +1903,66 @@ async fn merge_editor_opens_with_the_file_when_set_as_default(cx: &mut TestAppCo
         assert!(view.three.is_none() && view.three_read.is_none());
     });
     remove_when_idle(cx, &repo);
+}
+
+#[gpui_kit::test]
+async fn a_refused_push_offers_to_pull_and_then_push(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root: PathBuf = std::env::temp_dir().join(format!("keel repush {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+    git(&root, &["clone", "-q", "origin.git", "mine"]);
+    let repo = root.join("mine");
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    let commit = |dir: &std::path::Path, file: &str| {
+        std::fs::write(dir.join(file), file).unwrap();
+        git(dir, &["add", file]);
+        git(dir, &["commit", "-q", "-m", file]);
+    };
+    commit(&repo, "base");
+    git(&repo, &["push", "-q", "-u", "origin", "HEAD:main"]);
+    git(&root, &["clone", "-q", "origin.git", "other"]);
+    commit(&root.join("other"), "theirs");
+    git(&root.join("other"), &["push", "-q"]);
+    commit(&repo, "ours");
+
+    cx.update(gpui_kit::init);
+    let path = repo.clone();
+    let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let filled = slot.clone();
+    cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+            let view = cx.new(|cx| RepoView::new(Git::new(isolation(), None), path, window, cx));
+            *filled.borrow_mut() = Some(view.clone());
+            view
+        })
+    })
+    .await
+    .unwrap();
+    let view = slot.borrow().clone().unwrap();
+    wait(cx, &view, |view| view.state.is_some());
+    view.update(cx, |view, cx| view.push(false, cx));
+    wait(cx, &view, |view| {
+        matches!(view.confirm, Some(Confirm::PullThenPush(_)))
+    });
+    view.update(cx, |view, cx| view.confirmed(cx));
+    let ours = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root.join("origin.git"))
+            .args(["ls-tree", "--name-only", "main"])
+            .envs(isolation())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while ours(cx) != "base\nours\ntheirs\n" {
+        assert!(Instant::now() < deadline, "not pushed: {}", ours(cx));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    wait(cx, &view, |view| !view.busy);
+    remove_when_idle(cx, &root);
 }
