@@ -2,6 +2,7 @@
 
 use gpui_kit::component::dialog::Dialog;
 use gpui_kit::*;
+use keel_git::Reference;
 use keel_git::{Action, Area, Kind, RefKind};
 
 use super::history::PAGE;
@@ -72,13 +73,11 @@ impl RepoView {
         }
     }
 
-    /// Local branches that can be switched to.
-    pub(in crate::view) fn other_branches(&self) -> Vec<String> {
-        self.refs()
-            .iter()
-            .filter(|reference| reference.kind == RefKind::Branch && !reference.head)
-            .map(|reference| reference.name.clone())
-            .collect()
+    /// Branches that can be switched to.
+    pub(in crate::view) fn other_branches(&self) -> Vec<Target> {
+        let mut targets = switch_targets(self.refs());
+        targets.retain(|target| !target.head);
+        targets
     }
 
     pub(in crate::view) fn command(&mut self, action: Action, cx: &mut Context<Self>) {
@@ -277,6 +276,43 @@ impl RepoView {
     }
 }
 
+pub(in crate::view) struct Target {
+    /// `main`, or `origin/topic` for a branch only a remote has.
+    pub label: String,
+    /// What is switched to: `topic`, which then tracks the remote's.
+    pub branch: String,
+    pub head: bool,
+}
+
+/// The local branches, then those only a remote has, each name once.
+pub(super) fn switch_targets(refs: &[Reference]) -> Vec<Target> {
+    let mut targets: Vec<Target> = refs
+        .iter()
+        .filter(|r| r.kind == RefKind::Branch)
+        .map(|r| Target {
+            label: r.name.clone(),
+            branch: r.name.clone(),
+            head: r.head,
+        })
+        .collect();
+    let mut remotes: Vec<&Reference> = refs.iter().filter(|r| r.kind == RefKind::Remote).collect();
+    // `origin` first, as it is the one switching picks.
+    remotes.sort_by_key(|r| !r.name.starts_with("origin/"));
+    for reference in remotes {
+        let Some((_, branch)) = reference.name.split_once('/') else {
+            continue;
+        };
+        if targets.iter().all(|target| target.branch != branch) {
+            targets.push(Target {
+                label: reference.name.clone(),
+                branch: branch.to_owned(),
+                head: false,
+            });
+        }
+    }
+    targets
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -287,5 +323,38 @@ mod tests {
         assert_eq!(moved(Some(2), 1, 3), Some(2));
         assert_eq!(moved(Some(0), -1, 3), Some(0));
         assert_eq!(moved(None, 1, 0), None);
+    }
+
+    #[test]
+    fn remote_branches_can_be_switched_to_once() {
+        use super::{RefKind, Reference, switch_targets};
+        let reference = |name: &str, kind, head| Reference {
+            full: String::new(),
+            name: name.into(),
+            kind,
+            oid: String::new(),
+            upstream: None,
+            track: String::new(),
+            head,
+            subject: String::new(),
+            time: 0,
+            author: String::new(),
+        };
+        let refs = [
+            reference("main", RefKind::Branch, true),
+            reference("fork/topic", RefKind::Remote, false),
+            reference("origin/main", RefKind::Remote, false),
+            reference("origin/topic", RefKind::Remote, false),
+            reference("v1", RefKind::Tag, false),
+        ];
+        let targets: Vec<(String, String)> = switch_targets(&refs)
+            .into_iter()
+            .map(|target| (target.label, target.branch))
+            .collect();
+        let pair = |label: &str, branch: &str| (label.to_owned(), branch.to_owned());
+        assert_eq!(
+            targets,
+            [pair("main", "main"), pair("origin/topic", "topic")]
+        );
     }
 }

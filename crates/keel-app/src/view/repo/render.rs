@@ -1,3 +1,4 @@
+use super::nav::switch_targets;
 use crate::view::bar::{ActionBar, Btn, Click, MenuLine, click};
 use crate::view::style::OffIf as _;
 use crate::view::style::Panes;
@@ -203,12 +204,7 @@ impl RepoView {
                 .text(text)
                 .disabled(self.busy)
         };
-        let branches: Vec<(String, bool)> = self
-            .refs()
-            .iter()
-            .filter(|r| r.kind == keel_git::RefKind::Branch)
-            .map(|r| (r.name.clone(), r.head))
-            .collect();
+        let branches = std::rc::Rc::new(switch_targets(self.refs()));
         let (view, busy, remote) = (cx.entity(), self.busy, self.remote);
         let mut bar = ActionBar::new("repo-bar")
             .size(Size::Small)
@@ -225,15 +221,17 @@ impl RepoView {
                                 .label(name.clone()),
                         )
                         .dropdown_menu(move |mut menu, _, _| {
-                            for (branch, head) in &branches {
-                                let (view, target) = (view.clone(), branch.clone());
+                            // A remote may have more branches than fit.
+                            menu = menu.scrollable(true);
+                            for target in branches.iter() {
+                                let (view, branch) = (view.clone(), target.branch.clone());
                                 menu = menu.item(
-                                    PopupMenuItem::new(branch.clone())
-                                        .checked(*head)
-                                        .disabled(*head)
+                                    PopupMenuItem::new(target.label.clone())
+                                        .checked(target.head)
+                                        .disabled(target.head)
                                         .on_click(move |_, _, cx| {
                                             view.update(cx, |this, cx| {
-                                                this.run(Action::Switch(target.clone()), cx)
+                                                this.run(Action::Switch(branch.clone()), cx)
                                             })
                                         }),
                                 );
