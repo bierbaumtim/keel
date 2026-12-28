@@ -88,9 +88,9 @@ impl Keel {
                 let key = (index < 9).then(|| shortcut(&(index + 1).to_string()));
                 add(title, key, Cmd::Page(index));
             }
-            for branch in view.other_branches() {
-                let label = t!("switch_to", branch = branch).into();
-                add(label, None, Cmd::Switch(branch));
+            for target in view.other_branches() {
+                let label = t!("switch_to", branch = target.label).into();
+                add(label, None, Cmd::Switch(target.branch));
             }
         }
         if !self.rows.is_empty() {
