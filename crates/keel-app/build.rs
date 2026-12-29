@@ -1,10 +1,14 @@
 fn main() {
-    println!("cargo::rerun-if-changed=keel.rc");
-    println!("cargo::rerun-if-changed=../../assets/keel.ico");
-    // Into the program itself: the window and the taskbar take the icon from there.
+    // build.rs runs on the host; only a Windows host has the resource compiler winresource needs.
+    #[cfg(windows)]
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
-        embed_resource::compile("keel.rc", embed_resource::NONE)
-            .manifest_optional()
-            .unwrap();
+        println!("cargo::rerun-if-changed=Cargo.toml");
+        println!("cargo::rerun-if-changed=../../assets/keel.ico");
+        // Version strings come from `[package.metadata.winresource]` and the package version.
+        winresource::WindowsResource::new()
+            // GPUI loads the window and taskbar icon by the ID 1.
+            .set_icon_with_id("../../assets/keel.ico", "1")
+            .compile()
+            .expect("the Windows resource compiler must embed the icon and version information");
     }
 }
