@@ -28,8 +28,14 @@ dirs = "7"
 serde = { version = "1", features = ["derive"] }
 toml = "1"
 
-[build-dependencies]
-embed-resource = "3"
+[package.metadata.winresource]
+ProductName = "Keel"
+FileDescription = "Keel"
+OriginalFilename = "keel.exe"
+LegalCopyright = "Copyright (c) 2026 Tim Bierbaum"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
 
 [dev-dependencies]
 keel-plugin-sdk = { path = "../keel-plugin-sdk" }
