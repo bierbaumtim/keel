@@ -23,8 +23,8 @@ pub enum Choice {
 
 /// Whether a line, with or without its ending, is a marker of `sign`.
 pub fn is_marker(line: &[u8], sign: u8) -> bool {
-    line.len() >= 7
-        && line[..7].iter().all(|&byte| byte == sign)
+    line.get(..7)
+        .is_some_and(|start| start.iter().all(|&byte| byte == sign))
         && line.get(7).is_none_or(|&next| b" \r\n".contains(&next))
 }
 

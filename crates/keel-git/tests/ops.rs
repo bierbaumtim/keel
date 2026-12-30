@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, reason = "test code")]
+
 use keel_git::{
     Choice, MergeMode, Operation, Part, Proceed, RebaseAction, RebaseStep, parse_conflicts, resolve,
 };

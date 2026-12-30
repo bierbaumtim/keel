@@ -154,6 +154,23 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
             .contains("scan_roots")
     );
 
+    // A project belongs to the repository it lies in, others to none.
+    cx.update(|cx| {
+        let keel = view.read(cx);
+        let inside = keel.rows[1].entry.path.join("src/Api");
+        assert_eq!(keel.repo_of(&inside), Some(1));
+        assert_eq!(keel.repo_of(&root.join("elsewhere")), None);
+    });
+    // The box in the header ticks all shown, and unticks them again.
+    for ticked in [true, false] {
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |keel, cx| keel.open_tab(Tab::Overview, window, cx));
+            window.render_frame(cx);
+            window.click("all", cx);
+        })
+        .unwrap();
+        cx.update(|cx| assert!(view.read(cx).rows.iter().all(|row| row.checked == ticked)));
+    }
     let run = |cx: &mut TestAppContext, action: Action| {
         view.update(cx, |keel, cx| {
             keel.run(action, keel.targets(), true, cx);
@@ -736,6 +753,20 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
         window.render_frame(cx);
     })
     .unwrap();
+
+    // A confirmed bulk action runs on the repositories it asked about, only.
+    view.update(cx, |keel, cx| {
+        keel.confirm = Some(super::link::Confirm {
+            action: Action::Fetch { prune: false },
+            repos: vec![keel.rows[1].entry.path.clone()],
+            servers: 1,
+        });
+        keel.confirmed(cx);
+        assert_eq!(keel.running.as_ref().map(|running| running.total), Some(1));
+    });
+    wait(cx, &view, |keel| {
+        keel.running.is_none() && keel.refreshing.is_empty()
+    });
 
     // Its open tab goes with it.
     cx.update_window(window, |_, window, cx| {

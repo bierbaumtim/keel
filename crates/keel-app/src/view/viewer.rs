@@ -297,8 +297,7 @@ pub enum Side {
 }
 
 fn row_of(bytes: &[u8], row: usize) -> &[u8] {
-    let start = (row * 16).min(bytes.len());
-    &bytes[start..(start + 16).min(bytes.len())]
+    bytes.chunks(16).nth(row).unwrap_or_default()
 }
 
 /// The rows of both files compared, a changed one as old then new.
@@ -440,6 +439,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::string_slice, reason = "test code")]
     #[test]
     fn compares_two_files_row_by_row() {
         let old: Vec<u8> = (0..40).collect();

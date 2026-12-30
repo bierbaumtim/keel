@@ -32,7 +32,10 @@ const QUEUE: usize = 1024;
 const COMPLAINTS: usize = 20;
 
 #[derive(Debug)]
-#[allow(clippy::large_enum_variant)] // Few at a time, and moved at once.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "few at a time, and moved at once"
+)]
 pub enum Output {
     Message(FromPlugin),
     /// A line that is no message.
@@ -273,10 +276,15 @@ pub fn build(
         let Ok(message) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        let is_bin = message["target"]["kind"]
-            .as_array()
+        let is_bin = message
+            .pointer("/target/kind")
+            .and_then(Value::as_array)
             .is_some_and(|kinds| kinds.iter().any(|kind| kind == "bin"));
-        if let Some(path) = message["executable"].as_str().filter(|_| is_bin) {
+        if let Some(path) = message
+            .get("executable")
+            .and_then(Value::as_str)
+            .filter(|_| is_bin)
+        {
             programs.push(PathBuf::from(path));
         }
     }

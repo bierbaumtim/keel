@@ -266,7 +266,10 @@ pub enum Level {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-#[allow(clippy::large_enum_variant)] // Few at a time, and moved at once.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "few at a time, and moved at once"
+)]
 pub enum FromPlugin {
     /// The answer to `hello`; sent again when commands or pages change.
     Register {

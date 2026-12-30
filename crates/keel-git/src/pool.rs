@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::thread::{self, ScopedJoinHandle};
 
 /// The result of a scoped thread; its panic goes on in the caller.
@@ -18,7 +18,10 @@ pub fn run_pool<T: Send>(jobs: Vec<T>, workers: usize, work: impl Fn(T) + Sync) 
         for _ in 0..count {
             scope.spawn(|| {
                 loop {
-                    let job = queue.lock().unwrap().pop_front();
+                    let job = queue
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .pop_front();
                     let Some(job) = job else { break };
                     work(job);
                 }

@@ -302,8 +302,10 @@ fn issue(text: &str) -> Option<(bool, bool)> {
 /// The ports of the `https://host:port` addresses in a line.
 fn secure_ports(text: &str) -> impl Iterator<Item = u16> {
     text.split("https://").skip(1).filter_map(|rest| {
-        let end = rest.find(|c: char| c == '/' || c == '"' || c == '\'' || c.is_whitespace());
-        let address = &rest[..end.unwrap_or(rest.len())];
+        let address = rest
+            .split(|c: char| c == '/' || c == '"' || c == '\'' || c.is_whitespace())
+            .next()
+            .unwrap_or(rest);
         let port = address.rsplit_once(':')?.1;
         port.trim_end_matches(|c: char| !c.is_ascii_digit())
             .parse()

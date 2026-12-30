@@ -42,6 +42,10 @@ impl Notifications {
 
     /// What the shown tab lists.
     fn listed(&self) -> impl Iterator<Item = &HostNotification> {
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "`tab` is only set by the tabs made from `SOURCES`"
+        )]
         let source = SOURCES[self.tab];
         self.items.iter().filter(move |item| item.source == source)
     }
@@ -110,6 +114,10 @@ impl Keel {
             self.read_notifications(cx);
         }
         let state = &self.notifications;
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "`tab` is only set by the tabs made from `SOURCES`"
+        )]
         let name = service(SOURCES[state.tab]);
         let unread = state.listed().filter(|item| item.unread).count();
         let bar = h_flex()

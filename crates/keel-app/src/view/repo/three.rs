@@ -236,8 +236,10 @@ impl RepoView {
     fn three_block(three: &Three, cx: &App) -> usize {
         let result = three.editors[1].read(cx);
         let (text, cursor) = (result.value(), result.cursor());
-        let line = text.as_bytes()[..cursor.min(text.len())]
+        let line = text
+            .as_bytes()
             .iter()
+            .take(cursor)
             .filter(|&&byte| byte == b'\n')
             .count();
         let at = three.columns.borrow().block_at(line);
@@ -342,18 +344,26 @@ impl RepoView {
             return div();
         };
         // Scrolled together, whichever was moved.
-        let now = [0, 1, 2].map(|i| three.editors[i].read(cx).scroll_offset().y);
-        if let Some(source) = (0..3).find(|&i| now[i] != three.scroll[i]) {
+        let now = three
+            .editors
+            .each_ref()
+            .map(|editor| editor.read(cx).scroll_offset().y);
+        let moved = now
+            .into_iter()
+            .zip(three.scroll)
+            .enumerate()
+            .find(|(_, (now, seen))| now != seen);
+        if let Some((source, (y, _))) = moved {
             for (index, editor) in three.editors.iter().enumerate() {
                 if index != source {
                     editor.update(cx, |state, cx| {
                         let mut offset = state.scroll_offset();
-                        offset.y = now[source];
+                        offset.y = y;
                         state.set_scroll_offset(offset, cx);
                     });
                 }
             }
-            three.scroll = [now[source]; 3];
+            three.scroll = [y; 3];
         }
         let block = Self::three_block(three, cx);
         three.current.set(block);
@@ -384,7 +394,8 @@ impl RepoView {
         let line_height = three.editors[1].read(cx).line_height();
         let columns = three.columns.borrow();
         let mut buttons = [vec![], vec![], vec![]];
-        for (index, column) in COLUMNS.into_iter().enumerate() {
+        let places = COLUMNS.into_iter().zip(&mut buttons).zip(three.scroll);
+        for (index, ((column, buttons), scrolled)) in places.enumerate() {
             let Some(line_height) = line_height else {
                 break;
             };
@@ -397,8 +408,8 @@ impl RepoView {
                 // Below the editor's own inset, scrolled with the text.
                 let top = Size::Medium.input_py()
                     + line_height * columns.button_row(block, column) as f32
-                    + three.scroll[index];
-                buttons[index].push(
+                    + scrolled;
+                buttons.push(
                     h_flex().absolute().top(top).right_4().h(line_height).child(
                         clickable(("three-accept", block * 3 + index))
                             .xsmall()
@@ -416,8 +427,9 @@ impl RepoView {
         let panes = titles
             .into_iter()
             .zip(buttons)
+            .zip(three.editors.each_ref())
             .enumerate()
-            .map(|(index, (title, buttons))| {
+            .map(|(index, ((title, buttons), editor))| {
                 v_flex()
                     .flex_1()
                     .min_w_0()
@@ -432,7 +444,7 @@ impl RepoView {
                             .flex_1()
                             .min_h_0()
                             .child(
-                                Editor::new(&three.editors[index])
+                                Editor::new(editor)
                                     .readonly(index != 1)
                                     .bordered(false)
                                     .size_full(),

@@ -98,7 +98,10 @@ impl RepoView {
                         Entry::Folder(area, row.depth, row.label, path, open)
                     }
                     Node::File(index) => {
-                        Entry::File(area, changes[index].as_ref().clone(), row.depth, row.label)
+                        let Some(change) = changes.get(index) else {
+                            continue;
+                        };
+                        Entry::File(area, change.as_ref().clone(), row.depth, row.label)
                     }
                 });
             }
@@ -916,9 +919,11 @@ impl RepoView {
         Diff::new(&text.state)
             .annotations(annotations)
             .render_annotation(move |annotation, _, _| {
-                let found = (0..hunks.len())
-                    .find(|&index| annotation.id() == &ElementId::from(("hunk", index)));
-                let lines = found.map(|index| hunks[index].lines.clone());
+                let lines = hunks
+                    .iter()
+                    .enumerate()
+                    .find(|(index, _)| annotation.id() == &ElementId::from(("hunk", *index)))
+                    .map(|(_, hunk)| hunk.lines.clone());
                 let view = view.clone();
                 h_flex().justify_end().px_2().children(lines.map(|lines| {
                     clickable(annotation.id().clone())

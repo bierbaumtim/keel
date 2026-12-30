@@ -379,18 +379,22 @@ impl Keel {
         }
         let shown = self.targets_visible();
         let current = self.focused.as_ref().and_then(|path| {
-            shown
-                .iter()
-                .position(|&index| &self.rows[index].entry.path == path)
+            shown.iter().position(|&index| {
+                self.rows
+                    .get(index)
+                    .is_some_and(|row| &row.entry.path == path)
+            })
         });
         match (key, current) {
             ("up" | "down", _) => {
                 let delta = if key == "up" { -1 } else { 1 };
-                let Some(next) = moved(current, delta, shown.len()) else {
+                let next = moved(current, delta, shown.len());
+                let Some(&index) = next.and_then(|next| shown.get(next)) else {
                     return;
                 };
-                let index = shown[next];
-                self.focus_repo(self.rows[index].entry.path.clone(), cx);
+                if let Some(row) = self.rows.get(index) {
+                    self.focus_repo(row.entry.path.clone(), cx);
+                }
                 if let Some(line) = self.lines.iter().position(|l| *l == Line::Repo(index)) {
                     self.overview_scroll
                         .scroll_to_item(line, ScrollStrategy::Nearest);
@@ -398,13 +402,16 @@ impl Keel {
                 cx.notify();
             }
             ("enter", Some(at)) => {
-                let path = self.rows[shown[at]].entry.path.clone();
-                self.open_tab(Tab::Repo(path), window, cx);
+                if let Some(row) = shown.get(at).and_then(|&index| self.rows.get(index)) {
+                    let path = row.entry.path.clone();
+                    self.open_tab(Tab::Repo(path), window, cx);
+                }
             }
             ("space", Some(at)) => {
-                let row = &mut self.rows[shown[at]];
-                row.checked = !row.checked;
-                cx.notify();
+                if let Some(row) = shown.get(at).and_then(|&index| self.rows.get_mut(index)) {
+                    row.checked = !row.checked;
+                    cx.notify();
+                }
             }
             _ => return,
         }

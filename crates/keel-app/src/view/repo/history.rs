@@ -222,27 +222,7 @@ impl History {
     }
 
     fn search(&self, cx: &App) -> Search {
-        let text = self.search.read(cx).value().trim().to_owned();
-        if text.is_empty() {
-            return Search::None;
-        }
-        // `author:`, `path:` and `hash:` say what is searched; else it is the message.
-        let lower = text.to_lowercase();
-        for (prefix, make) in [
-            ("author:", Search::Author as fn(String) -> Search),
-            ("path:", Search::Path),
-            ("hash:", Search::Hash),
-        ] {
-            if lower.starts_with(prefix) {
-                let rest = text[prefix.len()..].trim().to_owned();
-                return if rest.is_empty() {
-                    Search::None
-                } else {
-                    make(rest)
-                };
-            }
-        }
-        Search::Message(text)
+        parse_search(&self.search.read(cx).value())
     }
 
     /// How many commits the list read for `query` had in all; 0 for another one.
@@ -343,6 +323,10 @@ fn age(seconds: i64) -> String {
     }
 }
 
+#[allow(
+    clippy::indexing_slicing,
+    reason = "the index is taken modulo the length"
+)]
 fn color(column: usize) -> Hsla {
     const HUES: [f32; 6] = [0.58, 0.08, 0.33, 0.80, 0.98, 0.48];
     hsla(HUES[column % HUES.len()], 0.65, 0.55, 1.)
@@ -1353,8 +1337,51 @@ impl RepoView {
     }
 }
 
+/// What the search field asks for: `author:`, `path:` and `hash:` say what is
+/// searched; else it is the message.
+fn parse_search(text: &str) -> Search {
+    let text = text.trim().to_owned();
+    if text.is_empty() {
+        return Search::None;
+    }
+    let lower = text.to_lowercase();
+    for (prefix, make) in [
+        ("author:", Search::Author as fn(String) -> Search),
+        ("path:", Search::Path),
+        ("hash:", Search::Hash),
+    ] {
+        if lower.starts_with(prefix) {
+            let rest = text
+                .get(prefix.len()..)
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            return if rest.is_empty() {
+                Search::None
+            } else {
+                make(rest)
+            };
+        }
+    }
+    Search::Message(text)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_what_to_search_from_the_prefix() {
+        use super::{Search, parse_search};
+        assert_eq!(parse_search("  "), Search::None);
+        assert_eq!(parse_search("Author: Ünal "), Search::Author("Ünal".into()));
+        assert_eq!(
+            parse_search("path:src/a.rs"),
+            Search::Path("src/a.rs".into())
+        );
+        assert_eq!(parse_search("HASH:abc"), Search::Hash("abc".into()));
+        assert_eq!(parse_search("hash:  "), Search::None);
+        assert_eq!(parse_search("fix: ü"), Search::Message("fix: ü".into()));
+    }
+
     #[test]
     fn pages_the_commits_it_has() {
         use super::{PAGE, commit_pages};

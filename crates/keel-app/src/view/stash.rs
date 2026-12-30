@@ -60,14 +60,18 @@ impl Keel {
         let Some(stash) = self.stash.take() else {
             return;
         };
-        let targets = (0..self.rows.len())
-            .filter(|&index| {
-                let path = &self.rows[index].entry.path;
+        let targets = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                let path = &row.entry.path;
                 stash
                     .repos
                     .iter()
                     .any(|repo| repo.checked && &repo.path == path)
             })
+            .map(|(index, _)| index)
             .collect();
         self.run(stash.then, targets, true, cx);
         cx.notify();

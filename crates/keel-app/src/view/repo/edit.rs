@@ -207,10 +207,11 @@ impl RepoView {
         let base_editor = create(base_text, cx);
         let editor = create(document.text.clone(), cx);
         let sides: [Rc<RefCell<Side>>; 2] = Default::default();
-        let marks = [(&base_editor, 0), (&editor, 1)].map(|(state, index)| {
+        let both = [(&base_editor, &sides[0], true), (&editor, &sides[1], false)];
+        let marks = both.map(|(state, side, old)| {
             let marks = Rc::new(Marks {
-                side: sides[index].clone(),
-                old: index == 0,
+                side: side.clone(),
+                old,
             });
             state.update(cx, |state, cx| {
                 state.set_spacer_provider(Some(marks.clone()), cx);
@@ -361,10 +362,16 @@ impl RepoView {
         };
         let editing = self.editors.get_mut(&path)?;
         let states = [editing.base_editor.clone(), editing.editor.clone()];
-        let current = [0, 1].map(|i| states[i].read(cx).scroll_offset().y);
-        if let Some(source) = (0..2).find(|&i| current[i] != editing.scroll[i]) {
-            let y = current[source];
-            states[1 - source].update(cx, |state, cx| {
+        let current = states
+            .each_ref()
+            .map(|state| state.read(cx).scroll_offset().y);
+        let moved = current
+            .into_iter()
+            .zip(editing.scroll)
+            .zip([&states[1], &states[0]])
+            .find(|((now, seen), _)| now != seen);
+        if let Some(((y, _), other)) = moved {
+            other.update(cx, |state, cx| {
                 let mut offset = state.scroll_offset();
                 offset.y = y;
                 state.set_scroll_offset(offset, cx);

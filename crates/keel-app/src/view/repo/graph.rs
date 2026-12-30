@@ -69,7 +69,9 @@ pub fn layout(commits: &[Commit]) -> Vec<Row> {
                         if lane == lanes.len() {
                             lanes.push(None);
                         }
-                        lanes[lane] = Some(parent.as_str());
+                        if let Some(slot) = lanes.get_mut(lane) {
+                            *slot = Some(parent.as_str());
+                        }
                         lane
                     }
                 };

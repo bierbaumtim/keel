@@ -119,7 +119,7 @@ impl Preview {
         let lists = self.lists(cx).filter(|_| sync);
         let seen = self.seen.clone();
         let (side, headings) = &self.outline;
-        let shown = self.sides[*side].as_ref();
+        let shown = self.sides.get(*side).and_then(Option::as_ref);
         let sidebar = shown
             .and_then(|(state, _)| outline::sidebar("markdown-outline", headings, state))
             .map(|sidebar| sidebar.collapsed(folded));
@@ -149,8 +149,10 @@ impl Preview {
                         let max = lists
                             .each_ref()
                             .map(|list| f32::from(list.max_offset_for_scrollbar().y));
-                        if let Some((side, to)) = follow(at(), max, seen.get()) {
-                            lists[side].set_offset_from_scrollbar(point(px(0.), px(-to)));
+                        if let Some((side, to)) = follow(at(), max, seen.get())
+                            && let Some(list) = lists.get(side)
+                        {
+                            list.set_offset_from_scrollbar(point(px(0.), px(-to)));
                             window.request_animation_frame();
                         }
                         seen.set(at());
@@ -169,6 +171,7 @@ impl Preview {
 /// Which side has to move, and where to, after the other one was scrolled.
 // shortcut: keeps both at the same fraction of their height, so a long
 // insertion shifts them apart; align by changed lines if that gets in the way.
+#[allow(clippy::indexing_slicing, reason = "both sides are 0 or 1")]
 fn follow(at: [f32; 2], max: [f32; 2], seen: [f32; 2]) -> Option<(usize, f32)> {
     let leader = (0..2).find(|&side| (at[side] - seen[side]).abs() > 0.5)?;
     let other = 1 - leader;
@@ -181,6 +184,7 @@ fn follow(at: [f32; 2], max: [f32; 2], seen: [f32; 2]) -> Option<(usize, f32)> {
 
 /// The numbers, counted from 1, of the lines only the old and only the new
 /// text have.
+#[allow(clippy::indexing_slicing, reason = "the side is 0 or 1")]
 fn changed_lines([old, new]: &[Option<SharedString>; 2]) -> [Vec<u32>; 2] {
     let [old, new] = [old, new].map(|side| side.as_deref().unwrap_or(""));
     let mut lines: [Vec<u32>; 2] = Default::default();

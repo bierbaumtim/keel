@@ -310,7 +310,7 @@ impl crate::Git {
                 };
                 let rest = fields.next()?;
                 let start = rest.iter().position(|&byte| byte != b'\n')?;
-                let change = parse_name_status(&rest[start..]).into_iter().next()?;
+                let change = parse_name_status(rest.get(start..)?).into_iter().next()?;
                 Some((commit, change))
             })
             .collect())

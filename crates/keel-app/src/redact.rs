@@ -2,6 +2,13 @@
 //! text stays with whoever has it; only what a view is given is masked, so that
 //! nothing hidden can be copied or searched.
 
+// A fallback for an offset that cannot be wrong could show a secret unmasked.
+#![allow(
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    reason = "every offset comes from `find`, `len` or a scan of the same string"
+)]
+
 use std::path::Path;
 
 /// Always as long as this, so that it does not tell the length of a value.

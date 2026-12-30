@@ -163,7 +163,10 @@ impl Demo {
                     .selected_index(self.tab)
                     .on_click(Msg::Tab),
             )
-            .child(text(["The first page", "The second page"][self.tab.min(1)]))
+            .child(text(match self.tab {
+                0 => "The first page",
+                _ => "The second page",
+            }))
             .child(
                 accordion("accordion")
                     .child(

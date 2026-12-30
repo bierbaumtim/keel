@@ -29,6 +29,10 @@ fn count(text: &str) -> usize {
     text.matches('\n').count()
 }
 
+#[allow(
+    clippy::indexing_slicing,
+    reason = "`Column` is 0..3, block numbers are below `blocks()`, lines come from the texts they cut"
+)]
 impl Columns {
     /// `None` if a part is not UTF-8.
     pub fn new(parts: &[Part]) -> Option<Self> {

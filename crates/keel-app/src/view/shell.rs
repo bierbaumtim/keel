@@ -105,7 +105,7 @@ impl Keel {
         if index >= self.tabs.len() {
             return;
         }
-        if let Tab::Repo(path) = &self.tabs[index]
+        if let Some(Tab::Repo(path)) = self.tabs.get(index)
             && let Some((view, _)) = self.repo_tabs.get(path)
             && view.read(cx).unsaved().is_some()
         {
@@ -137,11 +137,15 @@ impl Keel {
         if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
             return;
         }
-        let shown = self.tabs[self.active].clone();
+        let shown = self.tabs.get(self.active).cloned();
         let moved = self.tabs.remove(from);
         self.tabs.insert(to, moved);
         // The same tab stays shown, wherever it went.
-        self.active = self.tabs.iter().position(|tab| *tab == shown).unwrap_or(0);
+        self.active = self
+            .tabs
+            .iter()
+            .position(|tab| Some(tab) == shown.as_ref())
+            .unwrap_or(0);
         self.activated(window, cx);
     }
 
@@ -262,7 +266,9 @@ impl Keel {
                 (view, [subscription, list_mode, requests, changes, finished]),
             );
         }
-        let view = self.repo_tabs[&path].0.clone();
+        let Some(view) = self.repo_tabs.get(&path).map(|(view, _)| view.clone()) else {
+            return div().into_any_element();
+        };
         if let Some((_, what)) = self.reveal.take_if(|(repo, _)| *repo == path) {
             view.update(cx, |view, cx| view.reveal(what, cx));
         }
@@ -537,7 +543,7 @@ impl Keel {
             let crate::model::Line::Repo(index) = line else {
                 return None;
             };
-            let row = &self.rows[index];
+            let row = self.rows.get(index)?;
             let path = row.entry.path.clone();
             let label = match row.entry.main {
                 Some(_) => format!("↳ {}", row.entry.name()),

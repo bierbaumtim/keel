@@ -92,11 +92,14 @@ pub(crate) fn parse_changes(output: &[u8]) -> Vec<Change> {
     let mut changes = Vec::new();
     while let Some(field) = fields.next() {
         // Number of space separated columns before the path.
-        let columns = match field.first() {
-            Some(b'1') => 8,
-            Some(b'2') => 9,
-            Some(b'u') => 10,
-            Some(b'?') => 1,
+        let Some(&marker) = field.first() else {
+            continue;
+        };
+        let columns = match marker {
+            b'1' => 8,
+            b'2' => 9,
+            b'u' => 10,
+            b'?' => 1,
             _ => continue,
         };
         let mut parts = field.splitn(columns + 1, |&byte| byte == b' ');
@@ -109,13 +112,14 @@ pub(crate) fn parse_changes(output: &[u8]) -> Vec<Change> {
             unstaged: None,
             submodule: head.get(2).is_some_and(|sub| sub.first() == Some(&b'S')),
         };
-        match field[0] {
+        match marker {
             b'?' => change.unstaged = Some(Kind::Untracked),
             b'u' => change.unstaged = Some(Kind::Conflicted),
             _ => {
-                change.staged = head[1].first().copied().and_then(kind);
-                change.unstaged = head[1].get(1).copied().and_then(kind);
-                if field[0] == b'2' {
+                let states = head.get(1).copied().unwrap_or_default();
+                change.staged = states.first().copied().and_then(kind);
+                change.unstaged = states.get(1).copied().and_then(kind);
+                if marker == b'2' {
                     change.original = fields.next().map(os_path);
                 }
             }
@@ -302,7 +306,7 @@ impl Git {
         full.extend(args(command));
         // A command line is too short for many files, on Windows after a few
         // hundred. `clean` cannot read them from stdin, so it gets them in turns.
-        if command[0] == "clean" {
+        if command.first() == Some(&"clean") {
             full.push("--".into());
             for chunk in paths.chunks(100) {
                 let mut full = full.clone();

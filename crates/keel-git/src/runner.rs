@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::askpass::{Asker, Server};
@@ -137,7 +137,11 @@ pub(crate) struct Lock {
 
 impl Drop for Lock {
     fn drop(&mut self) {
-        self.locks.held.lock().unwrap().remove(&self.family);
+        self.locks
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.family);
         self.locks.released.notify_all();
     }
 }
@@ -238,9 +242,17 @@ impl Git {
             .filter(|output| output.success)
             .map(|output| PathBuf::from(String::from_utf8_lossy(&output.stdout).trim()))
             .unwrap_or_else(|| repo.to_owned());
-        let mut held = self.locks.held.lock().unwrap();
+        let mut held = self
+            .locks
+            .held
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         while held.contains(&family) {
-            held = self.locks.released.wait(held).unwrap();
+            held = self
+                .locks
+                .released
+                .wait(held)
+                .unwrap_or_else(PoisonError::into_inner);
         }
         held.insert(family.clone());
         Lock {
@@ -504,10 +516,12 @@ pub fn redact(text: &str) -> String {
         let end = tail
             .find(|c: char| c == '/' || c == '\'' || c == '"' || c.is_whitespace())
             .unwrap_or(tail.len());
-        match tail[..end].rfind('@') {
-            Some(at) => {
+        // From the last `@` of the address on, or everything without one.
+        let at = tail.get(..end).and_then(|address| address.rfind('@'));
+        match at.and_then(|at| tail.get(at..)) {
+            Some(from_at) => {
                 out.push_str("***");
-                rest = &tail[at..];
+                rest = from_at;
             }
             None => rest = tail,
         }

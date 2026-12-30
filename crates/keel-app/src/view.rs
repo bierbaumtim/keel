@@ -623,8 +623,12 @@ impl Keel {
     fn picked(&self) -> Vec<usize> {
         match self.focused_row() {
             Some(index) => vec![index],
-            None => (0..self.rows.len())
-                .filter(|&index| self.rows[index].checked)
+            None => self
+                .rows
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| row.checked)
+                .map(|(index, _)| index)
                 .collect(),
         }
     }
@@ -664,7 +668,9 @@ impl Keel {
         // One job per family: worktrees share their repository's locks.
         let mut families: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
         for index in targets {
-            let row = &mut self.rows[index];
+            let Some(row) = self.rows.get_mut(index) else {
+                continue;
+            };
             row.job = Job::Queued;
             families
                 .entry(row.entry.family().to_owned())
@@ -928,7 +934,7 @@ impl Keel {
         let removed: Vec<PathBuf> = self
             .picked()
             .into_iter()
-            .map(|index| &self.rows[index])
+            .filter_map(|index| self.rows.get(index))
             .filter(|row| !row.busy())
             .map(|row| row.entry.path.clone())
             .collect();

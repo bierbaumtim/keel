@@ -158,8 +158,8 @@ impl Keel {
     fn toolbar(&self, cx: &mut Context<Self>) -> ActionBar {
         let count = self.targets().len();
         let picked = self.picked().len();
-        let scope = match self.focused_row() {
-            Some(index) => self.rows[index].entry.name(),
+        let scope = match self.focused_row().and_then(|index| self.rows.get(index)) {
+            Some(row) => row.entry.name(),
             None if picked > 0 => t!("scope_checked", n = picked).into(),
             None => t!("scope_shown", n = count).into(),
         };
@@ -549,7 +549,10 @@ impl Keel {
 
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let shown = self.targets_visible();
-        let all = !shown.is_empty() && shown.iter().all(|&index| self.rows[index].checked);
+        let all = !shown.is_empty()
+            && shown
+                .iter()
+                .all(|&index| self.rows.get(index).is_some_and(|row| row.checked));
         let column = |id: &'static str, label: String, column: Column, width: f32| {
             let arrow = match self.sort {
                 (sorted, false) if sorted == column => " ▲",
@@ -580,7 +583,9 @@ impl Keel {
                         .checked(all)
                         .on_click(cx.listener(move |this, checked, _, cx| {
                             for index in this.targets_visible() {
-                                this.rows[index].checked = *checked;
+                                if let Some(row) = this.rows.get_mut(index) {
+                                    row.checked = *checked;
+                                }
                             }
                             cx.notify();
                         })),
@@ -625,7 +630,10 @@ impl Keel {
     }
 
     fn line(&self, position: usize, cx: &mut Context<Self>) -> AnyElement {
-        let index = match &self.lines[position] {
+        let Some(line) = self.lines.get(position) else {
+            return div().into_any_element();
+        };
+        let index = match line {
             Line::Group(name) => {
                 let name = if name.is_empty() {
                     t!("added_individually").into()
@@ -644,7 +652,9 @@ impl Keel {
             }
             Line::Repo(index) => *index,
         };
-        let row = &self.rows[index];
+        let Some(row) = self.rows.get(index) else {
+            return div().into_any_element();
+        };
         let path = row.entry.path.clone();
         let theme = cx.theme();
 
@@ -717,7 +727,9 @@ impl Keel {
                             .cursor_pointer()
                             .checked(row.checked)
                             .on_click(cx.listener(move |this, checked, _, cx| {
-                                this.rows[index].checked = *checked;
+                                if let Some(row) = this.rows.get_mut(index) {
+                                    row.checked = *checked;
+                                }
                                 cx.notify();
                             })),
                     ),
@@ -777,11 +789,11 @@ impl Keel {
 
     fn detail(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let focused = self.focused.as_ref()?;
-        let index = self
+        let (index, row) = self
             .rows
             .iter()
-            .position(|row| &row.entry.path == focused)?;
-        let row = &self.rows[index];
+            .enumerate()
+            .find(|(_, row)| &row.entry.path == focused)?;
         let path = row.entry.path.clone();
         let prune = self.config.prune;
         let mode = self.config.pull_mode();

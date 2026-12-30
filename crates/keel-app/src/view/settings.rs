@@ -166,7 +166,10 @@ impl Keel {
     }
 
     /// A list to pick one of `items` from, created when it is first shown.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one for each part of the setting"
+    )]
     fn choice(
         &mut self,
         id: &'static str,
@@ -475,7 +478,9 @@ impl Keel {
         let mut pages = Vec::new();
         for id in ids {
             let (name, settings) = {
-                let loaded = &self.plugins[&id];
+                let Some(loaded) = self.plugins.get(&id) else {
+                    continue;
+                };
                 (loaded.display_name(&id), loaded.settings().to_vec())
             };
             let mut items = Vec::new();

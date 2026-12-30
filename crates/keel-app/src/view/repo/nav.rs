@@ -173,8 +173,8 @@ impl RepoView {
                 });
                 if let Some(next) = moved(current, delta, files.len())
                     && Some(next) != current
+                    && let Some(&(row, area, path)) = files.get(next)
                 {
-                    let (row, area, path) = files[next];
                     self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
                     self.select(path.clone(), area, cx);
                 }
@@ -187,8 +187,8 @@ impl RepoView {
                 });
                 if let Some(next) = moved(current, delta, self.commits().len())
                     && Some(next) != current
+                    && let Some(commit) = self.commits().get(next)
                 {
-                    let commit = &self.commits()[next];
                     let (oid, subject) = (commit.oid.clone(), commit.subject.clone());
                     self.show_commits(next / PAGE, cx);
                     self.scroll
@@ -213,12 +213,11 @@ impl RepoView {
                     .position(|(_, index)| self.files().get(*index) == self.file.as_ref());
                 if let Some(next) = moved(current, delta, files.len())
                     && Some(next) != current
+                    && let Some(&(row, index)) = files.get(next)
+                    && let Some(path) = self.files().get(index).cloned()
                 {
-                    let (row, index) = files[next];
-                    if let Some(path) = self.files().get(index).cloned() {
-                        self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
-                        self.choose_file(path, cx);
-                    }
+                    self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                    self.choose_file(path, cx);
                 }
             }
             Page::Tags => {
@@ -230,8 +229,9 @@ impl RepoView {
                     .and_then(|(name, _)| tags.iter().position(|tag| tag.name == *name));
                 if let Some(next) = moved(current, delta, tags.len())
                     && Some(next) != current
+                    && let Some(tag) = tags.get(next)
                 {
-                    let name = tags[next].name.clone();
+                    let name = tag.name.clone();
                     self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
                     self.select_tag(name, cx);
                 }
@@ -244,8 +244,8 @@ impl RepoView {
                     });
                 if let Some(next) = moved(current, delta, stashes.len())
                     && Some(next) != current
+                    && let Some(stash) = stashes.get(next)
                 {
-                    let stash = &stashes[next];
                     let (oid, message) = (stash.oid.clone(), stash.message.clone());
                     self.open_commit(oid, message, cx);
                 }

@@ -1,6 +1,8 @@
 //! Temporary repositories, isolated from the user's git configuration (signing,
 //! hooks, templates).
 
+#![allow(clippy::unwrap_used, reason = "test code")]
+
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};

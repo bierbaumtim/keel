@@ -1,3 +1,5 @@
+#![allow(clippy::panic, reason = "test code")]
+
 use keel_git::{Apply, Area, Change, Kind, Line, Saved, Source};
 use std::path::Path;
 

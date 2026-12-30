@@ -67,6 +67,10 @@ pub enum Line {
     Repo(usize),
 }
 
+#[allow(
+    clippy::indexing_slicing,
+    reason = "`a` and `b` are row numbers, and `text` has one entry per row"
+)]
 /// `text` is each row's lowercased key for the columns that sort by one.
 fn compare(rows: &[Row], text: &[String], a: usize, b: usize, column: Column) -> Ordering {
     let by_text = text[a].cmp(&text[b]);
@@ -97,6 +101,10 @@ fn needs_attention(info: &Snapshot) -> bool {
         || info.status.ahead_behind.is_some_and(|(ahead, _)| ahead > 0)
 }
 
+#[allow(
+    clippy::indexing_slicing,
+    reason = "every index is from `0..rows.len()`, and `groups` has one entry per row"
+)]
 pub fn lines(
     rows: &[Row],
     filter: &str,

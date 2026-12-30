@@ -344,7 +344,10 @@ impl Surface {
             };
             self.selects.insert(node.id.clone(), choice);
         }
-        let mut element = Select::new(&self.selects[&node.id].state);
+        let Some(choice) = self.selects.get(&node.id) else {
+            return div().into_any_element();
+        };
+        let mut element = Select::new(&choice.state);
         element.style().refine(&style(&node.style));
         element.into_any_element()
     }
@@ -454,7 +457,7 @@ fn log_marks(
         marks.push((
             from..to,
             HighlightStyle {
-                color: number(2).map(|color| palette[(color % 8) as usize]),
+                color: number(2).and_then(|color| palette.get((color % 8) as usize).copied()),
                 font_weight: bold.then_some(FontWeight::BOLD),
                 ..Default::default()
             },
@@ -644,7 +647,11 @@ macro_rules! components {
             use super::*;
 
             $(
-                #[allow(unused_mut, unused_variables)]
+                #[allow(
+                    unused_mut,
+                    unused_variables,
+                    reason = "not every component takes properties or the window"
+                )]
                 pub fn $function(
                     node: &Node,
                     surface: &mut Surface,
@@ -830,6 +837,10 @@ impl TableDelegate for Rows {
         self.rows.len()
     }
 
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "the table only asks for columns below `columns_count`"
+    )]
     fn column(&self, column: usize, _: &App) -> Column {
         self.columns[column].clone()
     }

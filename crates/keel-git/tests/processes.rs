@@ -1,6 +1,8 @@
 //! How many git processes the frequent reads start. A process costs tens of
 //! milliseconds on Windows, so a change that adds one must be a decision.
 
+#![allow(clippy::unwrap_used, reason = "test code")]
+
 mod common;
 
 use std::path::Path;
