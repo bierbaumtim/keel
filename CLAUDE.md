@@ -6,9 +6,11 @@ Desktop app (Rust, GPUI) for working with many Git repositories and running ASP.
 
 - Run with `cargo run -p keel-app` (the binary is `keel`), test with `cargo test`.
 - Run `cargo test -p keel-dotnet -- --ignored` for the one test that needs the .NET SDK.
-- Lint with `cargo clippy --all-targets`.
+- Before finishing, run `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings`; CI fails on both.
+- No `unwrap`, `expect`, indexing or `panic!` outside tests (workspace lints); an `allow` needs a `reason`.
+- A full test run takes over 10 minutes on Windows; `PROPTEST_CASES=3` shortens it, as in CI.
 - Build the macOS app with `scripts/package-macos.sh`, not by copying binaries by hand.
-- `cfg(windows)` code is not compiled, linted or tested by these commands on macOS.
+- `cfg(windows)` code is not compiled, linted or tested by these commands on macOS, and `cfg(unix)` code and tests are not on Windows.
 
 ## Layout
 
@@ -36,7 +38,6 @@ Releases: `vX.X.X` (Keel), `protocol/vX.X.X` (protocol and SDK, same version), `
 ## Git
 
 - Commit messages: `<type>(<target>): <text>`. Types: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`. Targets: `keel`, `sdk`, `plugin-dotnet`. The release notes are made from them (`README.md`, Releases).
-- Never commit or push `Cargo.lock`, though it is tracked: stage files by name, not with `git add -u` or `-a`.
 
 ## Safety rules
 
@@ -46,8 +47,17 @@ Releases: `vX.X.X` (Keel), `protocol/vX.X.X` (protocol and SDK, same version), `
 - Parse only machine-readable git output (`--porcelain`, `-z`, `--format`), never translated messages.
 - Status and other background reads use `core.fsmonitor=false` and `--no-optional-locks`: a scanned repository's config must not start programs.
 - Keel stores no credentials. An SSH passphrase is passed through, never stored or logged. Credentials in URLs are redacted.
-- Push forces only with `--force-with-lease`. Merge and rebase never autostash; pull only after the user confirms it in a dialog.
+- Push forces only with `--force-with-lease`. Merge and rebase never autostash. Pull and branch switch stash only after the user confirms it in a dialog.
+
+## Working in this repository
+
+- Do not delete, revert or stash anything you were not asked to. If a message could mean keep or delete, ask.
+- To compare with the old code, use a separate worktree; do not `git checkout` or stash the working one.
+- Measure a performance change before and after (`cargo bench -p keel-git`, `docs/PERFORMANCE.md`).
 
 ## Tests
 
+- A test must never be flaky. Wait for a definite signal; no retries, sleeps or timing assumptions to make it pass.
+- Blocking work in `keel-app` starts with `worker::spawn` or `cx.background_spawn`, not a bare thread, so tests can wait for it. UI tests delete temporary folders with `remove_when_idle`.
+- Tests hold the number of git processes (`crates/keel-git/tests/processes.rs`); keep them covering what you change.
 - Git behaviour is tested against real temporary repositories, isolated from the user's git config (`crates/keel-git/tests/common/mod.rs`). UI tests in `keel-app` use `gpui-kit`'s `test-support`.
