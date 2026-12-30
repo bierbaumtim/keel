@@ -236,19 +236,24 @@ impl crate::Git {
         command.extend(revision.map(OsString::from));
         command.push("--".into());
         command.push(path.into());
+        let before_end = command.len() - 2 - usize::from(revision.is_some());
         let read = |command: &[OsString]| {
             self.guarded(repo, command, None)
                 .map_err(|error| error.to_string())
         };
         if repo.join(IGNORED_REVS).is_file() {
             let mut ignoring = command.clone();
-            let at = ignoring.len() - 2 - usize::from(revision.is_some());
-            ignoring.insert(at, format!("--ignore-revs-file={IGNORED_REVS}").into());
+            ignoring.insert(
+                before_end,
+                format!("--ignore-revs-file={IGNORED_REVS}").into(),
+            );
             let output = read(&ignoring)?;
             // A broken list must not take blame away: go on without it.
             if output.success {
                 return Ok((parse_blame(&output.stdout), true));
             }
+            // Newer git reads the list by itself; an empty name clears that.
+            command.insert(before_end, "--ignore-revs-file=".into());
         }
         let output = read(&command)?;
         if !output.success {
