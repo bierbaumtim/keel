@@ -245,6 +245,10 @@ impl Keel {
         }
         self.across.commits_generation += 1;
         let generation = self.across.commits_generation;
+        #[allow(
+            clippy::indexing_slicing,
+            reason = "`period` is only set by the tabs made from `PERIODS`"
+        )]
         let days = PERIODS[self.across.period];
         let paths = self.all_repos();
         self.across.commits_left = paths.len();

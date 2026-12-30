@@ -287,10 +287,17 @@ impl RepoView {
     /// Newest first.
     pub(in crate::view::repo) fn sorted_tags(&self) -> Vec<&Reference> {
         let refs = self.refs();
-        self.tag_order().into_iter().map(|at| &refs[at]).collect()
+        self.tag_order()
+            .into_iter()
+            .filter_map(|at| refs.get(at))
+            .collect()
     }
 
     /// Where the tags stand in [`RepoView::refs`], newest first.
+    #[allow(
+        clippy::indexing_slicing,
+        reason = "every index is from `0..refs.len()`"
+    )]
     fn tag_order(&self) -> Vec<usize> {
         let refs = self.refs();
         let mut order: Vec<usize> = (0..refs.len())

@@ -1,5 +1,7 @@
 //! Reading a repository does not run what its config names.
 
+#![allow(clippy::unwrap_used, reason = "test code")]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

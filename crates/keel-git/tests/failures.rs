@@ -1,5 +1,7 @@
 //! What must survive when an operation cannot go through.
 
+#![allow(clippy::unwrap_used, reason = "test code")]
+
 use std::fs;
 use std::path::Path;
 

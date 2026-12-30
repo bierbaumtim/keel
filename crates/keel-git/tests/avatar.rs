@@ -1,5 +1,7 @@
 //! Which service is asked about a repository, and with what. The
 //! CLIs are stand-ins that write down how they were called.
+
+#![allow(clippy::unwrap_used, reason = "test code")]
 #![cfg(unix)]
 
 mod common;

@@ -127,8 +127,12 @@ impl Dotnet {
         }
         keel_process::isolate(&mut command);
         let mut child = command.spawn()?;
-        stream(child.stdout.take().expect("piped"), output.clone());
-        stream(child.stderr.take().expect("piped"), output);
+        if let Some(pipe) = child.stdout.take() {
+            stream(pipe, output.clone());
+        }
+        if let Some(pipe) = child.stderr.take() {
+            stream(pipe, output);
+        }
         Ok(Task {
             child,
             grace: self.grace,
@@ -220,13 +224,13 @@ fn stream(pipe: impl Read + Send + 'static, output: Sender<String>) {
         let mut pipe = BufReader::new(pipe);
         let mut line = Vec::new();
         while let Ok(chunk @ [_, ..]) = pipe.fill_buf() {
-            let end = chunk.iter().position(|&byte| byte == b'\n');
-            let part = &chunk[..end.unwrap_or(chunk.len())];
+            let part = chunk.split(|&byte| byte == b'\n').next().unwrap_or(chunk);
+            let ended = part.len() < chunk.len();
             let room = MAX_LINE.saturating_sub(line.len());
-            line.extend_from_slice(&part[..part.len().min(room)]);
-            let used = part.len() + usize::from(end.is_some());
+            line.extend(part.iter().take(room));
+            let used = part.len() + usize::from(ended);
             pipe.consume(used);
-            if end.is_some() && !send(&mut line, &output) {
+            if ended && !send(&mut line, &output) {
                 return;
             }
         }

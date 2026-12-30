@@ -1,7 +1,7 @@
 use std::io::{self, Read, Write};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -38,8 +38,8 @@ pub(crate) fn run(
         thread::spawn(move || stdin.write_all(&input));
     }
     let (done, finished) = mpsc::channel();
-    let stdout = drain(child.stdout.take().expect("piped"), done.clone());
-    let stderr = drain(child.stderr.take().expect("piped"), done);
+    let stdout = drain(child.stdout.take(), done.clone());
+    let stderr = drain(child.stderr.take(), done);
 
     let started = Instant::now();
     let mut deadline = started + timeout;
@@ -68,7 +68,9 @@ pub(crate) fn run(
         let _ = finished.recv_timeout(grace.saturating_duration_since(Instant::now()));
     }
 
-    let take = |buffer: Arc<Mutex<Vec<u8>>>| std::mem::take(&mut *buffer.lock().unwrap());
+    let take = |buffer: Arc<Mutex<Vec<u8>>>| {
+        std::mem::take(&mut *buffer.lock().unwrap_or_else(PoisonError::into_inner))
+    };
     Ok(Finished {
         status,
         stdout: take(stdout),
@@ -76,13 +78,17 @@ pub(crate) fn run(
     })
 }
 
-fn drain(mut pipe: impl Read + Send + 'static, done: mpsc::Sender<()>) -> Arc<Mutex<Vec<u8>>> {
+fn drain(pipe: Option<impl Read + Send + 'static>, done: mpsc::Sender<()>) -> Arc<Mutex<Vec<u8>>> {
     let buffer = Arc::new(Mutex::new(Vec::new()));
     let sink = buffer.clone();
     thread::spawn(move || {
-        let mut chunk = [0; 8192];
-        while let Ok(read @ 1..) = pipe.read(&mut chunk) {
-            sink.lock().unwrap().extend_from_slice(&chunk[..read]);
+        if let Some(mut pipe) = pipe {
+            let mut chunk = [0; 8192];
+            while let Ok(read @ 1..) = pipe.read(&mut chunk) {
+                sink.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .extend(chunk.iter().take(read));
+            }
         }
         let _ = done.send(());
     });

@@ -355,9 +355,9 @@ fn literal(name: &str) -> String {
 /// `path NUL line NUL text LF`, as `grep -z -n` writes it.
 fn parse_grep(mut output: &[u8]) -> Vec<Match> {
     let mut until = |end: u8| {
-        let at = output.iter().position(|&byte| byte == end)?;
-        let (part, rest) = (&output[..at], &output[at + 1..]);
-        output = rest;
+        let mut parts = output.splitn(2, |&byte| byte == end);
+        let part = parts.next()?;
+        output = parts.next()?;
         Some(part)
     };
     let mut matches = Vec::new();

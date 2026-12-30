@@ -810,19 +810,23 @@ impl Keel {
             }
             self.plugin_send(id, ToPlugin::Show { page: page.into() }, cx);
         }
-        Ok(self.plugins[id].surfaces[page].0.clone())
+        self.plugins
+            .get(id)
+            .and_then(|loaded| loaded.surfaces.get(page))
+            .map(|shown| shown.0.clone())
+            .ok_or_else(|| waiting(t!("plugin_starting"), cx).into_any_element())
     }
 
     /// What running plugins add to the overview: the plugin, the side and its
     /// label (with the plugin's name if the setting asks for it).
     pub(super) fn plugin_sides(&self) -> Vec<(String, Item, String)> {
         let named = self.config.overview_plugin_label == Some(true);
-        let mut ids: Vec<&String> = self.plugins.keys().collect();
-        ids.sort();
-        ids.into_iter()
-            .filter(|id| self.plugins[*id].process.is_some())
-            .flat_map(|id| {
-                let loaded = &self.plugins[id];
+        let mut plugins: Vec<_> = self.plugins.iter().collect();
+        plugins.sort_by_key(|(id, _)| *id);
+        plugins
+            .into_iter()
+            .filter(|(_, loaded)| loaded.process.is_some())
+            .flat_map(|(id, loaded)| {
                 loaded.overview.iter().map(move |side| {
                     let mut label = match &side.detail {
                         Some(detail) => format!("{} · {detail}", side.title),

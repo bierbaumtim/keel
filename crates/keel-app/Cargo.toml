@@ -40,3 +40,6 @@ winresource = "0.1"
 [dev-dependencies]
 keel-plugin-sdk = { path = "../keel-plugin-sdk" }
 gpui-kit = { version = "=1.1.0", features = ["test-support"] }
+
+[lints]
+workspace = true

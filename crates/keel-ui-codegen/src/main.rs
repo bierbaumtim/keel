@@ -48,11 +48,14 @@ fn run(accept: bool) -> Result<(), String> {
     write(&list, &scan::list(&found.components, &version))?;
     write(&properties, &after)?;
     write(&here.join("report.txt"), &scan::report(&found, &version))?;
-    println!(
-        "{} components, {} left out; see report.txt",
-        found.components.len(),
-        found.skipped.len()
-    );
+    #[allow(clippy::print_stdout, reason = "the output of a command line tool")]
+    {
+        println!(
+            "{} components, {} left out; see report.txt",
+            found.components.len(),
+            found.skipped.len()
+        );
+    }
     Ok(())
 }
 
@@ -69,8 +72,9 @@ fn library(here: &Path) -> Result<(PathBuf, String), String> {
         .map_err(|error| error.to_string())?;
     let metadata: serde_json::Value =
         serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
-    let package = metadata["packages"]
-        .as_array()
+    let package = metadata
+        .get("packages")
+        .and_then(serde_json::Value::as_array)
         .into_iter()
         .flatten()
         .find(|package| package["name"] == "gpui-component")

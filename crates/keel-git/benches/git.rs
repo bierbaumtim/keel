@@ -6,7 +6,15 @@
 //! `KEEL_BENCH_REPOS`, a file with one path per line, adds the overview of real
 //! repositories, which are only read.
 
-#[allow(dead_code)]
+#![allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::print_stdout,
+    clippy::unwrap_used,
+    reason = "test code"
+)]
+
+#[allow(dead_code, reason = "not every helper is used by the benchmarks")]
 #[path = "../tests/common/mod.rs"]
 mod common;
 

@@ -122,6 +122,10 @@ fn date(value: Option<&str>) -> Option<jiff::civil::Date> {
 
 impl Surface {
     /// The state of an element, made when it is new or `key` differs.
+    #[allow(
+        clippy::expect_used,
+        reason = "the entry is put there right above, with this type"
+    )]
     fn held<T: 'static>(
         &mut self,
         node: &Node,
@@ -176,7 +180,7 @@ impl Surface {
             node.props.get("step"),
         ]);
         let id = node.id.clone();
-        self.held(node, key, window, cx, |window, cx| {
+        let field = self.held(node, key, window, cx, |window, cx| {
             let state = cx.new(|cx| build(window, cx));
             let changes = cx.subscribe_in(
                 &state,
@@ -194,6 +198,7 @@ impl Surface {
                 _changes: changes,
             }
         });
+        let shown = field.state.clone();
         if let Some(value) = self.changed(node, "value")
             && let Some(value) = value.as_str().map(str::to_owned)
             && let Some(field) = self.field_of::<M>(&node.id)
@@ -207,10 +212,7 @@ impl Surface {
                 }
             }
         }
-        match self.field_of::<M>(&node.id) {
-            Some(field) => field.state.clone(),
-            None => unreachable!("made above"),
-        }
+        shown
     }
 
     pub(super) fn field_of<M: InputModeKind>(&mut self, id: &str) -> Option<&mut Field<M>> {
@@ -847,6 +849,10 @@ impl Surface {
                         item
                     })
                     .collect();
+                #[allow(
+                    clippy::expect_used,
+                    reason = "a key twice is a bug of the plugin, which has no way to be reported"
+                )]
                 let state = cx
                     .new(|cx| QuestionnaireState::new(items, cx).expect("every key is there once"));
                 let events = cx.subscribe(&state, move |_, _, event: &QuestionnaireEvent, cx| {
@@ -941,8 +947,9 @@ impl Entries {
         let query = self.query.to_lowercase();
         self.shown = (0..self.all.len())
             .filter(|&at| {
-                let (_, title, detail) = &self.all[at];
-                title.to_lowercase().contains(&query) || detail.to_lowercase().contains(&query)
+                self.all.get(at).is_some_and(|(_, title, detail)| {
+                    title.to_lowercase().contains(&query) || detail.to_lowercase().contains(&query)
+                })
             })
             .collect();
     }

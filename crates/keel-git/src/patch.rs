@@ -52,8 +52,10 @@ fn split(patch: &[u8]) -> (Vec<&[u8]>, Vec<Body<'_>>) {
 
 /// `@@ -12,3 +14,5 @@` gives (12, 14).
 fn starts(line: &[u8]) -> Option<(u32, u32)> {
-    let text = std::str::from_utf8(line.get(..line.len().min(64))?)
-        .map_or_else(|e| std::str::from_utf8(&line[..e.valid_up_to()]).ok(), Some)?;
+    let text = std::str::from_utf8(line.get(..line.len().min(64))?).map_or_else(
+        |e| std::str::from_utf8(line.get(..e.valid_up_to())?).ok(),
+        Some,
+    )?;
     let mut parts = text.strip_prefix("@@ -")?.split(' ');
     let number = |part: &str| part.split(',').next()?.parse().ok();
     Some((
@@ -132,7 +134,8 @@ pub fn lines_between(patch: &[u8], from: Line, to: Line) -> Vec<Line> {
             let (Some(a), Some(b)) = (find(from), find(to)) else {
                 return Vec::new();
             };
-            body[a.min(b)..=a.max(b)]
+            body.get(a.min(b)..=a.max(b))
+                .unwrap_or_default()
                 .iter()
                 .filter_map(|line| line.0)
                 .collect()
@@ -163,8 +166,8 @@ pub fn select(patch: &[u8], reverse: bool, selected: impl Fn(Line) -> bool) -> O
         Some(new) => {
             // `b/path`, or `"b/path"` with quotes.
             let mut old = new.to_vec();
-            if let Some(side) = old.iter().position(|&byte| byte == b'b') {
-                old[side] = b'a';
+            if let Some(side) = old.iter_mut().find(|byte| **byte == b'b') {
+                *side = b'a';
             }
             let trimmed = |path: &[u8]| path.strip_suffix(b"\t").unwrap_or(path).to_vec();
             push(
@@ -258,6 +261,10 @@ pub fn select(patch: &[u8], reverse: bool, selected: impl Fn(Line) -> bool) -> O
 
 /// `\ No newline` may only stand at the end of a side. A selection can leave
 /// more lines after such a line; it then has to get its line break.
+#[allow(
+    clippy::indexing_slicing,
+    reason = "`index < len` in the loop, and every line starts with its marker"
+)]
 fn keep_line_ends(lines: &mut Vec<(Vec<u8>, bool)>) {
     let mut index = 0;
     while index < lines.len() {

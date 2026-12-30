@@ -526,7 +526,7 @@ pub fn plan(room: f32, gap: f32, widths: &[f32], search: bool, expanded: bool) -
     let left = room - if search { SEARCH_BUTTON + gap } else { 0. };
     let fits = |n: usize| {
         let more = if n < count { MORE + gap } else { 0. };
-        widths[..n].iter().sum::<f32>() + gaps(n) + more <= left
+        widths.iter().take(n).sum::<f32>() + gaps(n) + more <= left
     };
     let shown = (0..=count).rev().find(|&n| fits(n)).unwrap_or(0);
     Plan {
@@ -548,7 +548,9 @@ fn keep_text(
     let mut kept = forms.len();
     loop {
         for (n, (at, text, icon)) in forms.iter().enumerate() {
-            widths[*at] = if n < kept { *text } else { *icon };
+            if let Some(width) = widths.get_mut(*at) {
+                *width = if n < kept { *text } else { *icon };
+            }
         }
         let plan = plan(room, gap, widths, search, false);
         if kept == 0 || (plan.shown == widths.len() && plan.search != Mode::Button) {

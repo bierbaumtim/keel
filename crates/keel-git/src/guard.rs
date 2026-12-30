@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
 use crate::runner::{Git, GitError, GitOutput};
@@ -71,7 +71,11 @@ impl Git {
         // Taken before reading: a change meanwhile is then read the next time.
         let stamp = index_stamp(dir);
         if let Some(stamp) = &stamp
-            && let Some((read, paths)) = self.gitlinks.lock().unwrap().get(dir)
+            && let Some((read, paths)) = self
+                .gitlinks
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(dir)
             && read == stamp
         {
             return Ok(paths.clone());
@@ -89,7 +93,7 @@ impl Git {
         if let Some(stamp) = stamp
             && index.success
         {
-            let mut known = self.gitlinks.lock().unwrap();
+            let mut known = self.gitlinks.lock().unwrap_or_else(PoisonError::into_inner);
             known.insert(dir.to_owned(), (stamp, paths.clone()));
         }
         Ok(paths)

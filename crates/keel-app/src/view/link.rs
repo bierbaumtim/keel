@@ -14,8 +14,8 @@ use super::modal::{action, frame};
 
 /// A bulk action that waits to be confirmed.
 pub(super) struct Confirm {
-    action: Action,
-    repos: Vec<PathBuf>,
+    pub(super) action: Action,
+    pub(super) repos: Vec<PathBuf>,
     /// Running servers from these repositories.
     pub(super) servers: usize,
 }
@@ -23,10 +23,13 @@ pub(super) struct Confirm {
 impl Keel {
     /// The listed repository `project` lies in: the nearest, so that a
     /// worktree or nested repository wins over the one around it.
-    fn repo_of(&self, project: &Path) -> Option<usize> {
-        (0..self.rows.len())
-            .filter(|&index| project.starts_with(&self.rows[index].entry.path))
-            .max_by_key(|&index| self.rows[index].entry.path.components().count())
+    pub(super) fn repo_of(&self, project: &Path) -> Option<usize> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| project.starts_with(&row.entry.path))
+            .max_by_key(|(_, row)| row.entry.path.components().count())
+            .map(|(index, _)| index)
     }
 
     /// Like [`Keel::run`] for several repositories, but asks first if a pull or
@@ -55,7 +58,8 @@ impl Keel {
         }
         let repos = targets
             .iter()
-            .map(|&index| self.rows[index].entry.path.clone())
+            .filter_map(|&index| self.rows.get(index))
+            .map(|row| row.entry.path.clone())
             .collect();
         self.confirm = Some(Confirm {
             action,
@@ -65,13 +69,17 @@ impl Keel {
         cx.notify();
     }
 
-    fn confirmed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn confirmed(&mut self, cx: &mut Context<Self>) {
         let Some(confirm) = self.confirm.take() else {
             return;
         };
         // The list may have changed while the question was open.
-        let targets = (0..self.rows.len())
-            .filter(|&index| confirm.repos.contains(&self.rows[index].entry.path))
+        let targets = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| confirm.repos.contains(&row.entry.path))
+            .map(|(index, _)| index)
             .collect();
         self.run(confirm.action, targets, true, cx);
         cx.notify();

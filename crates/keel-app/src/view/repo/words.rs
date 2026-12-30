@@ -22,7 +22,7 @@ fn is_word(c: char) -> bool {
 fn complete(text: &str, offset: usize) -> (usize, Vec<&str>) {
     let before = text.get(..offset).unwrap_or_default();
     let start = before.trim_end_matches(is_word).len();
-    let typed = &before[start..];
+    let typed = before.get(start..).unwrap_or_default();
     if typed.is_empty() {
         return (start, Vec::new());
     }

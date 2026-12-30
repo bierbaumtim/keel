@@ -382,7 +382,8 @@ impl Git {
             return Ok(finish(output));
         }
         // A stash only helps where a changed file differs over there.
-        let target = if local { branch } else { args[args.len() - 1] };
+        // The branch, or the remote's branch that `--track` names.
+        let target = args.last().copied().unwrap_or(branch);
         let differs = self.changed_names(repo, &["HEAD", target])?;
         let in_the_way: Vec<PathBuf> = self
             .changed_names(repo, &["HEAD"])?

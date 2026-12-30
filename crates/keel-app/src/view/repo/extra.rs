@@ -352,7 +352,10 @@ impl RepoView {
                     .filter_map(|index| Some((index, lines.get(index)?)))
                     .map(|(index, line)| {
                         // Named once at the top of a block of the same commit.
-                        let first = index == 0 || lines[index - 1].oid != line.oid;
+                        let first = index
+                            .checked_sub(1)
+                            .and_then(|before| lines.get(before))
+                            .is_none_or(|before| before.oid != line.oid);
                         let origin = match (&line.oid, first) {
                             (_, false) => String::new(),
                             (None, true) => t!("not_committed").into(),

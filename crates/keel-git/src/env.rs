@@ -42,15 +42,16 @@ mod unix {
                 .windows(MARKER.len())
                 .position(|window| window == MARKER.as_bytes())
         };
-        let start = find(output)? + MARKER.len();
-        let block = &output[start..start + find(&output[start..])?];
+        let rest = output.get(find(output)? + MARKER.len()..)?;
+        let block = rest.get(..find(rest)?)?;
         let vars: Vec<_> = block
             .split(|&byte| byte == 0)
             .filter_map(|entry| {
-                let eq = entry.iter().position(|&byte| byte == b'=')?;
+                let mut parts = entry.splitn(2, |&byte| byte == b'=');
+                let (name, value) = (parts.next()?, parts.next()?);
                 Some((
-                    OsString::from_vec(entry[..eq].to_vec()),
-                    OsString::from_vec(entry[eq + 1..].to_vec()),
+                    OsString::from_vec(name.to_vec()),
+                    OsString::from_vec(value.to_vec()),
                 ))
             })
             .collect();
@@ -63,10 +64,12 @@ mod unix {
 
         #[test]
         fn ignores_shell_noise_and_keeps_multiline_values() {
-            let output = format!("motd\n{MARKER}PATH=/a:/b\0X=1=2\nnext\0{MARKER}bye");
+            let output = format!("motd\n{MARKER}PATH=/a:/b\0X=1=2\nnext\0no-value\0{MARKER}bye");
             let vars = parse(output.as_bytes()).unwrap();
             assert_eq!(vars[0], ("PATH".into(), "/a:/b".into()));
             assert_eq!(vars[1], ("X".into(), "1=2\nnext".into()));
+            // What is not `name=value` is left out.
+            assert_eq!(vars.len(), 2);
             assert!(parse(b"no markers").is_none());
         }
 

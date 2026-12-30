@@ -1,4 +1,4 @@
-fn main() {
+fn main() -> Result<(), String> {
     // build.rs runs on the host; only a Windows host has the resource compiler winresource needs.
     #[cfg(windows)]
     if std::env::var_os("CARGO_CFG_WINDOWS").is_some() {
@@ -9,6 +9,9 @@ fn main() {
             // GPUI loads the window and taskbar icon by the ID 1.
             .set_icon_with_id("../../assets/keel.ico", "1")
             .compile()
-            .expect("the Windows resource compiler must embed the icon and version information");
+            .map_err(|error| {
+                format!("the Windows resource compiler must embed the icon and version information: {error}")
+            })?;
     }
+    Ok(())
 }

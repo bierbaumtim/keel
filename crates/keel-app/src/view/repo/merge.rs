@@ -84,7 +84,7 @@ fn shown(disk: &[u8], masked: Option<redact::Rule>, current: &str, incoming: &st
         .split_inclusive('\n')
         .map(|whole| {
             let line = whole.trim_end_matches(['\r', '\n']);
-            let end = &whole[line.len()..];
+            let end = whole.get(line.len()..).unwrap_or_default();
             let is = |sign| is_marker(line.as_bytes(), sign);
             if is(b'<') {
                 format!("<<<<<<< {current}{end}")
@@ -809,7 +809,7 @@ impl RepoView {
                                 .rounded_md()
                                 .row_hover(false, cx)
                                 .whitespace_nowrap()
-                                .child(format!("{}  {subject}", &oid[..8.min(oid.len())]))
+                                .child(format!("{}  {subject}", oid.get(..8).unwrap_or(oid)))
                         })
                         .collect::<Vec<_>>();
                     let paths: Vec<&Path> = preview
@@ -836,7 +836,9 @@ impl RepoView {
                                 }
                                 Node::File(index) => index,
                             };
-                            let change = &preview.files[index];
+                            let Some(change) = preview.files.get(index) else {
+                                return div().into_any_element();
+                            };
                             let conflict = preview.conflicts.contains(&change.path);
                             let color = if conflict {
                                 cx.theme().danger

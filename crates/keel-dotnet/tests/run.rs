@@ -1,3 +1,5 @@
+#![allow(clippy::panic, clippy::unwrap_used, reason = "test code")]
+
 use std::fs;
 use std::net::TcpListener;
 use std::path::PathBuf;

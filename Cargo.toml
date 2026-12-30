@@ -23,3 +23,17 @@ strip = "symbols"
 inherits = "release"
 debug = true
 strip = "none"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+print_stdout = "warn"
+expect_used = "warn"
+indexing_slicing = "warn"
+panic = "warn"
+string_slice = "warn"
+todo = "warn"
+unimplemented = "warn"
+unreachable = "warn"
+unwrap_used = "warn"
+allow_attributes_without_reason = "warn"
+undocumented_unsafe_blocks = "warn"

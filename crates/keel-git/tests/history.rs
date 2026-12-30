@@ -1,3 +1,5 @@
+#![allow(clippy::string_slice, reason = "test code")]
+
 use keel_git::{Kind, RefKind, Reset, Search};
 
 mod common;

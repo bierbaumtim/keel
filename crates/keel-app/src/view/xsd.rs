@@ -344,9 +344,9 @@ pub fn merge(old: Schema, new: Schema) -> Schema {
     let mut out = Vec::new();
     let mut next = 0;
     let gone = |old: &mut Vec<Option<Node>>, from: usize, to: usize, out: &mut Schema| {
-        for index in from..to {
-            if !kept.contains(&old_keys[index]) {
-                out.extend(old[index].take().map(|node| all(node, Mark::Removed)));
+        for (node, key) in old.iter_mut().zip(&old_keys).take(to).skip(from) {
+            if !kept.contains(key) {
+                out.extend(node.take().map(|node| all(node, Mark::Removed)));
             }
         }
     };
@@ -354,7 +354,7 @@ pub fn merge(old: Schema, new: Schema) -> Schema {
         let found = at.get(&key).and_then(|&index: &usize| {
             gone(&mut old, next, index, &mut out);
             next = next.max(index + 1);
-            old[index].take()
+            old.get_mut(index)?.take()
         });
         match found {
             Some(before) => {

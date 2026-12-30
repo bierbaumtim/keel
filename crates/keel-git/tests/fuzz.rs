@@ -1,6 +1,8 @@
 //! Random input against real repositories. A failing case is shrunk and its
 //! seed kept in `proptest-regressions`.
 
+#![allow(clippy::unwrap_used, reason = "test code")]
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;

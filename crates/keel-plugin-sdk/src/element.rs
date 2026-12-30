@@ -608,6 +608,7 @@ mod tests {
             .on_hover(|over| if over { "over" } else { "left" })
             .render("~", &mut handlers);
         assert_eq!(node.events, ["on_click", "on_hover"]);
+        #[allow(clippy::indexing_slicing, reason = "a missing handler fails the test")]
         let send = |name: &str, value| handlers[&("~".into(), name.into())](value);
         assert_eq!(send("on_click", Value::Null), Some("clicked"));
         assert_eq!(send("on_hover", true.into()), Some("over"));
