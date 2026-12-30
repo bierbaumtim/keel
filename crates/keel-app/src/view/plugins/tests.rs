@@ -1,8 +1,14 @@
 //! A real plugin process, run by the app: this test binary started again, as
 //! the example plugin of the SDK.
 
-// The tests that start one need a shell script, so their helpers are unused there.
-#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+#![cfg_attr(
+    not(unix),
+    allow(
+        dead_code,
+        unused_imports,
+        reason = "the tests that use them need a unix shell"
+    )
+)]
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};

@@ -410,10 +410,9 @@ fn takes(source: &Source, method: &syn::Signature) -> Vec<(String, &'static str)
 
 /// What a handler receives, if it can be sent.
 fn payload(ty: &str) -> Option<&'static str> {
-    let start = ty.find("Fn(")? + 3;
-    let arguments = &ty[start..start + ty[start..].find(')')?];
+    let (arguments, result) = ty.get(ty.find("Fn(")? + 3..)?.split_once(')')?;
     // A handler with a result is asked a question; Keel cannot wait for it.
-    if ty[start + arguments.len() + 1..].starts_with("->") {
+    if result.starts_with("->") {
         return None;
     }
     let rest = "&mutWindow,&mutApp";
