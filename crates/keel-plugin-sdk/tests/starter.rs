@@ -40,7 +40,7 @@ impl Keel {
             plugin,
             registered: Value::Null,
         };
-        keel.send(json!({"type": "hello", "protocol": "0.1", "language": language}));
+        keel.send(json!({"type": "hello", "protocol": "0.2", "language": language}));
         let register = keel.next("register");
         assert_eq!(register["name"], "Starter");
         assert_eq!(register["pages"][0]["id"], "items");

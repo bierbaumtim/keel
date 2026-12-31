@@ -74,13 +74,16 @@ impl Plugin for Starter {
         "Starter".into()
     }
 
-    fn pages(&self) -> Vec<Item> {
-        vec![Item::new("items", self.tr("Names", "Namen"))]
+    fn language(&mut self, language: &str) {
+        self.german = language.starts_with("de");
+    }
+
+    fn pages(&self) -> Vec<Page> {
+        vec![Page::new("items", self.tr("Names", "Namen"))]
     }
 
     /// The data may be from an older version or damaged: keep what can be read.
-    fn load(&mut self, data: Value, cx: &mut Context<Msg>) {
-        self.german = cx.language().starts_with("de");
+    fn load(&mut self, data: Value, _cx: &mut Context<Msg>) {
         self.names = data
             .as_array()
             .into_iter()

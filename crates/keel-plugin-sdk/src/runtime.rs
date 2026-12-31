@@ -7,7 +7,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
 use keel_plugin_protocol as protocol;
-use keel_plugin_protocol::{DIALOG, FromPlugin, Item, Level, Node, Setting, ToPlugin};
+use keel_plugin_protocol::{
+    Command, Content, DIALOG, Field, FromPlugin, Level, Node, Page, Section, ToPlugin,
+};
 use serde_json::Value;
 
 use crate::element::{Element, Handlers, IntoElement};
@@ -16,28 +18,50 @@ pub trait Plugin {
     /// Cloned into events; `Send` so that other threads can report progress.
     type Msg: Clone + Send + 'static;
 
+    /// Keel's language, such as `de`: said before the plugin is asked what it
+    /// has, and again after a change.
+    fn language(&mut self, _language: &str) {}
+
     fn name(&self) -> String;
 
-    /// Entries of the command center.
-    fn commands(&self) -> Vec<Item> {
+    /// The plugin's own version.
+    fn version(&self) -> String {
+        String::new()
+    }
+
+    // What the plugin has, whatever it holds right now: asked once. What fills
+    // it comes from [`Plugin::content`].
+
+    /// Parts of the sidebar with entries.
+    fn sections(&self) -> Vec<Section> {
         Vec::new()
     }
 
-    /// Entries of the sidebar.
-    fn pages(&self) -> Vec<Item> {
+    /// Pages that are always in the sidebar.
+    fn pages(&self) -> Vec<Page> {
         Vec::new()
     }
 
     /// Sides it adds to the Overview, next to Git. [`Plugin::view`] draws each by
     /// its id, which must not be the id of a page.
-    fn overview(&self) -> Vec<Item> {
+    fn overview(&self) -> Vec<Page> {
         Vec::new()
     }
 
-    /// Settings for Keel's settings page, under the plugin's name; with what they
-    /// are now. [`Plugin::setting`] hears of each change.
-    fn settings(&self) -> Vec<Setting> {
+    /// Settings for Keel's settings page, under the plugin's name.
+    /// [`Plugin::setting`] hears of each change.
+    fn settings(&self) -> Vec<Field> {
         Vec::new()
+    }
+
+    /// Entries of the command center that are always there.
+    fn commands(&self) -> Vec<Command> {
+        Vec::new()
+    }
+
+    /// What changes while the plugin runs; asked after every message.
+    fn content(&self) -> Content {
+        Content::default()
     }
 
     /// The user changed the setting `id` to `value`, a string, a number or a
@@ -52,8 +76,8 @@ pub trait Plugin {
     /// A folder the user chose after [`Context::pick_folder`].
     fn folder(&mut self, _id: &str, _path: PathBuf, _cx: &mut Context<Self::Msg>) {}
 
-    /// The user folded or unfolded a section of the sidebar. Keep it and return it
-    /// from [`Plugin::pages`] with [`Item::section_collapsed`].
+    /// The user folded or unfolded a section of the sidebar. Keep it and say so
+    /// in [`Plugin::content`].
     fn section(&mut self, _section: &str, _collapsed: bool, _cx: &mut Context<Self::Msg>) {}
 
     /// Keel closed the input: stop what runs, then return. Keel waits for this
@@ -96,9 +120,6 @@ impl<M: 'static> Dialog<M> {
         self
     }
 }
-
-/// What was last said in `register`: commands, pages, overview sides, settings.
-type Registered = (Vec<Item>, Vec<Item>, Vec<Item>, Vec<Setting>);
 
 enum Incoming<M> {
     Keel(ToPlugin),
@@ -204,7 +225,8 @@ pub fn run_on<P: Plugin>(
             sender,
             out: Vec::new(),
         },
-        registered: None,
+        ready: false,
+        sent: Content::default(),
         pages: BTreeMap::new(),
         dialog: None,
         dismissed: false,
@@ -244,7 +266,10 @@ struct Runtime<P: Plugin, W> {
     plugin: P,
     writer: W,
     context: Context<P::Msg>,
-    registered: Option<Registered>,
+    /// Keel has said `ready`: content may follow.
+    ready: bool,
+    /// What Keel holds.
+    sent: Content,
     /// The pages shown, with the tree Keel has.
     pages: BTreeMap<String, Option<Node>>,
     dialog: Option<Sent>,
@@ -265,11 +290,13 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                 }
                 Incoming::Own(msg) => self.plugin.update(msg, &mut self.context),
                 Incoming::Keel(ToPlugin::Hello { language, .. }) => {
+                    self.plugin.language(&language);
                     self.context.language = language;
                     self.register()?;
                     continue;
                 }
                 Incoming::Keel(ToPlugin::Ready { data }) => {
+                    self.ready = true;
                     self.plugin.load(data, &mut self.context)
                 }
                 Incoming::Keel(ToPlugin::Command { command }) => {
@@ -304,14 +331,8 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
             for message in std::mem::take(&mut self.context.out) {
                 self.send(&message)?;
             }
-            let now = (
-                self.plugin.commands(),
-                self.plugin.pages(),
-                self.plugin.overview(),
-                self.plugin.settings(),
-            );
-            if self.registered.as_ref() != Some(&now) {
-                self.register()?;
+            if self.ready {
+                self.update_content()?;
             }
             self.draw_pages()?;
             self.draw_dialog(confirmed)?;
@@ -338,26 +359,33 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
     }
 
     fn register(&mut self) -> io::Result<()> {
-        let (commands, pages, overview, settings) = (
-            self.plugin.commands(),
-            self.plugin.pages(),
-            self.plugin.overview(),
-            self.plugin.settings(),
-        );
-        self.registered = Some((
-            commands.clone(),
-            pages.clone(),
-            overview.clone(),
-            settings.clone(),
-        ));
-        self.send(&FromPlugin::Register {
+        let message = FromPlugin::Register {
             protocol: protocol::VERSION.into(),
             name: self.plugin.name(),
-            commands,
-            pages,
-            overview,
-            settings,
-        })
+            version: self.plugin.version(),
+            sections: self.plugin.sections(),
+            pages: self.plugin.pages(),
+            overview: self.plugin.overview(),
+            settings: self.plugin.settings(),
+            commands: self.plugin.commands(),
+        };
+        self.send(&message)
+    }
+
+    fn update_content(&mut self) -> io::Result<()> {
+        let now = self.plugin.content();
+        let changed = Content {
+            sections: changed(&self.sent.sections, &now.sections),
+            marks: changed(&self.sent.marks, &now.marks),
+            settings: changed(&self.sent.settings, &now.settings),
+            commands: (now.commands != self.sent.commands)
+                .then(|| now.commands.clone().unwrap_or_default()),
+        };
+        if changed != Content::default() {
+            self.send(&FromPlugin::Update(changed))?;
+            self.sent = now;
+        }
+        Ok(())
     }
 
     fn send(&mut self, message: &FromPlugin) -> io::Result<()> {
@@ -435,5 +463,95 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
             });
         }
         Ok(())
+    }
+}
+
+/// The parts that differ from what was sent. One that is gone is sent empty, so
+/// that Keel does not go on showing it.
+fn changed<T: Clone + Default + PartialEq>(
+    sent: &BTreeMap<String, T>,
+    now: &BTreeMap<String, T>,
+) -> BTreeMap<String, T> {
+    let gone = sent.keys().filter(|key| !now.contains_key(*key));
+    now.iter()
+        .filter(|(key, value)| sent.get(*key) != Some(value))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .chain(gone.map(|key| (key.clone(), T::default())))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::BufReader;
+
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::element::text;
+
+    #[derive(Default)]
+    struct Listed {
+        name: String,
+    }
+
+    impl Plugin for Listed {
+        type Msg = ();
+
+        fn name(&self) -> String {
+            "Listed".into()
+        }
+
+        fn sections(&self) -> Vec<Section> {
+            vec![Section::new("s", "S"), Section::new("fixed", "Fixed")]
+        }
+
+        fn content(&self) -> Content {
+            let entries = |title: &str| protocol::SectionContent {
+                collapsed: false,
+                entries: vec![protocol::Entry::new("e", title)],
+            };
+            let mut content = Content::default();
+            content.sections.insert("s".into(), entries(&self.name));
+            content.sections.insert("fixed".into(), entries("same"));
+            content
+        }
+
+        fn load(&mut self, data: Value, _cx: &mut Context<()>) {
+            self.name = data.as_str().unwrap_or_default().into();
+        }
+
+        fn command(&mut self, command: &str, _cx: &mut Context<()>) {
+            self.name = command.into();
+        }
+
+        fn update(&mut self, _msg: (), _cx: &mut Context<()>) {}
+
+        fn view(&self, _page: &str) -> Element<()> {
+            text("")
+        }
+    }
+
+    #[test]
+    fn registers_once_and_updates_what_changed() {
+        let script = [
+            json!({"type": "hello", "protocol": "0.2", "language": "en"}),
+            json!({"type": "ready", "data": "first"}),
+            json!({"type": "command", "command": "second"}),
+            json!({"type": "command", "command": "second"}),
+        ];
+        let input: String = script.iter().map(|line| format!("{line}\n")).collect();
+        let (output, writer) = io::pipe().unwrap();
+        run_on(Listed::default(), io::Cursor::new(input), writer).unwrap();
+        let said: Vec<Value> = BufReader::new(output)
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        let kinds: Vec<&str> = said.iter().map(|m| m["type"].as_str().unwrap()).collect();
+        assert_eq!(kinds, ["register", "update", "update"]);
+        assert!(!said[0].to_string().contains("\"entries\""), "{}", said[0]);
+        assert_eq!(said[1]["sections"]["s"]["entries"][0]["title"], "first");
+        assert_eq!(said[1]["sections"]["fixed"]["entries"][0]["title"], "same");
+        assert_eq!(said[2]["sections"]["s"]["entries"][0]["title"], "second");
+        assert_eq!(said[2]["sections"].as_object().unwrap().len(), 1);
     }
 }

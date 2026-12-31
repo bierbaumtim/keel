@@ -13,7 +13,10 @@
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};
 use keel_git::Git;
-use keel_plugin_protocol::{DIALOG, Node};
+use keel_plugin_protocol::{
+    Command, Content, DIALOG, Entry, Field, FieldKind, FromPlugin, Level, Node, Page, Section,
+    SectionContent, VERSION,
+};
 use serde_json::{Value, json};
 
 use super::demo;
@@ -444,7 +447,8 @@ async fn lists_pages_by_section_and_asks_before_quitting(cx: &mut TestAppContext
     // Ends when its input does, as a plugin that stops what it runs does.
     script(
         &program,
-        r#"echo '{"type":"register","protocol":"0.1","name":"Servers","pages":[{"id":"s:a","title":"A","section":".NET","section_icon":"square-terminal","tone":"good","detail":":5000","action":{"icon":"square","label":"Stop","command":"stop:a"}},{"id":"plain","title":"Plain"}]}'
+        r#"echo '{"type":"register","protocol":"0.2","name":"Servers","sections":[{"id":"net","title":".NET","icon":"square-terminal"}],"pages":[{"id":"plain","title":"Plain"}]}'
+echo '{"type":"update","sections":{"net":{"entries":[{"id":"s:a","title":"A","tone":"good","detail":":5000","action":{"icon":"square","label":"Stop","command":"stop:a"}}]}}}'
 echo '{"type":"busy","count":1,"paths":["/r/a/a.csproj"],"message":"1 server runs"}'
 echo '{"type":"open_url","url":"file:///etc/passwd"}'
 cat > /dev/null"#,
@@ -469,9 +473,9 @@ cat > /dev/null"#,
         assert_eq!(sections[0].name, ".NET");
         assert_eq!(sections[0].icon.as_deref(), Some("square-terminal"));
         assert_eq!(keel.busy_messages(), ["1 server runs"]);
-        let (item, _, plugin) = &sections[0].pages[0];
+        let (item, _) = &sections[0].pages[0];
         assert_eq!(
-            (item.detail.as_deref(), plugin.as_str()),
+            (item.detail.as_deref(), sections[0].plugin.as_str()),
             (Some(":5000"), "servers")
         );
         assert_eq!(
@@ -743,7 +747,7 @@ async fn draws_every_component(cx: &mut TestAppContext) {
 /// An old plugin's properties must still mean something here, not only parse.
 #[test]
 fn old_messages_name_only_properties_that_exist() {
-    use keel_plugin_protocol::{FromPlugin, Patch};
+    use keel_plugin_protocol::Patch;
 
     let messages = [
         include_str!("../../../../keel-plugin-protocol/tests/1.0-from-plugin.jsonl"),
@@ -806,34 +810,147 @@ fn check(node: &Node) {
     node.children.iter().for_each(check);
 }
 
-#[gpui_kit::test]
-async fn limits_what_a_plugin_can_flood_or_take(cx: &mut TestAppContext) {
-    use keel_plugin_protocol::{FromPlugin, Item, Level, VERSION};
+/// What a plugin that has nothing but these registers.
+fn registering(
+    pages: Vec<Page>,
+    overview: Vec<Page>,
+    settings: Vec<Field>,
+    commands: Vec<Command>,
+) -> FromPlugin {
+    FromPlugin::Register {
+        protocol: VERSION.into(),
+        name: "X".into(),
+        version: String::new(),
+        sections: vec![Section::new("s", "S")],
+        pages,
+        overview,
+        settings,
+        commands,
+    }
+}
 
-    let root = std::env::temp_dir().join(format!("keel plugin flood {}", std::process::id()));
+/// The content of the one section: an entry `e` with this title.
+fn titled(title: &str) -> FromPlugin {
+    let mut content = Content::default();
+    let section = SectionContent {
+        collapsed: false,
+        entries: vec![Entry::new("e", title)],
+    };
+    content.sections.insert("s".into(), section);
+    FromPlugin::Update(content)
+}
+
+/// A window with a plugin `x` that has no process, for feeding it messages.
+async fn fed(cx: &mut TestAppContext, name: &str) -> (std::path::PathBuf, Entity<Keel>) {
+    let root = std::env::temp_dir().join(format!("keel plugin {name} {}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    let config = root.join("config.toml");
-    let (_, view) = open(cx, config.clone()).await;
-    view.update(cx, |keel, cx| {
+    let (_, view) = open(cx, root.join("config.toml")).await;
+    view.update(cx, |keel, _| {
         keel.plugins.insert("x".into(), super::Loaded::default());
-        let register = |keys: &str| FromPlugin::Register {
-            protocol: VERSION.into(),
-            name: "X".into(),
-            commands: vec![Item::new("c", "C").shortcut(keys)],
-            pages: Vec::new(),
-            overview: Vec::new(),
-            settings: Vec::new(),
-        };
+    });
+    (root, view)
+}
+
+fn listed(keel: &Keel) -> Vec<String> {
+    let (_, sections) = keel.plugin_sidebar();
+    let entries = sections.iter().flat_map(|section| &section.pages);
+    entries.map(|(entry, _)| entry.title.clone()).collect()
+}
+
+#[gpui_kit::test]
+async fn ignores_a_second_register_and_messages_before_the_first(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "once").await;
+    view.update(cx, |keel, cx| {
         let before = keel.toasts.len();
-        // Keys of Keel's own: dropped, and said once, however often it registers.
-        keel.plugin_message("x", register("secondary-c"), cx);
-        keel.plugin_message("x", register("secondary-c"), cx);
-        assert_eq!(keel.plugins["x"].commands[0].shortcut, None);
+        let notify = FromPlugin::Notify {
+            level: Level::Info,
+            text: "early".into(),
+        };
+        keel.plugin_message("x", notify, cx);
+        keel.plugin_message("x", titled("early"), cx);
+        assert_eq!(keel.toasts.len(), before);
+        let register = |pages| registering(pages, Vec::new(), Vec::new(), Vec::new());
+        keel.plugin_message("x", register(vec![Page::new("a", "A")]), cx);
+        keel.plugin_message("x", register(vec![Page::new("b", "B")]), cx);
+        let titles: Vec<_> = keel.plugin_pages().into_iter().map(|(t, _)| t).collect();
+        assert_eq!(titles, ["A"]);
+    });
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
+async fn shows_entries_from_updates_at_most_every_100_ms(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "rate").await;
+    view.update(cx, |keel, cx| {
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        keel.plugin_message("x", register, cx);
+        keel.plugin_message("x", titled("first"), cx);
+        keel.plugin_message("x", titled("second"), cx);
+        keel.plugin_message("x", titled("third"), cx);
+        assert_eq!(listed(keel), ["first"]);
+    });
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    cx.run_until_parked();
+    view.read_with(cx, |keel, _| assert_eq!(listed(keel), ["third"]));
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
+async fn rejects_what_was_not_registered(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "undeclared").await;
+    view.update(cx, |keel, cx| {
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        keel.plugin_message("x", register, cx);
+        let before = keel.toasts.len();
+        let mut content = Content::default();
+        content
+            .sections
+            .insert("nope".into(), SectionContent::default());
+        keel.plugin_message("x", FromPlugin::Update(content), cx);
         assert_eq!(keel.toasts.len(), before + 1);
-        // Free keys stay.
-        keel.plugin_message("x", register("secondary-shift-u"), cx);
-        assert!(keel.plugins["x"].commands[0].shortcut.is_some());
+        assert!(listed(keel).is_empty());
+    });
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
+async fn refuses_a_0_1_plugin(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "old").await;
+    view.update(cx, |keel, cx| {
+        let old = r#"{"type":"register","protocol":"0.1","name":"Old"}"#;
+        keel.plugin_message("x", serde_json::from_str(old).unwrap(), cx);
+        let error = keel.plugins["x"].error.clone().unwrap_or_default();
+        assert!(error.contains("0.1") && error.contains(VERSION), "{error}");
+        assert!(keel.plugin_pages().is_empty());
+    });
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
+async fn limits_what_a_plugin_can_flood_or_take(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "flood").await;
+    let config = root.join("config.toml");
+    view.update(cx, |keel, cx| {
+        let before = keel.toasts.len();
+        // Keys of Keel's own: dropped, and said once, however often they come.
+        let taken = Command::new("c", "C").shortcut("secondary-c");
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), vec![taken.clone()]);
+        keel.plugin_message("x", register, cx);
+        assert_eq!(keel.plugins["x"].commands[0].shortcut, None);
+        let free = Command::new("d", "D").shortcut("secondary-shift-u");
+        let content = Content {
+            commands: Some(vec![taken, free]),
+            ..Content::default()
+        };
+        keel.plugin_message("x", FromPlugin::Update(content), cx);
+        let keys: Vec<_> = keel.plugins["x"]
+            .all_commands()
+            .map(|command| command.shortcut.as_deref())
+            .collect();
+        assert_eq!(keys, [None, None, Some("secondary-shift-u")]);
+        assert_eq!(keel.toasts.len(), before + 1);
 
         let before = keel.toasts.len();
         for _ in 0..20 {
@@ -843,6 +960,7 @@ async fn limits_what_a_plugin_can_flood_or_take(cx: &mut TestAppContext) {
             };
             keel.plugin_message("x", notify, cx);
         }
+        // The one about the keys counts too.
         assert_eq!(keel.toasts.len(), before + super::TOASTS);
 
         // Only the newest data is written, and it is not lost on quitting.
@@ -858,23 +976,11 @@ async fn limits_what_a_plugin_can_flood_or_take(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn does_not_stack_pickers_or_openings(cx: &mut TestAppContext) {
-    use keel_plugin_protocol::{FromPlugin, Item, VERSION};
-
-    let root = std::env::temp_dir().join(format!("keel plugin open {}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let (_, view) = open(cx, root.join("config.toml")).await;
+    let (root, view) = fed(cx, "open").await;
     let pick = || FromPlugin::PickFolder { id: "root".into() };
     view.update(cx, |keel, cx| {
-        keel.plugins.insert("x".into(), super::Loaded::default());
-        let register = FromPlugin::Register {
-            protocol: VERSION.into(),
-            name: "X".into(),
-            commands: Vec::new(),
-            pages: vec![Item::new("p", "P")],
-            overview: Vec::new(),
-            settings: Vec::new(),
-        };
+        let pages = vec![Page::new("p", "P")];
+        let register = registering(pages, Vec::new(), Vec::new(), Vec::new());
         keel.plugin_message("x", register, cx);
         keel.plugin_opens.clear();
         for _ in 0..2 {
@@ -900,33 +1006,21 @@ async fn does_not_stack_pickers_or_openings(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn an_overview_side_is_chosen_by_plugin_and_falls_back_to_git(cx: &mut TestAppContext) {
     use crate::config::OverviewSide;
-    use keel_plugin_protocol::{FromPlugin, Item, VERSION};
 
-    let root = std::env::temp_dir().join(format!("keel plugin side {}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let (_, view) = open(cx, root.join("config.toml")).await;
+    let (root, view) = fed(cx, "side").await;
     view.update(cx, |keel, cx| {
-        keel.plugins.insert("x".into(), super::Loaded::default());
-        let register = FromPlugin::Register {
-            protocol: VERSION.into(),
-            name: "X".into(),
-            commands: Vec::new(),
-            pages: vec![Item::new("same", "Same")],
-            // The second one has the id of a page and is dropped.
-            overview: vec![
-                Item::new("side", "Side").detail("2"),
-                Item::new("same", "Dup"),
-            ],
-            // A kind Keel does not know is left out.
-            settings: vec![
-                keel_plugin_protocol::Setting::text("a", "A", "v"),
-                keel_plugin_protocol::Setting {
-                    kind: "dial".into(),
-                    ..keel_plugin_protocol::Setting::text("b", "B", "")
-                },
-            ],
+        let unknown = Field {
+            kind: FieldKind::Unknown,
+            ..Field::text("b", "B")
         };
+        let register = registering(
+            vec![Page::new("same", "Same")],
+            // The second one has the id of a page and is dropped.
+            vec![Page::new("side", "Side"), Page::new("same", "Dup")],
+            // A kind Keel does not know is left out.
+            vec![Field::text("a", "A"), unknown],
+            Vec::new(),
+        );
         keel.plugin_message("x", register, cx);
         assert_eq!(keel.plugins["x"].settings.len(), 1);
         keel.plugin_setting("x", "a", "w".into(), cx);
@@ -934,7 +1028,7 @@ async fn an_overview_side_is_chosen_by_plugin_and_falls_back_to_git(cx: &mut Tes
         let ids: Vec<&str> = keel.plugins["x"].overview.iter().map(|s| &*s.id).collect();
         assert_eq!(ids, ["side"]);
 
-        let sides = vec![("x".to_owned(), Item::new("side", "Side"), "Side".to_owned())];
+        let sides = vec![("x".to_owned(), Page::new("side", "Side"), "Side".to_owned())];
         assert_eq!(keel.overview_selected(&sides), 0);
         keel.config.overview_side = Some(OverviewSide {
             plugin: "x".into(),

@@ -189,12 +189,12 @@ impl Plugin for Demo {
         "Demo".into()
     }
 
-    fn commands(&self) -> Vec<Item> {
-        vec![Item::new("count", "Demo: count the notes").shortcut("secondary-shift-u")]
+    fn commands(&self) -> Vec<Command> {
+        vec![Command::new("count", "Demo: count the notes").shortcut("secondary-shift-u")]
     }
 
-    fn pages(&self) -> Vec<Item> {
-        vec![Item::new("notes", "Notes"), Item::new("gallery", "Gallery")]
+    fn pages(&self) -> Vec<Page> {
+        vec![Page::new("notes", "Notes"), Page::new("gallery", "Gallery")]
     }
 
     fn load(&mut self, data: Value, _cx: &mut Context<Msg>) {

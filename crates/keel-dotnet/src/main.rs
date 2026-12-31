@@ -28,6 +28,9 @@ const SHOWN: usize = 500;
 
 const CONSOLE_LINES: usize = 10_000;
 
+/// The id and title of the part of the sidebar with the servers.
+const SECTION: &str = ".NET";
+
 /// What is stored. The names are those of Keel's old settings, which it hands over once.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -392,25 +395,25 @@ impl Dotnets {
     }
 
     /// The colour of a state, for the dot in the sidebar and the text.
-    fn tone(servers: impl IntoIterator<Item = (State, usize)>) -> Option<&'static str> {
+    fn tone(servers: impl IntoIterator<Item = (State, usize)>) -> Option<Tone> {
         servers
             .into_iter()
             .filter(|&(state, _)| state != State::Stopped)
             .map(|(state, warnings)| match state {
-                State::Failed(_) => (2, "bad"),
-                State::Running if warnings == 0 => (0, "good"),
-                _ => (1, "warn"),
+                State::Failed(_) => (2, Tone::Bad),
+                State::Running if warnings == 0 => (0, Tone::Good),
+                _ => (1, Tone::Warn),
             })
             .max_by_key(|&(rank, _)| rank)
             .map(|(_, tone)| tone)
     }
 
-    fn server_tone(&self, path: &Path) -> Option<&'static str> {
+    fn server_tone(&self, path: &Path) -> Option<Tone> {
         let server = self.servers.get(path)?;
         Self::tone([(server.state, server.warnings)])
     }
 
-    fn group_tone(&self, group: &Grouping) -> Option<&'static str> {
+    fn group_tone(&self, group: &Grouping) -> Option<Tone> {
         Self::tone(
             group
                 .servers
@@ -474,11 +477,11 @@ impl Dotnets {
         )
     }
 
-    fn tone_color(tone: Option<&str>) -> Color {
+    fn tone_color(tone: Option<Tone>) -> Color {
         match tone {
-            Some("good") => rgb(0x2e9d57),
-            Some("warn") => rgb(0xd9a21b),
-            Some("bad") => rgb(0xd03030),
+            Some(Tone::Good) => rgb(0x2e9d57),
+            Some(Tone::Warn) => rgb(0xd9a21b),
+            Some(Tone::Bad) => rgb(0xd03030),
             _ => rgb(0x888888),
         }
     }
@@ -697,85 +700,125 @@ impl Dotnets {
 impl Plugin for Dotnets {
     type Msg = Msg;
 
+    fn language(&mut self, language: &str) {
+        self.german = language.starts_with("de");
+    }
+
     fn name(&self) -> String {
         ".NET".into()
     }
 
-    fn pages(&self) -> Vec<Item> {
-        let section = ".NET";
-        let folded = self.data.folded_sections.iter().any(|name| name == section);
-        let mut pages = vec![Item::new("servers", self.tr("Servers", "Server"))];
-        for entry in &self.data.servers {
-            let server = self.servers.get(&entry.path);
-            let path = entry.path.to_string_lossy();
-            let active = server.is_some_and(|s| s.state.active());
-            let mut item = Item::new(format!("s:{path}"), entry.name())
-                .section(section)
-                .section_icon("square-terminal")
-                .section_collapsed(folded);
-            if let Some(tone) = self.server_tone(&entry.path) {
-                item = item.tone(tone);
-            }
-            if let Some(port) = server.and_then(|s| s.ports.first()) {
-                item = item.detail(format!(":{port}"));
-            }
-            let (icon, label, command) = if active {
-                ("square", self.tr("Stop", "Stoppen"), format!("stop:{path}"))
-            } else {
-                ("play", self.tr("Start", "Starten"), format!("start:{path}"))
-            };
-            pages.push(item.action(icon, label, command));
-        }
-        for group in &self.data.groups {
-            let mut item = Item::new(format!("g:{}", group.name), &group.name)
-                .section(section)
-                .section_icon("square-terminal")
-                .section_collapsed(folded);
-            if let Some(tone) = self.group_tone(group) {
-                item = item.tone(tone);
-            }
-            pages.push(item);
-        }
-        pages
+    fn version(&self) -> String {
+        env!("CARGO_PKG_VERSION").into()
     }
 
-    /// The servers as a side of Keel's overview, with how many run.
-    fn overview(&self) -> Vec<Item> {
-        let running = self.servers.values().filter(|s| s.state.active()).count();
+    fn sections(&self) -> Vec<Section> {
         vec![
-            Item::new("overview", self.tr("Servers", "Server"))
-                .detail(self.tr(&format!("{running} running"), &format!("{running} laufen"))),
+            Section::new(SECTION, SECTION)
+                .icon("square-terminal")
+                .collapsible(),
         ]
     }
 
-    /// For the command center: start, stop and restart each server.
-    fn commands(&self) -> Vec<Item> {
+    fn pages(&self) -> Vec<Page> {
+        vec![Page::new("servers", self.tr("Servers", "Server"))]
+    }
+
+    /// The servers as a side of Keel's overview.
+    fn overview(&self) -> Vec<Page> {
+        vec![Page::new("overview", self.tr("Servers", "Server"))]
+    }
+
+    fn settings(&self) -> Vec<Field> {
+        vec![
+            Field::text("dotnet", self.tr("dotnet program", "dotnet-Programm"))
+                .placeholder("dotnet")
+                .description(self.tr(
+                    "Empty: found through the PATH.",
+                    "Leer: wird über den PATH gefunden.",
+                )),
+            Field::number(
+                "lines",
+                self.tr("Lines of output kept", "Zeilen Ausgabe, die bleiben"),
+            )
+            .range(100., 1_000_000.),
+            Field::number(
+                "grace",
+                self.tr(
+                    "Seconds to stop a server",
+                    "Sekunden zum Stoppen eines Servers",
+                ),
+            )
+            .range(0., 60.),
+        ]
+    }
+
+    fn commands(&self) -> Vec<Command> {
+        let title = self.tr(
+            "Search the folders for new projects",
+            "Ordner nach neuen Projekten durchsuchen",
+        );
+        vec![Command::new("scan", title)]
+    }
+
+    /// The servers and groups, and for the command center what each can do.
+    fn content(&self) -> Content {
+        let mut entries = Vec::new();
         let mut commands = Vec::new();
-        for entry in &self.data.servers {
-            let path = entry.path.to_string_lossy();
-            let active = self
-                .servers
-                .get(&entry.path)
-                .is_some_and(|s| s.state.active());
-            let name = entry.name();
-            if active {
+        for server_entry in &self.data.servers {
+            let server = self.servers.get(&server_entry.path);
+            let path = server_entry.path.to_string_lossy();
+            let active = server.is_some_and(|s| s.state.active());
+            let name = server_entry.name();
+            let mut entry = keel_plugin_sdk::Entry::new(format!("s:{path}"), name.clone());
+            entry.tone = self.server_tone(&server_entry.path);
+            if let Some(port) = server.and_then(|s| s.ports.first()) {
+                entry = entry.detail(format!(":{port}"));
+            }
+            let (icon, label, command) = if active {
                 let title = self.tr(&format!("Stop {name}"), &format!("{name} stoppen"));
-                commands.push(Item::new(format!("stop:{path}"), title));
+                commands.push(Command::new(format!("stop:{path}"), title));
                 let title = self.tr(&format!("Restart {name}"), &format!("{name} neu starten"));
-                commands.push(Item::new(format!("restart:{path}"), title));
+                commands.push(Command::new(format!("restart:{path}"), title));
+                ("square", self.tr("Stop", "Stoppen"), format!("stop:{path}"))
             } else {
                 let title = self.tr(&format!("Start {name}"), &format!("{name} starten"));
-                commands.push(Item::new(format!("start:{path}"), title));
-            }
+                commands.push(Command::new(format!("start:{path}"), title));
+                ("play", self.tr("Start", "Starten"), format!("start:{path}"))
+            };
+            entries.push(entry.action(icon, label, command));
         }
-        if !self.data.roots.is_empty() {
-            let title = self.tr(
-                "Search the folders for new projects",
-                "Ordner nach neuen Projekten durchsuchen",
-            );
-            commands.push(Item::new("scan", title));
+        for group in &self.data.groups {
+            let mut entry = keel_plugin_sdk::Entry::new(format!("g:{}", group.name), &group.name);
+            entry.tone = self.group_tone(group);
+            entries.push(entry);
         }
-        commands
+
+        let running = self.servers.values().filter(|s| s.state.active()).count();
+        let running = Mark {
+            tone: None,
+            detail: Some(self.tr(&format!("{running} running"), &format!("{running} laufen"))),
+        };
+        let section = SectionContent {
+            collapsed: self.data.folded_sections.iter().any(|name| name == SECTION),
+            entries,
+        };
+        let settings = [
+            (
+                "dotnet",
+                self.data.dotnet.clone().unwrap_or_default().into(),
+            ),
+            ("lines", (self.data.max_lines() as f64).into()),
+            ("grace", (self.data.grace().as_secs() as f64).into()),
+        ];
+        Content {
+            sections: [(SECTION.to_owned(), section)].into(),
+            marks: [("overview".to_owned(), running)].into(),
+            settings: settings
+                .map(|(id, value): (&str, Value)| (id.to_owned(), value))
+                .into(),
+            commands: Some(commands),
+        }
     }
 
     /// The button of a page in Keel's sidebar, or an entry of the command center.
@@ -801,7 +844,6 @@ impl Plugin for Dotnets {
     }
 
     fn load(&mut self, data: Value, cx: &mut Context<Msg>) {
-        self.german = cx.language().starts_with("de");
         self.data = serde_json::from_value(data).unwrap_or_default();
         self.sync_servers();
         let (proxy, active) = (cx.proxy(), self.active.clone());
@@ -821,36 +863,6 @@ impl Plugin for Dotnets {
             self.data.folded_sections.push(section.to_owned());
         }
         self.save(cx);
-    }
-
-    fn settings(&self) -> Vec<Setting> {
-        vec![
-            Setting::text(
-                "dotnet",
-                self.tr("dotnet program", "dotnet-Programm"),
-                self.data.dotnet.clone().unwrap_or_default(),
-            )
-            .placeholder("dotnet")
-            .description(self.tr(
-                "Empty: found through the PATH.",
-                "Leer: wird über den PATH gefunden.",
-            )),
-            Setting::number(
-                "lines",
-                self.tr("Lines of output kept", "Zeilen Ausgabe, die bleiben"),
-                self.data.max_lines() as f64,
-            )
-            .range(100., 1_000_000.),
-            Setting::number(
-                "grace",
-                self.tr(
-                    "Seconds to stop a server",
-                    "Sekunden zum Stoppen eines Servers",
-                ),
-                self.data.grace().as_secs() as f64,
-            )
-            .range(0., 60.),
-        ]
     }
 
     fn setting(&mut self, id: &str, value: Value, cx: &mut Context<Msg>) {
@@ -1293,7 +1305,7 @@ mod tests {
         plugin.sync_servers();
         plugin.selected = vec!["/s/a.csproj".into()];
         // Drawing needs no process; the SDK turns these into the tree.
-        let _ = (plugin.view("servers"), plugin.dialog(), plugin.pages());
+        let _ = (plugin.view("servers"), plugin.dialog(), plugin.content());
         assert_eq!(plugin.targets(None), [PathBuf::from("/s/a.csproj")]);
     }
 
@@ -1302,12 +1314,15 @@ mod tests {
         use State::{Building, Failed, Running, Stopped};
         assert_eq!(Dotnets::tone([]), None);
         assert_eq!(Dotnets::tone([(Stopped, 3)]), None);
-        assert_eq!(Dotnets::tone([(Running, 0)]), Some("good"));
-        assert_eq!(Dotnets::tone([(Running, 1)]), Some("warn"));
-        assert_eq!(Dotnets::tone([(Running, 0), (Building, 0)]), Some("warn"));
+        assert_eq!(Dotnets::tone([(Running, 0)]), Some(Tone::Good));
+        assert_eq!(Dotnets::tone([(Running, 1)]), Some(Tone::Warn));
+        assert_eq!(
+            Dotnets::tone([(Running, 0), (Building, 0)]),
+            Some(Tone::Warn)
+        );
         assert_eq!(
             Dotnets::tone([(Running, 0), (Failed(None), 0)]),
-            Some("bad")
+            Some(Tone::Bad)
         );
     }
 
@@ -1320,7 +1335,7 @@ mod tests {
         });
         let input = format!(
             "{}\n{}\n",
-            json!({"type": "hello", "protocol": "0.1", "language": "de"}),
+            json!({"type": "hello", "protocol": "0.2", "language": "de"}),
             json!({"type": "ready", "data": data}),
         );
         let mut out = Vec::new();
@@ -1331,21 +1346,26 @@ mod tests {
         )
         .unwrap();
         let text = String::from_utf8(out).unwrap();
-        let last = text.lines().rfind(|l| l.contains("\"register\"")).unwrap();
-        let register: Value = serde_json::from_str(last).unwrap();
-        let ids: Vec<&str> = register["pages"]
+        let register = said(&text, "register");
+        let update = said(&text, "update");
+        assert_eq!(register["overview"][0]["id"], "overview");
+        let entries = &update["sections"][".NET"]["entries"];
+        let ids: Vec<&str> = entries
             .as_array()
             .unwrap()
             .iter()
-            .map(|page| page["id"].as_str().unwrap())
+            .map(|entry| entry["id"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["servers", "s:/s/Api/Api.csproj", "g:all"]);
-        assert_eq!(
-            register["pages"][1]["action"]["command"],
-            "start:/s/Api/Api.csproj"
-        );
-        assert_eq!(register["overview"][0]["id"], "overview");
-        assert_eq!(register["overview"][0]["detail"], "0 laufen");
+        assert_eq!(ids, ["s:/s/Api/Api.csproj", "g:all"]);
+        assert_eq!(entries[0]["action"]["command"], "start:/s/Api/Api.csproj");
+        assert_eq!(update["marks"]["overview"]["detail"], "0 laufen");
+    }
+
+    /// The last message of this kind.
+    fn said(output: &str, kind: &str) -> Value {
+        let of_kind = format!("{{\"type\":\"{kind}\"");
+        let last = output.lines().rfind(|l| l.starts_with(&of_kind)).unwrap();
+        serde_json::from_str(last).unwrap()
     }
 
     /// Keel says a section was folded; the plugin keeps it and registers it so.
@@ -1354,7 +1374,7 @@ mod tests {
         let data = json!({"servers": [{"path": "/s/Api/Api.csproj", "root": "/s"}]});
         let input = format!(
             "{}\n{}\n{}\n",
-            json!({"type": "hello", "protocol": "0.1", "language": "en"}),
+            json!({"type": "hello", "protocol": "0.2", "language": "en"}),
             json!({"type": "ready", "data": data}),
             json!({"type": "section", "section": ".NET", "collapsed": true}),
         );
@@ -1366,9 +1386,7 @@ mod tests {
         )
         .unwrap();
         let text = String::from_utf8(out).unwrap();
-        let last = text.lines().rfind(|l| l.contains("\"register\"")).unwrap();
-        let register: Value = serde_json::from_str(last).unwrap();
-        assert_eq!(register["pages"][1]["section_collapsed"], true);
+        assert_eq!(said(&text, "update")["sections"][".NET"]["collapsed"], true);
         let saved = text.lines().rfind(|l| l.contains("\"save\"")).unwrap();
         let saved: Value = serde_json::from_str(saved).unwrap();
         assert_eq!(saved["data"]["folded_sections"], json!([".NET"]));
@@ -1379,7 +1397,7 @@ mod tests {
     fn takes_its_settings_from_keels_settings_page() {
         let input = format!(
             "{}\n{}\n{}\n{}\n",
-            json!({"type": "hello", "protocol": "0.1", "language": "en"}),
+            json!({"type": "hello", "protocol": "0.2", "language": "en"}),
             json!({"type": "ready", "data": json!({})}),
             json!({"type": "setting", "id": "grace", "value": 12.0}),
             json!({"type": "setting", "id": "dotnet", "value": " /opt/dotnet "}),

@@ -10,6 +10,7 @@ use gpui_kit::component::setting::{
 };
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
+use keel_plugin_protocol::FieldKind;
 use rust_i18n::t;
 
 use super::Keel;
@@ -501,15 +502,15 @@ impl Keel {
                     }
                 };
                 let label = setting.label.clone();
-                let mut item = match setting.kind.as_str() {
-                    "flag" => SettingItem::new(
+                let mut item = match setting.kind {
+                    FieldKind::Flag => SettingItem::new(
                         label,
                         SettingField::checkbox(
                             move |cx| current(cx).as_bool().unwrap_or(false),
                             move |checked, cx| store(checked.into(), cx),
                         ),
                     ),
-                    "number" => {
+                    FieldKind::Number => {
                         let options = NumberFieldOptions {
                             min: setting.min.unwrap_or(0.),
                             max: setting.max.unwrap_or(1e9),
@@ -524,7 +525,7 @@ impl Keel {
                             ),
                         )
                     }
-                    _ => {
+                    FieldKind::Text | FieldKind::Unknown => {
                         let input = self.plugin_input(&id, &setting, window, cx);
                         let field = SettingField::render(move |_, _, _| {
                             div().w(px(260.)).child(Input::new(&input))
@@ -547,7 +548,7 @@ impl Keel {
     fn plugin_input(
         &mut self,
         id: &str,
-        setting: &keel_plugin_protocol::Setting,
+        setting: &keel_plugin_protocol::Field,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
@@ -555,7 +556,8 @@ impl Keel {
         if let Some((input, _)) = self.plugin_inputs.get(&key) {
             return input.clone();
         }
-        let value = setting.value.as_str().unwrap_or_default().to_owned();
+        let value = self.plugin_value(id, &setting.id);
+        let value = value.as_str().unwrap_or_default().to_owned();
         let placeholder = setting.placeholder.clone().unwrap_or_default();
         let input = cx.new(|cx| {
             InputState::new(window, cx)

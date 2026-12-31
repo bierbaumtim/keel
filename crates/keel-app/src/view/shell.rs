@@ -380,7 +380,7 @@ impl Keel {
     /// A page of a plugin with what it asks for: a dot, a short text, a button.
     fn plugin_sidebar_item(
         &self,
-        item: keel_plugin_protocol::Item,
+        item: keel_plugin_protocol::Entry,
         tab: Tab,
         plugin: String,
         shown: Option<&Tab>,
@@ -432,7 +432,7 @@ impl Keel {
                     .icon(lucide(section.icon.as_deref()));
                 let folded = section.collapsed == Some(true);
                 if let Some(folded) = section.collapsed {
-                    let name = section.name.clone();
+                    let (plugin, id) = (section.plugin.clone(), section.id.clone());
                     header = header
                         .cursor_pointer()
                         .suffix(move |_, _| {
@@ -443,14 +443,15 @@ impl Keel {
                             })
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.plugin_fold(&name, !folded, cx);
+                            this.plugin_fold(&plugin, &id, !folded, cx);
                         }));
                 }
                 let items: Vec<_> = section
                     .pages
                     .into_iter()
                     .filter(|_| !folded)
-                    .map(|(item, tab, plugin)| {
+                    .map(|(item, tab)| {
+                        let plugin = section.plugin.clone();
                         self.plugin_sidebar_item(item, tab, plugin, shown, cx)
                     })
                     .collect();

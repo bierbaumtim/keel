@@ -5,13 +5,13 @@
 
 mod components;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// The version of this protocol, independent of Keel's and of `gpui-kit`'s.
-pub const VERSION: &str = "0.1";
+pub const VERSION: &str = "0.2";
 
 /// The surface of the one dialog; every other surface is a page.
 pub const DIALOG: &str = "dialog";
@@ -19,10 +19,16 @@ pub const DIALOG: &str = "dialog";
 /// Longest line either side reads.
 pub const MAX_LINE: usize = 8 * 1024 * 1024;
 
-/// Whether the other side's version can be talked to.
+/// Whether the other side's version can be talked to: the major version has to
+/// be the same, and below 1.0 the minor one too.
 pub fn compatible(version: &str) -> bool {
-    let major = |v: &str| v.split('.').next().and_then(|n| n.parse::<u32>().ok());
-    major(version).is_some() && major(version) == major(VERSION)
+    let numbers = |version: &str| {
+        let mut parts = version.split('.').map(|part| part.parse::<u32>().ok());
+        let major = parts.next()??;
+        let minor = parts.next().flatten();
+        Some((major, if major == 0 { minor } else { None }))
+    };
+    numbers(version).is_some() && numbers(version) == numbers(VERSION)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,8 +52,9 @@ pub enum ToPlugin {
     },
     /// A folder chosen after `pick_folder`.
     Folder { id: String, path: String },
-    /// The user folded or unfolded a section of the sidebar; `collapsed` is what
-    /// it should be now. The plugin keeps it and says so with `section_collapsed`.
+    /// The user folded or unfolded a section of the sidebar, named by its id;
+    /// `collapsed` is what it should be now. The plugin keeps it and says so in
+    /// its next `update`.
     Section { section: String, collapsed: bool },
     /// The user changed a setting of the plugin: its id and the new value, a
     /// string, a number or a boolean as the setting's kind says.
@@ -56,103 +63,85 @@ pub enum ToPlugin {
     Unknown,
 }
 
-/// A command or page a plugin adds.
+/// How a page is marked in the sidebar and its tab, drawn as a colored dot.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tone {
+    Good,
+    Warn,
+    Bad,
+    #[serde(other)]
+    Info,
+}
+
+/// A part of the sidebar with entries the plugin fills in while it runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Item {
+pub struct Section {
     pub id: String,
     pub title: String,
-    /// Keys that run a command, such as `secondary-shift-d`; `secondary` is Cmd
-    /// on macOS and Ctrl elsewhere.
+    /// The name of a Lucide icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Whether the user can fold it; `update` says whether it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapsible: bool,
+}
+
+impl Section {
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            icon: None,
+            collapsible: false,
+        }
+    }
+
+    pub fn icon(mut self, icon: impl Into<String>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn collapsible(mut self) -> Self {
+        self.collapsible = true;
+        self
+    }
+}
+
+/// A page that is always there, or a side of the Overview.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Page {
+    pub id: String,
+    pub title: String,
+}
+
+impl Page {
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+        }
+    }
+}
+
+/// An entry of the command center.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Command {
+    pub id: String,
+    pub title: String,
+    /// Keys that run it, such as `secondary-shift-d`; `secondary` is Cmd on macOS
+    /// and Ctrl elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
-    /// How a page is marked in the sidebar and its tab: `good`, `warn`, `bad` or
-    /// `info`, drawn as a colored dot.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tone: Option<String>,
-    /// A short text after the title of a page in the sidebar.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
-    /// Pages with the same section are listed together under its name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section: Option<String>,
-    /// The Lucide icon of the section these pages are listed under (the first
-    /// page of a section that has one decides).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_icon: Option<String>,
-    /// Whether the section these pages are listed under is folded (the first page
-    /// of a section that says decides). Without it the section cannot be folded
-    /// by this plugin.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_collapsed: Option<bool>,
-    /// A button after the title of a page in the sidebar; it runs the command
-    /// of this id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub action: Option<ItemAction>,
 }
 
-/// A button of a page in the sidebar.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ItemAction {
-    /// The name of a Lucide icon.
-    pub icon: String,
-    /// What it is called for those who cannot see the icon.
-    pub label: String,
-    /// The id of the command it runs.
-    pub command: String,
-}
-
-impl Item {
+impl Command {
     pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
         Self {
             id: id.into(),
             title: title.into(),
             shortcut: None,
-            tone: None,
-            detail: None,
-            section: None,
-            section_icon: None,
-            section_collapsed: None,
-            action: None,
         }
-    }
-
-    pub fn tone(mut self, tone: impl Into<String>) -> Self {
-        self.tone = Some(tone.into());
-        self
-    }
-
-    pub fn detail(mut self, detail: impl Into<String>) -> Self {
-        self.detail = Some(detail.into());
-        self
-    }
-
-    pub fn section(mut self, section: impl Into<String>) -> Self {
-        self.section = Some(section.into());
-        self
-    }
-
-    pub fn section_icon(mut self, icon: impl Into<String>) -> Self {
-        self.section_icon = Some(icon.into());
-        self
-    }
-
-    pub fn section_collapsed(mut self, collapsed: bool) -> Self {
-        self.section_collapsed = Some(collapsed);
-        self
-    }
-
-    pub fn action(
-        mut self,
-        icon: impl Into<String>,
-        label: impl Into<String>,
-        command: impl Into<String>,
-    ) -> Self {
-        self.action = Some(ItemAction {
-            icon: icon.into(),
-            label: label.into(),
-            command: command.into(),
-        });
-        self
     }
 
     pub fn shortcut(mut self, keys: impl Into<String>) -> Self {
@@ -161,17 +150,25 @@ impl Item {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldKind {
+    Text,
+    Number,
+    Flag,
+    /// One of a newer protocol, which Keel leaves out.
+    #[serde(other)]
+    Unknown,
+}
+
 /// A setting a plugin adds to Keel's settings page, under its name. Keel keeps
-/// nothing: the plugin is told each change and keeps the value (`save`).
+/// nothing: the plugin says what it is in `update`, is told each change and keeps
+/// the value (`save`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Setting {
+pub struct Field {
     pub id: String,
     pub label: String,
-    /// `text`, `number` or `flag`; Keel leaves out one it does not know.
-    pub kind: String,
-    /// What it is now, as a JSON string, number or boolean.
-    #[serde(default)]
-    pub value: Value,
+    pub kind: FieldKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Shown in an empty text field, such as what is used without one.
@@ -183,13 +180,12 @@ pub struct Setting {
     pub max: Option<f64>,
 }
 
-impl Setting {
-    fn new(id: impl Into<String>, label: impl Into<String>, kind: &str, value: Value) -> Self {
+impl Field {
+    fn new(id: impl Into<String>, label: impl Into<String>, kind: FieldKind) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
-            kind: kind.into(),
-            value,
+            kind,
             description: None,
             placeholder: None,
             min: None,
@@ -197,16 +193,16 @@ impl Setting {
         }
     }
 
-    pub fn text(id: impl Into<String>, label: impl Into<String>, value: impl Into<String>) -> Self {
-        Self::new(id, label, "text", Value::from(value.into()))
+    pub fn text(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self::new(id, label, FieldKind::Text)
     }
 
-    pub fn number(id: impl Into<String>, label: impl Into<String>, value: f64) -> Self {
-        Self::new(id, label, "number", Value::from(value))
+    pub fn number(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self::new(id, label, FieldKind::Number)
     }
 
-    pub fn flag(id: impl Into<String>, label: impl Into<String>, value: bool) -> Self {
-        Self::new(id, label, "flag", Value::from(value))
+    pub fn flag(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self::new(id, label, FieldKind::Flag)
     }
 
     pub fn placeholder(mut self, text: impl Into<String>) -> Self {
@@ -224,6 +220,102 @@ impl Setting {
         self.max = Some(max);
         self
     }
+}
+
+/// A page listed in a section.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<Tone>,
+    /// A short text after the title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// A button after the title; it runs the command of this id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<ItemAction>,
+}
+
+/// A button of a page in the sidebar.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ItemAction {
+    /// The name of a Lucide icon.
+    pub icon: String,
+    /// What it is called for those who cannot see the icon.
+    pub label: String,
+    /// The id of the command it runs.
+    pub command: String,
+}
+
+impl Entry {
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            tone: None,
+            detail: None,
+            action: None,
+        }
+    }
+
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = Some(tone);
+        self
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn action(
+        mut self,
+        icon: impl Into<String>,
+        label: impl Into<String>,
+        command: impl Into<String>,
+    ) -> Self {
+        self.action = Some(ItemAction {
+            icon: icon.into(),
+            label: label.into(),
+            command: command.into(),
+        });
+        self
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SectionContent {
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default)]
+    pub entries: Vec<Entry>,
+}
+
+/// What a fixed page or side of the Overview shows besides its title.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Mark {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<Tone>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// What changes while a plugin runs. Every part is named by an id of `register`;
+/// a part that is not sent stays as it was.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Content {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sections: BTreeMap<String, SectionContent>,
+    /// By fixed page or side of the Overview.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub marks: BTreeMap<String, Mark>,
+    /// What each setting is now, as a JSON string, number or boolean.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, Value>,
+    /// The commands that depend on what there is, all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands: Option<Vec<Command>>,
 }
 
 /// One line of a context menu; without an id it is a separator.
@@ -273,24 +365,32 @@ pub enum Level {
     reason = "few at a time, and moved at once"
 )]
 pub enum FromPlugin {
-    /// The answer to `hello`; sent again when commands or pages change.
+    /// The answer to `hello`: what the plugin has, whatever it holds right now.
+    /// Keel takes only the first one.
     Register {
         protocol: String,
         name: String,
+        /// The plugin's own, as its author names it.
         #[serde(default)]
-        commands: Vec<Item>,
+        version: String,
         #[serde(default)]
-        pages: Vec<Item>,
+        sections: Vec<Section>,
+        #[serde(default)]
+        pages: Vec<Page>,
         /// Sides it adds to the Overview, next to Git. Each is shown like a page
         /// (`show`, `view`, events) under its id, which must not be the id of a
-        /// page; `title` is the label of the switch and `detail` a short count
-        /// after it.
+        /// page; `title` is the label of the switch.
         #[serde(default)]
-        overview: Vec<Item>,
+        overview: Vec<Page>,
         /// Settings for Keel's settings page, under the plugin's name.
         #[serde(default)]
-        settings: Vec<Setting>,
+        settings: Vec<Field>,
+        /// The commands that are always there.
+        #[serde(default)]
+        commands: Vec<Command>,
     },
+    /// What the parts of `register` hold now.
+    Update(Content),
     /// The whole tree of a surface.
     View {
         surface: String,
@@ -707,36 +807,37 @@ mod tests {
     }
 
     #[test]
-    fn a_section_is_folded_by_message_and_registered_by_field() {
-        let message: ToPlugin =
-            serde_json::from_value(json!({"type": "section", "section": "A", "collapsed": true}))
-                .unwrap();
-        assert_eq!(
-            message,
-            ToPlugin::Section {
-                section: "A".into(),
-                collapsed: true
-            }
-        );
-        let item: Item = serde_json::from_value(json!({"id": "x", "title": "X"})).unwrap();
-        assert_eq!(item.section_collapsed, None);
-        let item = item.section_collapsed(false);
-        assert_eq!(
-            serde_json::to_value(&item).unwrap()["section_collapsed"],
-            false
-        );
+    fn an_update_says_only_what_it_changes() {
+        let line = json!({"type": "update", "sections": {"s": {"collapsed": true,
+            "entries": [{"id": "e", "title": "E", "tone": "loud"}]}}});
+        let FromPlugin::Update(content) = serde_json::from_value(line).unwrap() else {
+            panic!("not an update");
+        };
+        let section = &content.sections["s"];
+        assert!(section.collapsed);
+        // A tone of a newer protocol is still a mark.
+        assert_eq!(section.entries[0].tone, Some(Tone::Info));
+        let empty = serde_json::to_value(FromPlugin::Update(Content::default())).unwrap();
+        assert_eq!(empty, json!({"type": "update"}));
     }
 
     #[test]
-    fn register_has_overview_sides_only_when_the_plugin_adds_them() {
-        let old: FromPlugin =
-            serde_json::from_value(json!({"type": "register", "protocol": "0.1", "name": "p"}))
-                .unwrap();
-        assert!(matches!(old, FromPlugin::Register { overview, .. } if overview.is_empty()));
-        let new: FromPlugin = serde_json::from_value(json!({"type": "register",
-            "protocol": "0.1", "name": "p", "overview": [{"id": "o", "title": "O"}]}))
-        .unwrap();
-        assert!(matches!(new, FromPlugin::Register { overview, .. } if overview.len() == 1));
+    fn below_1_0_each_minor_version_stands_alone() {
+        assert!(compatible("0.2") && !compatible("0.1") && !compatible("1.2"));
+        assert!(!compatible("x"));
+    }
+
+    /// Or its user would see an unreadable line instead of "rebuild it".
+    #[test]
+    fn a_register_of_protocol_0_1_still_parses() {
+        let old = r#"{"type":"register","protocol":"0.1","name":"Old",
+            "pages":[{"id":"a","title":"A","section":"s","tone":"good"}],
+            "settings":[{"id":"x","label":"X","kind":"text","value":""}]}"#;
+        let parsed: FromPlugin = serde_json::from_str(old).unwrap();
+        assert!(
+            matches!(&parsed, FromPlugin::Register { protocol, .. } if protocol == "0.1"),
+            "{parsed:?}"
+        );
     }
 
     /// The tag of a release says which protocol it has.
@@ -761,6 +862,6 @@ mod tests {
                 ..
             }
         ));
-        assert!(compatible("0.9") && !compatible("1.0") && !compatible("x"));
+        assert!(compatible("0.2.9") && !compatible("0"));
     }
 }

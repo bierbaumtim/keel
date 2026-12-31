@@ -138,7 +138,7 @@ impl Keel {
     pub(in crate::view) fn plugin_shortcut(&self, pressed: &Keystroke) -> Option<(String, String)> {
         let running = self.plugins.iter().filter(|(_, l)| l.process.is_some());
         running
-            .flat_map(|(id, loaded)| loaded.commands.iter().map(move |item| (id, item)))
+            .flat_map(|(id, loaded)| loaded.all_commands().map(move |item| (id, item)))
             .find(|(_, item)| {
                 let keys = item.shortcut.as_deref().and_then(shortcut);
                 keys.is_some_and(|keys| {
@@ -155,21 +155,27 @@ impl Keel {
                 .plugins
                 .iter()
                 .filter(|(_, l)| {
-                    l.process.is_some() && !(l.pages.is_empty() && l.commands.is_empty())
+                    l.process.is_some()
+                        && (l.titles().next().is_some() || l.all_commands().next().is_some())
                 })
                 .map(|(id, loaded)| {
-                    let choose = |item: &keel_plugin_protocol::Item, page: bool| {
+                    let choose = |item: &str, title: &str, page: bool| {
                         let choice = Choose {
                             plugin: id.clone(),
-                            id: item.id.clone(),
+                            id: item.to_owned(),
                             page,
                         };
-                        MenuItem::action(item.title.clone(), choice)
+                        MenuItem::action(title.to_owned(), choice)
                     };
-                    let pages = loaded.pages.iter().map(|item| choose(item, true));
-                    let between = (!loaded.pages.is_empty() && !loaded.commands.is_empty())
-                        .then(MenuItem::separator);
-                    let commands = loaded.commands.iter().map(|item| choose(item, false));
+                    let pages = loaded
+                        .titles()
+                        .map(|(page, title)| choose(page, title, true));
+                    let between = (loaded.titles().next().is_some()
+                        && loaded.all_commands().next().is_some())
+                    .then(MenuItem::separator);
+                    let commands = loaded
+                        .all_commands()
+                        .map(|item| choose(&item.id, &item.title, false));
                     let name = self.plugin_name(id);
                     MenuItem::submenu(Menu::new(name).items(pages.chain(between).chain(commands)))
                 })

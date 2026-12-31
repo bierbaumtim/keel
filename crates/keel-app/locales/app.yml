@@ -1427,6 +1427,9 @@ plugin_trust:
 plugin_running:
   en: "Running as %{name}"
   de: "Läuft als %{name}"
+plugin_page_gone:
+  en: "The plugin no longer has this page."
+  de: "Das Plugin hat diese Seite nicht mehr."
 plugin_starting:
   en: "Starting…"
   de: "Startet…"
@@ -1446,8 +1449,11 @@ plugin_exited:
   en: "The plugin ended. %{output}"
   de: "Das Plugin wurde beendet. %{output}"
 plugin_version:
-  en: "The plugin speaks protocol %{theirs}, this Keel %{ours}."
-  de: "Das Plugin spricht Protokoll %{theirs}, dieses Keel %{ours}."
+  en: "The plugin speaks protocol %{theirs}. Rebuild it for protocol %{ours}."
+  de: "Das Plugin spricht Protokoll %{theirs}. Baue es für Protokoll %{ours} neu."
+plugin_undeclared:
+  en: "The plugin updated \"%{id}\", which it did not register."
+  de: "Das Plugin hat „%{id}“ aktualisiert, ohne es registriert zu haben."
 plugin_stuck:
   en: "The plugin does not read what Keel sends it, and was stopped."
   de: "Das Plugin liest nicht, was Keel ihm sendet, und wurde gestoppt."
