@@ -775,6 +775,7 @@ impl Keel {
             FromPlugin::TaskDone { id: done } => {
                 loaded.tasks.done(&done);
             }
+            FromPlugin::Secret { .. } => {}
             FromPlugin::CloseDialog { id: closed } => {
                 loaded.dialog.take_if(|dialog| dialog.id == closed);
             }

@@ -17,3 +17,4 @@
 {"type":"pick_folder","id":"root"}
 {"type":"task","id":"build","title":"Build","detail":"Api","progress":0.5,"cancellable":true}
 {"type":"task_done","id":"build"}
+{"type":"secret","request":1,"op":"set","key":"token","value":"v"}

@@ -8,6 +8,7 @@
 {"type":"event","surface":"dialog","node":"","name":"ok","dialog":"new"}
 {"type":"folder","id":"root","path":"/s"}
 {"type":"cancel_task","id":"build"}
+{"type":"secret_result","request":1,"value":"v"}
 {"type":"section","section":"net","collapsed":true}
 {"type":"setting","id":"x","value":4}
 {"type":"rejected","what":"copy","reason":"too long"}

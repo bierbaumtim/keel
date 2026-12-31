@@ -38,6 +38,15 @@ pub enum ToPlugin {
     Hello { protocol: String, language: String },
     /// The plugin was accepted; `data` is what it saved last.
     Ready { data: Value },
+    /// The answer to the `secret` of this number: the value of a `get` that
+    /// found one, or why it failed.
+    SecretResult {
+        request: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Secret>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// The user asked to stop a task that says it can be.
     CancelTask { id: String },
     /// Keel did not do what the plugin asked; for its author.
@@ -333,6 +342,26 @@ pub struct Content {
     pub commands: Option<Vec<Command>>,
 }
 
+/// A value that must not show in logs: serialized as its text, hidden in
+/// `Debug` output.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(…)")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretOp {
+    Get,
+    Set,
+    Delete,
+}
+
 /// Long work of a plugin, listed by Keel while it runs.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Task {
@@ -474,6 +503,15 @@ pub enum FromPlugin {
     },
     CloseDialog {
         id: String,
+    },
+    /// Asks Keel to keep a secret of the plugin in the system's keychain.
+    /// Keel answers each `request` once.
+    Secret {
+        request: u64,
+        op: SecretOp,
+        key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Secret>,
     },
     /// Long work: a new id starts a task, a known one says how far it is.
     Task(Task),
@@ -767,6 +805,24 @@ fn visit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_output_hides_secrets() {
+        let asked = FromPlugin::Secret {
+            request: 1,
+            op: SecretOp::Set,
+            key: "token".into(),
+            value: Some(Secret("hunter2".into())),
+        };
+        let answered = ToPlugin::SecretResult {
+            request: 1,
+            value: Some(Secret("hunter2".into())),
+            error: None,
+        };
+        let shown = format!("{asked:?} {answered:?}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+        assert!(shown.contains("token"));
+    }
     use serde_json::json;
 
     fn node(id: &str, label: &str, children: Vec<Node>) -> Node {

@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use keel_plugin_protocol as protocol;
 use keel_plugin_protocol::{
-    Command, Content, DIALOG, Field, FromPlugin, Level, Node, Page, Section, Task, ToPlugin,
+    Command, Content, DIALOG, Field, FromPlugin, Level, Node, Page, Secret, SecretOp, Section,
+    Task, ToPlugin,
 };
 use serde_json::Value;
 
@@ -165,6 +166,9 @@ impl<M> Proxy<M> {
 }
 
 /// What a plugin can ask of Keel.
+/// What becomes of the answer to a request for a secret.
+type Answer<M> = Box<dyn FnOnce(Result<Option<String>, String>) -> M>;
+
 /// A little over Keel's 100 ms, so that jitter does not get an update dropped.
 const PROGRESS_EVERY: Duration = Duration::from_millis(110);
 
@@ -213,6 +217,10 @@ impl Pacer {
 pub struct Context<M> {
     language: String,
     tasks: Pacer,
+    /// The number of the last secret asked for.
+    requests: u64,
+    /// The requests Keel has not answered.
+    asked: BTreeMap<u64, Answer<M>>,
     sender: Sender<Incoming<M>>,
     out: Vec<FromPlugin>,
     /// Sent once the trees that hold these elements are.
@@ -298,6 +306,50 @@ impl<M> Context<M> {
         self.out.push(FromPlugin::TaskDone { id });
     }
 
+    /// Reads what [`Context::secret_set`] stored under `key`.
+    pub fn secret_get(
+        &mut self,
+        key: impl Into<String>,
+        done: impl FnOnce(Result<Option<String>, String>) -> M + 'static,
+    ) {
+        self.secret(SecretOp::Get, key.into(), None, Box::new(done));
+    }
+
+    /// Stores a password or token in the system's keychain, apart from other
+    /// plugins. `key` is up to 128 letters, digits, `-`, `_` or `.`; the value
+    /// at most 2560 bytes of UTF-16.
+    pub fn secret_set(
+        &mut self,
+        key: impl Into<String>,
+        value: impl Into<String>,
+        done: impl FnOnce(Result<(), String>) -> M + 'static,
+    ) {
+        let value = Some(Secret(value.into()));
+        let done = Box::new(|result: Result<_, _>| done(result.map(drop)));
+        self.secret(SecretOp::Set, key.into(), value, done);
+    }
+
+    pub fn secret_delete(
+        &mut self,
+        key: impl Into<String>,
+        done: impl FnOnce(Result<(), String>) -> M + 'static,
+    ) {
+        let done = Box::new(|result: Result<_, _>| done(result.map(drop)));
+        self.secret(SecretOp::Delete, key.into(), None, done);
+    }
+
+    fn secret(&mut self, op: SecretOp, key: String, value: Option<Secret>, done: Answer<M>) {
+        self.requests += 1;
+        let request = self.requests;
+        self.asked.insert(request, done);
+        self.out.push(FromPlugin::Secret {
+            request,
+            op,
+            key,
+            value,
+        });
+    }
+
     pub fn proxy(&self) -> Proxy<M> {
         Proxy(self.sender.clone())
     }
@@ -323,6 +375,8 @@ pub fn run_on<P: Plugin>(
         context: Context {
             language: "en".into(),
             tasks: Pacer::default(),
+            requests: 0,
+            asked: BTreeMap::new(),
             sender,
             out: Vec::new(),
             values: Vec::new(),
@@ -466,6 +520,20 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                     {
                         self.plugin.update(msg, &mut self.context);
                     }
+                }
+                Incoming::Keel(ToPlugin::SecretResult {
+                    request,
+                    value,
+                    error,
+                }) => {
+                    let Some(done) = self.context.asked.remove(&request) else {
+                        continue;
+                    };
+                    let result = match error {
+                        Some(error) => Err(error),
+                        None => Ok(value.map(|secret| secret.0)),
+                    };
+                    self.plugin.update(done(result), &mut self.context);
                 }
                 Incoming::Keel(ToPlugin::CancelTask { id }) => {
                     self.plugin.cancel_task(&id, &mut self.context)
@@ -1058,6 +1126,81 @@ mod tests {
         drop(send);
         assert!(next().is_none());
         plugin.join().unwrap().unwrap();
+    }
+
+    /// Asks for one of each on a command and says what it hears.
+    struct Keeper;
+
+    // Read through `Debug` only.
+    #[allow(dead_code)]
+    #[derive(Clone, Debug)]
+    enum Heard {
+        Got(Result<Option<String>, String>),
+        Set(Result<(), String>),
+        Deleted(Result<(), String>),
+    }
+
+    impl Plugin for Keeper {
+        type Msg = Heard;
+
+        fn name(&self) -> String {
+            "Keeper".into()
+        }
+
+        fn command(&mut self, _command: &str, cx: &mut Context<Heard>) {
+            cx.secret_get("a", Heard::Got);
+            cx.secret_set("b", "v", Heard::Set);
+            cx.secret_delete("c", Heard::Deleted);
+        }
+
+        fn update(&mut self, msg: Heard, cx: &mut Context<Heard>) {
+            cx.notify(Level::Info, format!("{msg:?}"));
+        }
+
+        fn view(&self, _page: &str) -> Element<Heard> {
+            text("")
+        }
+    }
+
+    #[test]
+    fn answers_each_request_for_a_secret_once() {
+        let answer = |request: u64, value: Value, error: Value| {
+            json!({"type": "secret_result", "request": request, "value": value,
+                "error": error})
+        };
+        let script = [
+            json!({"type": "hello", "protocol": "0.2", "language": "en"}),
+            json!({"type": "command", "command": "go"}),
+            answer(3, Value::Null, Value::Null),
+            answer(1, json!("x"), Value::Null),
+            answer(99, Value::Null, Value::Null),
+            answer(1, json!("y"), Value::Null),
+            answer(2, Value::Null, json!("locked")),
+        ];
+        let input: String = script.iter().map(|line| format!("{line}\n")).collect();
+        let mut output = Vec::new();
+        run_on(Keeper, io::Cursor::new(input), &mut output).unwrap();
+        let said: Vec<Value> = BufReader::new(output.as_slice())
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        assert_eq!(
+            said[1..4],
+            [
+                json!({"type": "secret", "request": 1, "op": "get", "key": "a"}),
+                json!({"type": "secret", "request": 2, "op": "set", "key": "b", "value": "v"}),
+                json!({"type": "secret", "request": 3, "op": "delete", "key": "c"}),
+            ]
+        );
+        let heard: Vec<_> = said[4..].iter().map(|m| m["text"].as_str()).collect();
+        assert_eq!(
+            heard,
+            [
+                Some("Deleted(Ok(()))"),
+                Some("Got(Ok(Some(\"x\")))"),
+                Some("Set(Err(\"locked\"))"),
+            ]
+        );
     }
 
     #[test]
