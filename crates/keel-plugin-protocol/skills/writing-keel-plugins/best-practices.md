@@ -1,0 +1,115 @@
+# Best practices for Keel plugins
+
+## State and messages
+
+- One `enum Msg` with a variant per thing that happens. It never leaves the
+  plugin, so it can carry whatever `update` needs.
+- After every message the SDK calls `commands`, `pages`, `overview`, `settings`,
+  `view` of every page shown so far and `dialog`, and sends what changed. Keep
+  them cheap: compute in `update`, only read in these.
+- `view` takes `&self`. Whatever must be drawn is in the state.
+- Keep the domain logic in its own modules, free of SDK types, and test it there.
+
+## Background work
+
+- `cx.proxy()` gives a `Proxy` a thread can send messages with.
+- A result may arrive after what it belongs to changed or was removed. Send an
+  id or a generation number along and drop stale results.
+- Do not start the same work twice; disable its button while it runs.
+- Do not send a message per line of output or per percent. Collect for a short
+  while and send one; each message redraws.
+- `cx.busy(count, paths, message)`: `count` of things that must be stopped in
+  order, the folders they belong to (Keel warns before a pull or switch under
+  them), and what runs, in the user's language. Send `busy(0, ..)` when done.
+  While busy, `closed` has 30 seconds, else 2.
+
+## Saved data
+
+- `cx.save(json)` replaces everything saved; `load` gets it once, `Null` the
+  first time. Keel writes at most once a second.
+- Read it tolerantly: skip what you cannot read, default what is missing. Users
+  keep the data when they update, and can go back to an older tag.
+- The data belongs to the program's file name. Renaming the program loses it.
+
+## Pages, commands, settings
+
+- Ids of pages are saved with the user's tabs: never rename one.
+- A page is redrawn under the same id; use `section`, `detail` and `tone` of an
+  `Item` for many similar pages rather than a list inside one page.
+- The id of an overview side must differ from every page id.
+- A shortcut needs `secondary`, `cmd` or `ctrl`; one that Keel or a text field
+  uses is refused and reported to the user.
+- `settings()` returns `Setting::text`, `number` or `flag` with the current
+  value; keep the change in `setting` and `save` it. There is no settings dialog
+  of your own.
+
+## Looking like Keel
+
+- A page: an `action_bar` in a `panel()`, the content in a second
+  `panel().flex_1().min_h_0()`, the root a `v_flex().size_full()`. On an
+  overview side use `panel().flat(true)`, so that panels do not nest.
+- A `table` needs a height, or a parent that has one.
+- Prefer the elements' variants (`primary`, `danger`) to colors of your own:
+  `rgb` values do not follow the switch between light and dark.
+- There is no canvas and no code at draw time. A code editor or a commit graph
+  of your own is not possible.
+
+## Inputs and dialogs
+
+- Keel holds what is typed. `.value(..)` replaces it only when it differs from
+  what you said before, so keep the state in step with `on_change`, and clear
+  that state to clear the field.
+- `dialog()` returns `Some` while the dialog is to be open. On OK, validate in
+  `update`: put the error into the state and keep returning the dialog, or drop
+  the state to close it. Keel shows a spinner until you answer.
+- On cancel the dialog is closed already; just drop the state.
+- `.masked()` for passwords, and never log or save them.
+
+## Language
+
+- `cx.language()` is Keel's language, such as `de`. `view` has no context, so
+  keep it in the state in `load`.
+- Titles of pages and commands may change after `load`; Keel is told again.
+  `name()` should be fixed.
+- Offer at least English and German, as Keel does.
+
+## What Keel limits
+
+| What | Limit |
+|---|---|
+| One message | 8 MiB |
+| Entries of a list or table | 10,000 |
+| `notify` | 5 toasts in 10 seconds, so not for progress |
+| `open_url` | `http` and `https` only, once a second |
+| `open_page` | pages of your own |
+| `open_repo` | repositories listed in Keel |
+
+## When it does not work
+
+- Keel shows the last 20 lines of stderr when a plugin ends. A panic ends it;
+  return errors and show them on the page instead.
+- "Unreadable": something else wrote to stdout.
+- The plugin's working directory is the folder of the program, not a repository.
+  Use absolute paths.
+
+## Testing
+
+`run_on(plugin, reader, writer)` runs the plugin over any pipes, so a test can be
+Keel: write `hello`, `ready`, `show` and `event` lines, and read until the
+message you expect. Use `std::io::pipe`, wait for messages and never sleep.
+
+```json
+{"type":"hello","protocol":"0.1","language":"en"}
+{"type":"ready","data":null}
+{"type":"show","page":"items"}
+{"type":"event","surface":"items","node":"add","name":"on_click","value":null}
+```
+
+Close the writer to end the plugin; `run_on` then returns.
+
+## Versions
+
+Within a major version of the protocol only optional things are added, so a
+plugin built today keeps working. A plugin newer than the user's Keel works too:
+unknown components show as placeholders. Move to a newer tag when you need what
+it adds.

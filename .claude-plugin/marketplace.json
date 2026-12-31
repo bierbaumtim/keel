@@ -1,0 +1,12 @@
+{
+  "name": "keel",
+  "description": "Plugins for Claude Code that help to work with Keel",
+  "owner": { "name": "bierbaumtim" },
+  "plugins": [
+    {
+      "name": "keel-plugin-dev",
+      "source": "./crates/keel-plugin-protocol",
+      "description": "Writing plugins for Keel"
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "name": "keel-plugin-dev",
+  "description": "Writing plugins for Keel: a skill, best practices and a starter plugin",
+  "author": { "name": "bierbaumtim" }
+}
