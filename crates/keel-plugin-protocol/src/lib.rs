@@ -38,6 +38,9 @@ pub enum ToPlugin {
     Hello { protocol: String, language: String },
     /// The plugin was accepted; `data` is what it saved last.
     Ready { data: Value },
+    /// Keel is shown in another language now. The plugin answers with `register`
+    /// and everything else again.
+    Language { language: String },
     /// One of its commands was chosen.
     Command { command: String },
     /// A page of it is shown for the first time.

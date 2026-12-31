@@ -991,6 +991,23 @@ async fn forgets_the_surface_of_a_closed_page(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn takes_one_more_register_after_a_change_of_language(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "language").await;
+    view.update(cx, |keel, cx| {
+        let register = |title: &str| {
+            let pages = vec![Page::new("p", title)];
+            registering(pages, Vec::new(), Vec::new(), Vec::new())
+        };
+        keel.plugin_message("x", register("Notes"), cx);
+        keel.plugin_language("de", cx);
+        keel.plugin_message("x", register("Notizen"), cx);
+        keel.plugin_message("x", register("Again"), cx);
+        assert_eq!(keel.plugin_title("x", "p"), "Notizen");
+    });
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
 async fn refuses_a_0_1_plugin(cx: &mut TestAppContext) {
     let (root, view) = fed(cx, "old").await;
     view.update(cx, |keel, cx| {

@@ -332,6 +332,15 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                     self.register()?;
                     continue;
                 }
+                Incoming::Keel(ToPlugin::Language { language }) => {
+                    self.plugin.language(&language);
+                    self.context.language = language;
+                    self.register()?;
+                    // Keel has all of it in the language left.
+                    self.sent = Content::default();
+                    self.pages.values_mut().for_each(|tree| *tree = None);
+                    self.dialog = None;
+                }
                 Incoming::Keel(ToPlugin::Ready { data }) => {
                     self.ready = true;
                     self.plugin.load(data, &mut self.context)
@@ -598,6 +607,7 @@ mod tests {
 
     #[derive(Default)]
     struct Listed {
+        language: String,
         name: String,
     }
 
@@ -606,6 +616,14 @@ mod tests {
 
         fn name(&self) -> String {
             "Listed".into()
+        }
+
+        fn language(&mut self, language: &str) {
+            self.language = language.into();
+        }
+
+        fn pages(&self) -> Vec<Page> {
+            vec![Page::new("p", self.language.clone())]
         }
 
         fn sections(&self) -> Vec<Section> {
@@ -836,6 +854,22 @@ mod tests {
         ]);
         assert_eq!(kinds(&said), ["register", "view", "view"]);
         assert_eq!(said[2]["tree"]["props"]["text"], "a");
+    }
+
+    #[test]
+    fn a_new_language_says_everything_again() {
+        let said = said(&[
+            json!({"type": "hello", "protocol": "0.2", "language": "en"}),
+            json!({"type": "ready", "data": "first"}),
+            json!({"type": "show", "page": "p"}),
+            json!({"type": "language", "language": "de"}),
+        ]);
+        assert_eq!(
+            kinds(&said),
+            ["register", "update", "view", "register", "update", "view"]
+        );
+        assert_eq!(said[3]["pages"][0]["title"], "de");
+        assert_eq!(said[4]["sections"], said[1]["sections"]);
     }
 
     #[test]

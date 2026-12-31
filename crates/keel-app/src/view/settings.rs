@@ -367,6 +367,7 @@ impl Keel {
                     // Their texts are in the language left.
                     keel.fields.clear();
                     keel.choices.clear();
+                    keel.plugin_language(&value, cx);
                     keel.save();
                     cx.notify();
                 })

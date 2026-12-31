@@ -97,6 +97,8 @@ pub(super) struct Loaded {
     content: Content,
     /// The newest of what is not shown yet.
     held: Content,
+    /// The language has changed: it may say once more what it has.
+    may_register: bool,
     /// Runs while updates are being held back.
     showing: Option<Task<()>>,
     process: Option<Process>,
@@ -546,8 +548,10 @@ impl Keel {
             return;
         };
         let registered = matches!(message, FromPlugin::Register { .. });
-        // One register, and nothing before it.
-        if loaded.name.is_empty() != registered {
+        // One register, another after a change of language, and nothing before
+        // the first.
+        let wanted = loaded.name.is_empty() || loaded.may_register;
+        if (registered && !wanted) || (!registered && loaded.name.is_empty()) {
             return;
         }
         let mut unusable = Vec::new();
@@ -571,6 +575,7 @@ impl Keel {
                     self.plugin_error(id, text);
                     return;
                 }
+                let first = !std::mem::replace(&mut loaded.may_register, false);
                 loaded.name = if name.is_empty() { id.to_owned() } else { name };
                 unusable = loaded.drop_unusable(&mut commands, cx);
                 loaded.commands = commands;
@@ -585,23 +590,28 @@ impl Keel {
                     .into_iter()
                     .filter(|field| field.kind != FieldKind::Unknown)
                     .collect();
-                let data = match &self.config_path {
-                    Some(config) => plugin::load_data(config, id),
-                    None => Ok(Value::Null),
-                };
-                match data {
-                    Ok(data) => {
-                        if let Some(process) = &loaded.process {
-                            process.send(ToPlugin::Ready { data });
+                if !first {
+                    // Their placeholders are in the language left.
+                    self.plugin_inputs.retain(|(plugin, _), _| plugin != id);
+                } else {
+                    let data = match &self.config_path {
+                        Some(config) => plugin::load_data(config, id),
+                        None => Ok(Value::Null),
+                    };
+                    match data {
+                        Ok(data) => {
+                            if let Some(process) = &loaded.process {
+                                process.send(ToPlugin::Ready { data });
+                            }
                         }
-                    }
-                    // Going on would replace the data with none.
-                    Err(error) => {
-                        loaded.process = None;
-                        loaded.reading = None;
-                        let text: String = t!("plugin_data_failed", error = error).into();
-                        loaded.error = Some(text.clone());
-                        self.plugin_error(id, text);
+                        // Going on would replace the data with none.
+                        Err(error) => {
+                            loaded.process = None;
+                            loaded.reading = None;
+                            let text: String = t!("plugin_data_failed", error = error).into();
+                            loaded.error = Some(text.clone());
+                            self.plugin_error(id, text);
+                        }
                     }
                 }
             }
@@ -839,6 +849,20 @@ impl Keel {
             self.plugin_error(id, text);
             self.set_menus(cx);
             cx.notify();
+        }
+    }
+
+    /// Tells the running plugins of the language Keel is shown in now.
+    pub(super) fn plugin_language(&mut self, language: &str, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self.plugins.keys().cloned().collect();
+        for id in ids {
+            if let Some(loaded) = self.plugins.get_mut(&id) {
+                loaded.may_register = !loaded.name.is_empty();
+            }
+            let message = ToPlugin::Language {
+                language: language.to_owned(),
+            };
+            self.plugin_send(&id, message, cx);
         }
     }
 
