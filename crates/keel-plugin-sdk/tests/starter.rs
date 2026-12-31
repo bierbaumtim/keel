@@ -1,0 +1,105 @@
+//! The starter plugin of the skill, run as Keel runs it, so that it cannot go stale.
+
+use std::io::{self, BufRead as _, BufReader, PipeReader, PipeWriter, Write as _};
+use std::thread::{self, JoinHandle};
+
+use keel_plugin_sdk::{Value, json, run_on};
+
+#[path = "../../keel-plugin-protocol/skills/writing-keel-plugins/starter/main.rs"]
+#[allow(dead_code, reason = "its main is for the plugin's own repository")]
+mod starter;
+
+struct Keel {
+    input: PipeWriter,
+    output: BufReader<PipeReader>,
+    plugin: JoinHandle<io::Result<()>>,
+}
+
+#[allow(clippy::unwrap_used, reason = "helpers of the tests below")]
+#[allow(clippy::indexing_slicing, reason = "a missing key of JSON is Null")]
+impl Keel {
+    fn start(data: Value) -> Self {
+        let (from_keel, input) = io::pipe().unwrap();
+        let (output, to_keel) = io::pipe().unwrap();
+        let plugin = thread::spawn(move || {
+            run_on(
+                starter::Starter::default(),
+                BufReader::new(from_keel),
+                to_keel,
+            )
+        });
+        let mut keel = Self {
+            input,
+            output: BufReader::new(output),
+            plugin,
+        };
+        keel.send(json!({"type": "hello", "protocol": "0.1", "language": "en"}));
+        let register = keel.next("register");
+        assert_eq!(register["name"], "Starter");
+        assert_eq!(register["pages"][0]["id"], "items");
+        keel.send(json!({"type": "ready", "data": data}));
+        keel.send(json!({"type": "show", "page": "items"}));
+        keel
+    }
+
+    fn send(&mut self, message: Value) {
+        writeln!(self.input, "{message}").unwrap();
+    }
+
+    fn event(&mut self, node: &str, name: &str, value: Value) {
+        self.send(json!({
+            "type": "event", "surface": "items", "node": node, "name": name, "value": value,
+        }));
+    }
+
+    /// The next message of this kind.
+    fn next(&mut self, kind: &str) -> Value {
+        loop {
+            let mut line = String::new();
+            let read = self.output.read_line(&mut line).unwrap();
+            assert_ne!(read, 0, "the plugin ended before sending {kind}");
+            let message: Value = serde_json::from_str(&line).unwrap();
+            if message["type"] == kind {
+                return message;
+            }
+        }
+    }
+
+    fn quit(self) {
+        drop(self.input);
+        self.plugin.join().unwrap().unwrap();
+    }
+}
+
+#[test]
+fn keeps_the_readable_names_and_refuses_blank_ones() {
+    let mut keel = Keel::start(json!(["kept", 7]));
+    let view = keel.next("view").to_string();
+    assert!(view.contains("kept"), "{view}");
+
+    keel.event("name", "on_change", json!("  "));
+    keel.event("add", "on_click", Value::Null);
+    keel.event("name", "on_change", json!(" new "));
+    keel.event("add", "on_click", Value::Null);
+
+    assert_eq!(keel.next("save")["data"], json!(["kept", "new"]));
+    keel.quit();
+}
+
+#[test]
+fn starts_with_data_of_another_shape() {
+    let mut keel = Keel::start(json!({"names": "kept"}));
+    keel.next("view");
+    keel.quit();
+}
+
+#[test]
+fn runs_the_work_once_at_a_time() {
+    let mut keel = Keel::start(json!(["one", "two"]));
+    keel.event("count", "on_click", Value::Null);
+    keel.event("count", "on_click", Value::Null);
+
+    assert_eq!(keel.next("busy")["count"], 1);
+    assert_eq!(keel.next("busy")["count"], 0);
+    keel.quit();
+}
