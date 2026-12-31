@@ -95,6 +95,10 @@ Passt ein `patch` nicht zum Baum in Keel, fordert Keel die Seite mit `show` neu 
 
 Ein Feld beginnt mit dem `value` des Baums. Danach hält Keel, was der Nutzer eingibt; ein neues `value` ändert nichts. Das Plugin setzt oder leert ein Feld ausdrücklich mit `set_value { node, value }` (`Context::set_value`).
 
+### Lange Arbeit
+
+`task { id, title, detail, progress, cancellable }` trägt eine Arbeit in Keels Liste ein; dieselbe ID aktualisiert sie, `task_done` nimmt sie heraus (`Context::task`, `task_done`). Keel zeigt in der Statuszeile die Zahl der laufenden Aufgaben, ein Klick die Liste; der Knopf einer abbrechbaren sendet `cancel_task` (`Plugin::cancel_task`). Höchstens 10 sind je Plugin offen. Je Plugin zählt eine Fortschrittsmeldung alle 100 ms; das SDK taktet selbst, der letzte Stand kommt immer an, Beginn und Ende gehen sofort durch. Endet ein Plugin, verschwinden seine Aufgaben.
+
 ### Sprache und Ablehnungen
 
 Ändert der Nutzer Keels Sprache, sendet Keel `language`; das SDK ruft `Plugin::language` auf und meldet alles erneut. Tut Keel etwas nicht, was das Plugin verlangt, sendet es `rejected { what, reason }` (englisch, für Autoren; das SDK schreibt es nach stderr): `open_url`, `copy`, `open_page`, `open_repo`, `update` und `style`.

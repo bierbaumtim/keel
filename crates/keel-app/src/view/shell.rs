@@ -820,6 +820,7 @@ impl Keel {
                     }))
             }))
             .children(running)
+            .children(self.task_indicator(cx))
             .child(
                 div()
                     .id("status-message")

@@ -1,6 +1,16 @@
 use std::time::{Duration, Instant};
 
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::progress::Progress;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::*;
 use keel_plugin_protocol::Task;
+use rust_i18n::t;
+
+use crate::view::Keel;
+use crate::view::style::RowHover as _;
 
 /// More open ones of a plugin are refused.
 pub(super) const OPEN_TASKS: usize = 10;
@@ -52,9 +62,93 @@ impl Tasks {
     }
 }
 
+impl Keel {
+    /// The status bar's count of running tasks, which opens their list.
+    pub(in crate::view) fn task_indicator(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let tasks = self.plugin_tasks();
+        if tasks.is_empty() {
+            return None;
+        }
+        let label = match tasks.len() {
+            1 => t!("tasks_running_one"),
+            n => t!("tasks_running", n = n),
+        };
+        let trigger = Button::new("tasks-open")
+            .ghost()
+            .xsmall()
+            .icon(Spinner::new().xsmall())
+            .label(label.to_string());
+        let keel = cx.weak_entity();
+        let popover = Popover::new("tasks")
+            .anchor(Anchor::BottomLeft)
+            .trigger(trigger)
+            .content(move |_, _, cx| {
+                let rows = tasks
+                    .iter()
+                    .map(|(plugin, name, task)| row(plugin, name, task, keel.clone(), cx));
+                v_flex()
+                    .w(px(360.))
+                    .gap_1()
+                    .children(rows.collect::<Vec<_>>())
+            });
+        Some(popover)
+    }
+}
+
+fn row(
+    plugin: &str,
+    name: &str,
+    task: &Task,
+    keel: WeakEntity<Keel>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let muted = cx.theme().muted_foreground;
+    let line = |text: String| div().w_full().min_w_0().truncate().child(text);
+    let cancel = task.cancellable.then(|| {
+        let (plugin, id) = (plugin.to_owned(), task.id.clone());
+        Button::new(SharedString::from(format!("cancel {plugin} {id}")))
+            .ghost()
+            .xsmall()
+            .label(t!("task_cancel").to_string())
+            .on_click(move |_, _, cx| {
+                let _ = keel.update(cx, |keel, cx| keel.cancel_task(&plugin, &id, cx));
+            })
+    });
+    let bar = SharedString::from(format!("progress {plugin} {}", task.id));
+    let state = match task.progress {
+        Some(progress) => Progress::new(bar)
+            .flex_1()
+            .value(progress * 100.)
+            .accessibility_label(task.title.clone())
+            .into_any_element(),
+        None => h_flex()
+            .flex_1()
+            .child(Spinner::new().small())
+            .into_any_element(),
+    };
+    v_flex()
+        .id(SharedString::from(format!("task {plugin} {}", task.id)))
+        .gap_1()
+        .p_2()
+        .rounded_md()
+        .row_hover(false, cx)
+        .child(line(task.title.clone()))
+        .child(line(name.to_owned()).text_xs().text_color(muted))
+        .children(
+            task.detail
+                .clone()
+                .map(|detail| line(detail).text_xs().text_color(muted)),
+        )
+        .child(h_flex().gap_2().child(state).children(cancel))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // Not `super::*`: GPUI has a `test` macro of its own.
+    use super::{Duration, Instant, OPEN_TASKS, Taken, Task, Tasks};
 
     fn task(id: &str, progress: f32) -> Task {
         Task::new(id, id).progress(progress)

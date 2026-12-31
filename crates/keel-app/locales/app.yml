@@ -1523,3 +1523,12 @@ remote_not_partial:
 remote_lean:
   en: "Very large repository: download only the commits (much smaller; file history, blame and commit files are slower)"
   de: "Sehr großes Repository: nur Commits laden (viel kleiner; Dateihistorie, Blame und Commit-Dateien sind langsamer)"
+tasks_running:
+  en: "%{n} tasks"
+  de: "%{n} Aufgaben"
+tasks_running_one:
+  en: "1 task"
+  de: "1 Aufgabe"
+task_cancel:
+  en: "Cancel"
+  de: "Abbrechen"

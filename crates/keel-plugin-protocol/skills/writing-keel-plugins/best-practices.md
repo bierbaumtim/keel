@@ -16,8 +16,13 @@
 - A result may arrive after what it belongs to changed or was removed. Send an
   id or a generation number along and drop stale results.
 - Do not start the same work twice; disable its button while it runs.
-- Do not send a message per line of output or per percent. Collect for a short
-  while and send one; each message redraws.
+- Do not send a message per line of output. Collect for a short while and send
+  one; each message redraws.
+- Long work goes in Keel's task list: `cx.task(Task::new(id, title))`, the same
+  id again with `detail` or `progress` (0 to 1), then `cx.task_done(id)`. Call it
+  as often as you like; the SDK passes the newest on every 110 ms. At most 10 are
+  open. With `.cancellable()` the list has a button that calls
+  `Plugin::cancel_task`; say `task_done` once the work has stopped.
 - `cx.busy(count, paths, message)`: `count` of things that must be stopped in
   order, the folders they belong to (Keel warns before a pull or switch under
   them), and what runs, in the user's language. Send `busy(0, ..)` when done.
@@ -101,6 +106,7 @@
 | Entries of a list or tree | 10,000 |
 | Lines of a log that are drawn | the last 1,000; all are sent again on each change |
 | `notify` | 5 toasts in 10 seconds, so not for progress |
+| Tasks | 10 open, one progress update per 100 ms |
 | `open_url` | `http` and `https` only, once a second |
 | `open_page` | pages of your own |
 | `open_repo` | repositories listed in Keel |

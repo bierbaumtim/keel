@@ -1133,6 +1133,60 @@ async fn keeps_the_tasks_of_a_plugin_while_it_runs(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn shows_running_tasks_in_the_status_bar(cx: &mut TestAppContext) {
+    let root = std::env::temp_dir().join(format!("keel plugin bar {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let (window, view) = open(cx, root.join("config.toml")).await;
+    let frame = |cx: &mut TestAppContext, click: Option<&'static str>| {
+        cx.run_until_parked();
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            if let Some(id) = click {
+                window.click(id, cx);
+                window.render_frame(cx);
+            }
+            let found = |id: &'static str| window.try_find(id).is_some();
+            [
+                found("tasks-open"),
+                found("cancel x build"),
+                found("cancel x load"),
+            ]
+        })
+        .unwrap()
+    };
+    let sent = view.update(cx, |keel, cx| {
+        keel.plugins.insert("x".into(), super::Loaded::default());
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        keel.plugin_message("x", register, cx);
+        listen(keel)
+    });
+    assert_eq!(frame(cx, None), [false; 3], "nothing runs");
+    view.update(cx, |keel, cx| {
+        let build = PluginTask::new("build", "Build")
+            .progress(0.5)
+            .cancellable();
+        let load = PluginTask::new("load", "Load").detail("x".repeat(500));
+        for task in [build, load] {
+            keel.plugin_message("x", FromPlugin::Task(task), cx);
+        }
+        cx.notify();
+    });
+    assert_eq!(frame(cx, None), [true, false, false]);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let label = rust_i18n::t!("tasks_running", n = 2);
+        assert_eq!(window.find("tasks-open").label(), Some(&*label));
+    })
+    .unwrap();
+    assert_eq!(frame(cx, Some("tasks-open")), [true, true, false]);
+    frame(cx, Some("cancel x build"));
+    let cancel = ToPlugin::CancelTask { id: "build".into() };
+    assert_eq!(sent.try_iter().collect::<Vec<_>>(), [cancel]);
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
 async fn refuses_a_0_1_plugin(cx: &mut TestAppContext) {
     let (root, view) = fed(cx, "old").await;
     view.update(cx, |keel, cx| {

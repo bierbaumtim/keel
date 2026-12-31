@@ -19,7 +19,8 @@ enum Msg {
     Select(Vec<String>),
     Remove,
     Work,
-    Progress(usize),
+    /// The number of the run and the step it has done.
+    Progress(usize, usize),
     Trash(String),
     Files(Vec<String>),
     /// From the gallery; what it reports is only logged.
@@ -44,10 +45,20 @@ struct Demo {
     selected: Vec<String>,
     draft: Option<Draft>,
     log: Vec<String>,
+    /// The run of work that counts; an earlier one is cancelled.
+    run: usize,
     /// What is chosen on the gallery page.
     radio: usize,
     tab: usize,
     open: Vec<usize>,
+}
+
+/// What Keel lists while the demo works.
+fn work(step: usize) -> Task {
+    Task::new("work", "Working")
+        .detail(format!("step {step} of 5"))
+        .progress(step as f32 / 5.)
+        .cancellable()
 }
 
 impl Demo {
@@ -249,11 +260,13 @@ impl Plugin for Demo {
             }
             Msg::Work => {
                 self.log.clear();
-                let proxy = cx.proxy();
+                self.run += 1;
+                cx.task(work(0));
+                let (proxy, run) = (cx.proxy(), self.run);
                 thread::spawn(move || {
                     for step in 1..=5 {
                         thread::sleep(Duration::from_millis(300));
-                        proxy.send(Msg::Progress(step));
+                        proxy.send(Msg::Progress(run, step));
                     }
                 });
             }
@@ -266,8 +279,21 @@ impl Plugin for Demo {
             Msg::Radio(index) => self.radio = index,
             Msg::Tab(index) => self.tab = index,
             Msg::Open(open) => self.open = open,
-            Msg::Progress(step) => self.log.push(format!("step {step} of 5 done")),
+            Msg::Progress(run, step) if run == self.run => {
+                self.log.push(format!("step {step} of 5 done"));
+                if step < 5 {
+                    cx.task(work(step));
+                } else {
+                    cx.task_done("work");
+                }
+            }
+            Msg::Progress(..) => {}
         }
+    }
+
+    fn cancel_task(&mut self, id: &str, cx: &mut Context<Msg>) {
+        self.run += 1;
+        cx.task_done(id);
     }
 
     fn view(&self, page: &str) -> Element<Msg> {
