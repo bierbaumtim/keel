@@ -88,10 +88,7 @@ impl Secrets {
     }
 
     pub fn set(&self, plugin: &str, key: &str, value: &str) -> Result<(), String> {
-        check_key(key)?;
-        if value.encode_utf16().count() * 2 > MAX_SECRET {
-            return Err(format!("a secret is at most {MAX_SECRET} bytes"));
-        }
+        check(key, value)?;
         let _guard = self.guard();
         let id = match self.vault.get(&owner(plugin))? {
             Some(id) => id,
@@ -137,6 +134,15 @@ fn owner(plugin: &str) -> String {
 
 fn account(id: &str, key: &str) -> String {
     format!("{id}/{key}")
+}
+
+/// Whether a secret may be stored under `key`.
+pub fn check(key: &str, value: &str) -> Result<(), String> {
+    check_key(key)?;
+    if value.encode_utf16().count() * 2 > MAX_SECRET {
+        return Err(format!("a secret is at most {MAX_SECRET} bytes"));
+    }
+    Ok(())
 }
 
 fn check_key(key: &str) -> Result<(), String> {

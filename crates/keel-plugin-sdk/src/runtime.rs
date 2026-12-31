@@ -1131,8 +1131,7 @@ mod tests {
     /// Asks for one of each on a command and says what it hears.
     struct Keeper;
 
-    // Read through `Debug` only.
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "read through `Debug` only")]
     #[derive(Clone, Debug)]
     enum Heard {
         Got(Result<Option<String>, String>),

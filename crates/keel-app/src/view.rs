@@ -45,6 +45,7 @@ use rust_i18n::t;
 
 use crate::config::{Config, Draft, RepoEntry, load_drafts};
 use crate::model::{Column, Job, Line, Row};
+use crate::secrets::{Secrets, SystemVault};
 
 /// File beside the settings that holds unsaved editor text.
 const DRAFTS: &str = "drafts.toml";
@@ -58,6 +59,8 @@ pub struct Setup {
     pub env_read: bool,
     /// The login shell's environment, for programs other than git.
     pub env: Vec<(OsString, OsString)>,
+    /// What plugins keep in the keychain.
+    pub secrets: Arc<Secrets>,
     pub version: Result<Option<(u32, u32)>, GitError>,
 }
 
@@ -69,6 +72,7 @@ impl Setup {
         let git = Git::new(env.clone(), std::env::current_exe().ok());
         let version = git.version();
         Self {
+            secrets: Arc::new(Secrets::new(Arc::new(SystemVault))),
             git,
             env_read,
             env,
@@ -447,13 +451,18 @@ impl Keel {
     }
 
     fn save(&mut self) {
+        if let Err(error) = self.try_save() {
+            self.notice = Some(t!("config_not_saved", error = error).into());
+        }
+    }
+
+    fn try_save(&mut self) -> Result<(), String> {
         self.config.repos = self.rows.iter().map(|row| row.entry.clone()).collect();
         self.config.tabs = self.tabs.clone();
         self.config.active_tab = self.active;
-        if let Some(path) = &self.config_path
-            && let Err(error) = self.config.save(path)
-        {
-            self.notice = Some(t!("config_not_saved", error = error).into());
+        match &self.config_path {
+            Some(path) => self.config.save(path),
+            None => Ok(()),
         }
     }
 

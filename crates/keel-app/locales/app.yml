@@ -1532,3 +1532,6 @@ tasks_running_one:
 task_cancel:
   en: "Cancel"
   de: "Abbrechen"
+plugin_secrets_failed:
+  en: "Its secrets could not be deleted: %{error}"
+  de: "Seine Geheimnisse konnten nicht gelöscht werden: %{error}"

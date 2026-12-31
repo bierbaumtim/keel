@@ -18,6 +18,7 @@ use keel_plugin_protocol::{
     Command, Content, DIALOG, Entry, Field, FieldKind, FromPlugin, Level, Node, Page, Patch,
     Section, SectionContent, ToPlugin, VERSION,
 };
+use keel_plugin_protocol::{Secret, SecretOp};
 use serde_json::{Value, json};
 
 use super::demo;
@@ -25,8 +26,11 @@ use super::menus::Choose;
 use super::surface::SurfaceEvent;
 use crate::config::{Config, PluginEntry, PluginSource, Tab};
 use crate::plugin::Output;
+use crate::secrets::{MemoryVault, Secrets};
 use crate::view::tests::{isolation, remove_when_idle, wait};
 use crate::view::{Keel, Setup};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 const AS_PLUGIN: &str = "view::plugins::tests::as_plugin";
 
@@ -44,6 +48,8 @@ fn as_plugin() {
 #[cfg(unix)]
 fn script(path: &std::path::Path, body: &str) {
     use std::os::unix::fs::PermissionsExt as _;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
     std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
@@ -61,6 +67,7 @@ async fn open(
                 Setup {
                     git,
                     env_read: true,
+                    secrets: Arc::new(Secrets::new(Arc::new(MemoryVault::default()))),
                     env: vec![("KEEL_TEST_PLUGIN".into(), "1".into())],
                     version,
                 }
@@ -116,6 +123,7 @@ async fn runs_a_plugin_with_a_page_a_dialog_and_stored_data(cx: &mut TestAppCont
             id: "demo".into(),
             program,
             enabled: true,
+            secrets: Vec::new(),
             source: None,
         }],
         tabs: vec![tab.clone()],
@@ -395,6 +403,7 @@ async fn refuses_another_major_version_and_reports_what_is_wrong(cx: &mut TestAp
             id: id.into(),
             program,
             enabled: true,
+            secrets: Vec::new(),
             source: None,
         }
     };
@@ -410,6 +419,7 @@ async fn refuses_another_major_version_and_reports_what_is_wrong(cx: &mut TestAp
                 id: "missing".into(),
                 program: root.join("missing"),
                 enabled: true,
+                secrets: Vec::new(),
                 source: None,
             },
         ],
@@ -461,6 +471,7 @@ cat > /dev/null"#,
             id: "servers".into(),
             program,
             enabled: true,
+            secrets: Vec::new(),
             source: None,
         }],
         ..Default::default()
@@ -1186,6 +1197,135 @@ async fn shows_running_tasks_in_the_status_bar(cx: &mut TestAppContext) {
     remove_when_idle(cx, &root);
 }
 
+fn ask(keel: &mut Keel, request: u64, op: SecretOp, key: &str, cx: &mut gpui_kit::Context<Keel>) {
+    let value = (op == SecretOp::Set).then(|| Secret("v".into()));
+    let message = FromPlugin::Secret {
+        request,
+        op,
+        key: key.into(),
+        value,
+    };
+    keel.plugin_message("x", message, cx);
+}
+
+/// What Keel answered to requests for secrets, in order.
+fn answers(sent: &std::sync::mpsc::Receiver<ToPlugin>) -> Vec<(u64, Option<String>, bool)> {
+    let answer = |message| match message {
+        ToPlugin::SecretResult {
+            request,
+            value,
+            error,
+        } => Some((request, value.map(|v| v.0), error.is_some())),
+        _ => None,
+    };
+    sent.try_iter().filter_map(answer).collect()
+}
+
+#[gpui_kit::test]
+async fn keeps_secrets_and_deletes_them_with_the_plugin(cx: &mut TestAppContext) {
+    let root = std::env::temp_dir().join(format!("keel plugin keys {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let config = root.join("config.toml");
+    let (window, view) = open(cx, config.clone()).await;
+    wait(cx, &view, |keel| keel.setup.is_some());
+    let vault = Arc::new(MemoryVault::default());
+    let sent = view.update(cx, |keel, cx| {
+        keel.setup.as_mut().unwrap().secrets = Arc::new(Secrets::new(vault.clone()));
+        keel.config.plugins.push(PluginEntry {
+            id: "x".into(),
+            program: root.join("x"),
+            enabled: false,
+            secrets: Vec::new(),
+            source: None,
+        });
+        keel.plugins.insert("x".into(), super::Loaded::default());
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        keel.plugin_message("x", register, cx);
+        let sent = listen(keel);
+        ask(keel, 1, SecretOp::Set, "token", cx);
+        ask(keel, 2, SecretOp::Get, "token", cx);
+        ask(keel, 3, SecretOp::Set, "a/b", cx);
+        sent
+    });
+    cx.run_until_parked();
+    let found = Some("v".to_owned());
+    assert_eq!(
+        answers(&sent),
+        [(3, None, true), (1, None, false), (2, found, false)]
+    );
+    let saved = std::fs::read_to_string(&config).unwrap();
+    assert!(saved.contains("token") && !saved.contains("a/b"), "{saved}");
+
+    view.update(cx, |keel, cx| {
+        ask(keel, 4, SecretOp::Delete, "token", cx);
+        ask(keel, 5, SecretOp::Set, "other", cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |keel, _| {
+        assert_eq!(keel.config.plugins[0].secrets, ["other"]);
+    });
+
+    let remove = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |keel, cx| keel.remove_plugin("x", window, cx));
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    vault.refuses_delete.store(true, Ordering::Relaxed);
+    remove(cx);
+    view.read_with(cx, |keel, _| {
+        assert_eq!(keel.config.plugins.len(), 1, "it stays listed");
+        // The toast that says why is taken by the window at once.
+        assert!(!keel.config.plugins[0].enabled);
+    });
+    vault.refuses_delete.store(false, Ordering::Relaxed);
+    remove(cx);
+    view.read_with(cx, |keel, _| assert!(keel.config.plugins.is_empty()));
+    assert!(vault.entries.lock().unwrap().is_empty());
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
+async fn a_replacement_keeps_secrets_only_from_the_same_source(cx: &mut TestAppContext) {
+    let root = std::env::temp_dir().join(format!("keel plugin heir {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let (_, view) = open(cx, root.join("config.toml")).await;
+    wait(cx, &view, |keel| keel.setup.is_some());
+    let vault = Arc::new(MemoryVault::default());
+    let source = |url: &str| PluginSource {
+        url: url.into(),
+        tag: "v1".into(),
+        name: Some("p".into()),
+    };
+    let add = |cx: &mut TestAppContext, url: &str, folder: &str| {
+        let (program, source) = (root.join(folder).join("p"), source(url));
+        view.update(cx, |keel, cx| keel.add_built_plugin(program, source, cx));
+        cx.run_until_parked();
+    };
+    view.update(cx, |keel, _| {
+        keel.setup.as_mut().unwrap().secrets = Arc::new(Secrets::new(vault.clone()));
+    });
+    add(cx, "u", "one");
+    let id = view.read_with(cx, |keel, _| keel.config.plugins[0].id.clone());
+    Secrets::new(vault.clone()).set(&id, "token", "v").unwrap();
+    view.update(cx, |keel, _| {
+        keel.config.plugins[0].secrets = vec!["token".into()];
+    });
+    add(cx, "u", "two");
+    assert_eq!(vault.entries.lock().unwrap().len(), 2);
+    add(cx, "elsewhere", "three");
+    view.read_with(cx, |keel, _| {
+        assert_eq!(keel.config.plugins.len(), 1);
+        assert!(keel.config.plugins[0].secrets.is_empty());
+        assert_eq!(keel.config.plugins[0].program, root.join("three").join("p"));
+    });
+    assert!(vault.entries.lock().unwrap().is_empty());
+    remove_when_idle(cx, &root);
+}
+
 #[gpui_kit::test]
 async fn refuses_a_0_1_plugin(cx: &mut TestAppContext) {
     let (root, view) = fed(cx, "old").await;
@@ -1325,6 +1465,7 @@ async fn a_newer_version_takes_the_place_of_the_old_one(cx: &mut TestAppContext)
             id: "dotnet".into(),
             program: root.join("app/keel-dotnet"),
             enabled: true,
+            secrets: Vec::new(),
             source: None,
         }],
         ..Default::default()
@@ -1351,6 +1492,7 @@ async fn a_newer_version_takes_the_place_of_the_old_one(cx: &mut TestAppContext)
                 id: "dotnet".into(),
                 program,
                 enabled: true,
+                secrets: Vec::new(),
                 source: Some(source),
             }]
         );

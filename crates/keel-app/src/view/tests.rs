@@ -105,6 +105,9 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
                     Setup {
                         git,
                         env_read: true,
+                        secrets: std::sync::Arc::new(crate::secrets::Secrets::new(
+                            std::sync::Arc::new(crate::secrets::MemoryVault::default()),
+                        )),
                         env: Vec::new(),
                         version,
                     }
@@ -837,6 +840,9 @@ async fn focus_reads_each_repository_once(cx: &mut TestAppContext) {
                     Setup {
                         git,
                         env_read: true,
+                        secrets: std::sync::Arc::new(crate::secrets::Secrets::new(
+                            std::sync::Arc::new(crate::secrets::MemoryVault::default()),
+                        )),
                         env: Vec::new(),
                         version,
                     }
@@ -909,6 +915,9 @@ async fn looks_across_repositories(cx: &mut TestAppContext) {
                     Setup {
                         git,
                         env_read: true,
+                        secrets: std::sync::Arc::new(crate::secrets::Secrets::new(
+                            std::sync::Arc::new(crate::secrets::MemoryVault::default()),
+                        )),
                         env: Vec::new(),
                         version,
                     }
@@ -1080,6 +1089,9 @@ async fn asks_once_about_repositories_local_changes_block(cx: &mut TestAppContex
                     Setup {
                         git,
                         env_read: true,
+                        secrets: std::sync::Arc::new(crate::secrets::Secrets::new(
+                            std::sync::Arc::new(crate::secrets::MemoryVault::default()),
+                        )),
                         env: Vec::new(),
                         version,
                     }
@@ -1176,6 +1188,9 @@ async fn opens_the_merge_editor_as_a_dialog(cx: &mut TestAppContext) {
                     Setup {
                         git,
                         env_read: true,
+                        secrets: std::sync::Arc::new(crate::secrets::Secrets::new(
+                            std::sync::Arc::new(crate::secrets::MemoryVault::default()),
+                        )),
                         env: Vec::new(),
                         version,
                     }

@@ -6,6 +6,7 @@ mod contents;
 #[path = "../../../keel-plugin-sdk/examples/demo.rs"]
 mod demo;
 pub(super) mod menus;
+mod secrets;
 mod surface;
 mod tasks;
 #[cfg(test)]
@@ -126,6 +127,10 @@ pub(super) struct Loaded {
     /// The same for what it was told was refused.
     rejected: Option<(Instant, usize)>,
     tasks: Tasks,
+    /// The last of its requests to the keychain, each after the one before.
+    keychain: Option<Task<()>>,
+    /// How many of them are not answered.
+    asking: usize,
     /// When each of its surfaces was last asked for again.
     resynced: HashMap<String, Instant>,
     /// Shortcuts already reported as unusable, so that each is said once.
@@ -775,7 +780,12 @@ impl Keel {
             FromPlugin::TaskDone { id: done } => {
                 loaded.tasks.done(&done);
             }
-            FromPlugin::Secret { .. } => {}
+            FromPlugin::Secret {
+                request,
+                op,
+                key,
+                value,
+            } => self.plugin_secret(id, request, op, key, value, cx),
             FromPlugin::CloseDialog { id: closed } => {
                 loaded.dialog.take_if(|dialog| dialog.id == closed);
             }
@@ -1257,16 +1267,41 @@ impl Keel {
         source: PluginSource,
         cx: &mut Context<Self>,
     ) {
-        let Some(entry) = self.config.replaced_by(&program, &source) else {
+        let Some((entry, same_source)) = self.config.replaced_by(&program, &source) else {
             return self.add_plugins_from(vec![program], Some(source), cx);
+        };
+        let id = entry.id.clone();
+        if same_source || entry.secrets.is_empty() {
+            return self.replace_plugin(&id, program, source, cx);
+        }
+        // Another program of the same name does not inherit the secrets.
+        self.stop_plugin(&id, cx);
+        let replaced = id.clone();
+        self.forget_secrets(&id, cx, move |this, cx| {
+            if let Some(entry) = this.config.plugins.iter_mut().find(|p| p.id == replaced) {
+                entry.secrets.clear();
+            }
+            this.replace_plugin(&replaced, program, source, cx);
+        });
+    }
+
+    fn replace_plugin(
+        &mut self,
+        id: &str,
+        program: PathBuf,
+        source: PluginSource,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.config.plugins.iter_mut().find(|p| p.id == id) else {
+            return;
         };
         entry.program = program;
         entry.source = Some(source);
-        let (id, enabled) = (entry.id.clone(), entry.enabled);
-        self.plugin_updates.remove(&id);
+        let enabled = entry.enabled;
+        self.plugin_updates.remove(id);
         self.save();
         if enabled {
-            self.start_plugin(&id, cx);
+            self.start_plugin(id, cx);
         }
     }
 
@@ -1288,6 +1323,7 @@ impl Keel {
                 id: id.clone(),
                 program,
                 enabled: true,
+                secrets: Vec::new(),
                 source: source.clone(),
             });
             self.save();
@@ -1323,7 +1359,8 @@ impl Keel {
         }
     }
 
-    /// Takes it out of the list; neither the program nor its data is deleted.
+    /// Takes it out of the list and deletes its secrets; neither the program nor
+    /// its data is deleted.
     fn remove_plugin(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_plugin(id, cx);
         while let Some(at) = self
@@ -1333,8 +1370,11 @@ impl Keel {
         {
             self.close_tab(at, window, cx);
         }
-        self.config.plugins.retain(|p| p.id != id);
-        self.save();
+        let removed = id.to_owned();
+        self.forget_secrets(id, cx, move |this, _| {
+            this.config.plugins.retain(|p| p.id != removed);
+            this.save();
+        });
         cx.notify();
     }
 
