@@ -124,6 +124,11 @@ impl Surface {
         }
     }
 
+    /// Its tree was over a limit and is not drawn.
+    pub fn is_refused(&self) -> bool {
+        self.refused.is_some()
+    }
+
     #[cfg(test)]
     pub fn tree(&self) -> Option<&Node> {
         self.tree.as_ref()

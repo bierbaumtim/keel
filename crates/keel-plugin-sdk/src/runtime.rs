@@ -358,8 +358,14 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                 Incoming::Keel(ToPlugin::Setting { id, value }) => {
                     self.plugin.setting(&id, value, &mut self.context)
                 }
+                // Keel asks again when it cannot follow the patches.
+                Incoming::Keel(ToPlugin::Show { page }) if page == DIALOG => self.dialog = None,
                 Incoming::Keel(ToPlugin::Show { page }) => {
                     self.pages.insert(page, None);
+                }
+                Incoming::Keel(ToPlugin::Rejected { what, reason }) => {
+                    eprintln!("Keel refused {what}: {reason}");
+                    continue;
                 }
                 Incoming::Keel(ToPlugin::Hide { page }) => {
                     self.pages.remove(&page);
@@ -870,6 +876,24 @@ mod tests {
         );
         assert_eq!(said[3]["pages"][0]["title"], "de");
         assert_eq!(said[4]["sections"], said[1]["sections"]);
+    }
+
+    #[test]
+    fn shows_the_dialog_whole_when_keel_asks_again() {
+        let script = [
+            json!({"type": "hello", "protocol": "0.2", "language": "en"}),
+            json!({"type": "command", "command": "a"}),
+            json!({"type": "show", "page": "dialog"}),
+        ];
+        let input: String = script.iter().map(|line| format!("{line}\n")).collect();
+        let mut output = Vec::new();
+        run_on(Asking::default(), io::Cursor::new(input), &mut output).unwrap();
+        let said: Vec<Value> = BufReader::new(output.as_slice())
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect();
+        assert_eq!(kinds(&said), ["register", "view", "view"]);
+        assert_eq!(said[2]["surface"], "dialog");
     }
 
     #[test]

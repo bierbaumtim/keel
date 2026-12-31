@@ -14,8 +14,8 @@ use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};
 use keel_git::Git;
 use keel_plugin_protocol::{
-    Command, Content, DIALOG, Entry, Field, FieldKind, FromPlugin, Level, Node, Page, Section,
-    SectionContent, VERSION,
+    Command, Content, DIALOG, Entry, Field, FieldKind, FromPlugin, Level, Node, Page, Patch,
+    Section, SectionContent, ToPlugin, VERSION,
 };
 use serde_json::{Value, json};
 
@@ -747,13 +747,8 @@ async fn draws_every_component(cx: &mut TestAppContext) {
 /// An old plugin's properties must still mean something here, not only parse.
 #[test]
 fn old_messages_name_only_properties_that_exist() {
-    use keel_plugin_protocol::Patch;
-
-    let messages = [
-        include_str!("../../../../keel-plugin-protocol/tests/1.0-from-plugin.jsonl"),
-        include_str!("../../../../keel-plugin-protocol/tests/1.1-from-plugin.jsonl"),
-    ];
-    for line in messages.into_iter().flat_map(str::lines) {
+    let messages = include_str!("../../../../keel-plugin-protocol/tests/0.2-from-plugin.jsonl");
+    for line in messages.lines() {
         match serde_json::from_str(line).expect(line) {
             FromPlugin::View { tree, .. } => check(&tree),
             FromPlugin::Patch { patches, .. } => patches.iter().for_each(|patch| match patch {
@@ -909,7 +904,7 @@ async fn rejects_what_was_not_registered(cx: &mut TestAppContext) {
             .sections
             .insert("nope".into(), SectionContent::default());
         keel.plugin_message("x", FromPlugin::Update(content), cx);
-        assert_eq!(keel.toasts.len(), before + 1);
+        assert_eq!(keel.toasts.len(), before);
         assert!(listed(keel).is_empty());
     });
     remove_when_idle(cx, &root);
@@ -1003,6 +998,105 @@ async fn takes_one_more_register_after_a_change_of_language(cx: &mut TestAppCont
         keel.plugin_message("x", register("Notizen"), cx);
         keel.plugin_message("x", register("Again"), cx);
         assert_eq!(keel.plugin_title("x", "p"), "Notizen");
+    });
+    remove_when_idle(cx, &root);
+}
+
+/// Gives `x` a process that only keeps what is sent to it.
+fn listen(keel: &mut Keel) -> std::sync::mpsc::Receiver<ToPlugin> {
+    let (process, sent) = crate::plugin::Process::to_channel();
+    keel.plugins.get_mut("x").unwrap().process = Some(process);
+    sent
+}
+
+/// What of the messages to a plugin was refused.
+fn refused(sent: &std::sync::mpsc::Receiver<ToPlugin>) -> Vec<String> {
+    let what = |message| match message {
+        ToPlugin::Rejected { what, .. } => Some(what),
+        _ => None,
+    };
+    sent.try_iter().filter_map(what).collect()
+}
+
+#[gpui_kit::test]
+async fn says_why_something_was_refused(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "rejected").await;
+    view.update(cx, |keel, cx| {
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        keel.plugin_message("x", register, cx);
+        let sent = listen(keel);
+        let mut content = Content::default();
+        content
+            .sections
+            .insert("nope".into(), SectionContent::default());
+        let unstyled = Node {
+            id: "n".into(),
+            kind: "div".into(),
+            style: [("display".to_owned(), json!("NoSuch"))]
+                .into_iter()
+                .collect(),
+            ..Node::default()
+        };
+        let messages = [
+            FromPlugin::OpenUrl {
+                url: "file:///etc/passwd".into(),
+            },
+            FromPlugin::Copy {
+                text: "x".repeat(super::MAX_COPY + 1),
+            },
+            FromPlugin::OpenPage { page: "no".into() },
+            FromPlugin::OpenRepo { path: "/no".into() },
+            FromPlugin::Update(content),
+            FromPlugin::View {
+                surface: DIALOG.into(),
+                title: "T".into(),
+                ok: None,
+                dialog: "a".into(),
+                busy: false,
+                version: 1,
+                tree: unstyled,
+            },
+        ];
+        for message in messages {
+            keel.plugin_message("x", message, cx);
+        }
+        let what = [
+            "open_url",
+            "copy",
+            "open_page",
+            "open_repo",
+            "update",
+            "style",
+        ];
+        assert_eq!(refused(&sent), what);
+    });
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
+async fn asks_again_for_a_tree_whose_patch_does_not_fit(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "resync").await;
+    view.update(cx, |keel, cx| {
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        keel.plugin_message("x", register, cx);
+        let sent = listen(keel);
+        let surface = Keel::new_surface("x", "p", cx);
+        let loaded = keel.plugins.get_mut("x").unwrap();
+        loaded.surfaces.insert("p".into(), surface);
+        for _ in 0..2 {
+            let patch = FromPlugin::Patch {
+                surface: "p".into(),
+                patches: vec![Patch::Replace {
+                    id: "gone".into(),
+                    node: Node::default(),
+                }],
+                version: 2,
+            };
+            keel.plugin_message("x", patch, cx);
+        }
+        let asked: Vec<_> = sent.try_iter().collect();
+        assert_eq!(asked, [ToPlugin::Show { page: "p".into() }]);
+        assert!(keel.plugins["x"].error.is_none());
     });
     remove_when_idle(cx, &root);
 }

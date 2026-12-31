@@ -1,0 +1,12 @@
+{"type":"hello","protocol":"0.2","language":"de"}
+{"type":"ready","data":null}
+{"type":"language","language":"en"}
+{"type":"command","command":"count"}
+{"type":"show","page":"notes"}
+{"type":"hide","page":"notes"}
+{"type":"event","surface":"notes","node":"add","name":"on_click","value":null,"version":1}
+{"type":"event","surface":"dialog","node":"","name":"ok","dialog":"new"}
+{"type":"folder","id":"root","path":"/s"}
+{"type":"section","section":"net","collapsed":true}
+{"type":"setting","id":"x","value":4}
+{"type":"rejected","what":"copy","reason":"too long"}

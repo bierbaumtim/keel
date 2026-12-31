@@ -23,11 +23,11 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use keel_plugin_protocol::{
-    Command as PluginCommand, Content, DIALOG, Entry, Field, FieldKind, FromPlugin, Level, Page,
-    Section, ToPlugin, TreeError, VERSION, compatible,
+    Command as PluginCommand, Content, DIALOG, Entry, Field, FieldKind, FromPlugin, Level, Node,
+    Page, Patch, Section, ToPlugin, TreeError, VERSION, compatible,
 };
 use rust_i18n::t;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 pub(super) use self::surface::lucide;
 use self::surface::{Surface, SurfaceEvent, dialog_button};
@@ -69,6 +69,13 @@ const MAX_COPY: usize = 8 * 1024 * 1024;
 
 const TOASTS: usize = 5;
 const TOAST_SPAN: Duration = Duration::from_secs(10);
+
+/// How often a plugin is told in `TOAST_SPAN` that something was refused: more
+/// would fill the pipe to one that does not read them.
+const REJECTIONS: usize = 20;
+
+/// A surface whose patches do not fit is asked for again at most this often.
+const RESYNC_EVERY: Duration = Duration::from_secs(1);
 
 type Shown = (Entity<Surface>, Subscription);
 
@@ -114,6 +121,10 @@ pub(super) struct Loaded {
     saver: Option<Task<()>>,
     /// The start of the span its toasts are counted in, and how many it had.
     toasted: Option<(Instant, usize)>,
+    /// The same for what it was told was refused.
+    rejected: Option<(Instant, usize)>,
+    /// When each of its surfaces was last asked for again.
+    resynced: HashMap<String, Instant>,
     /// Shortcuts already reported as unusable, so that each is said once.
     refused: Vec<String>,
     /// What it keeps running, as it said last, and what that belongs to.
@@ -157,21 +168,79 @@ impl Loaded {
     }
 
     fn may_toast(&mut self) -> bool {
+        within(&mut self.toasted, TOASTS)
+    }
+
+    fn may_resync(&mut self, surface: &str) -> bool {
         let now = Instant::now();
-        match &mut self.toasted {
-            Some((since, count)) if now.duration_since(*since) < TOAST_SPAN => {
-                *count += 1;
-                *count <= TOASTS
-            }
-            _ => {
-                self.toasted = Some((now, 1));
-                true
-            }
+        let last = self.resynced.get(surface);
+        let may = last.is_none_or(|last| now.duration_since(*last) >= RESYNC_EVERY);
+        if may {
+            self.resynced.insert(surface.to_owned(), now);
+        }
+        may
+    }
+}
+
+/// Counts one more in the span that runs, or the first of a new one.
+fn within(counted: &mut Option<(Instant, usize)>, limit: usize) -> bool {
+    let now = Instant::now();
+    match counted {
+        Some((since, count)) if now.duration_since(*since) < TOAST_SPAN => {
+            *count += 1;
+            *count <= limit
+        }
+        _ => {
+            *counted = Some((now, 1));
+            true
         }
     }
 }
 
+/// The first element of a tree with a style that cannot be read.
+fn unreadable_style(node: &Node) -> Option<&str> {
+    let readable = |map: &Map<String, Value>| {
+        map.is_empty()
+            || serde_json::from_value::<StyleRefinement>(Value::Object(map.clone())).is_ok()
+    };
+    if [&node.style, &node.hover, &node.active]
+        .into_iter()
+        .all(readable)
+    {
+        node.children.iter().find_map(unreadable_style)
+    } else {
+        Some(&node.id)
+    }
+}
+
 impl Keel {
+    /// Tells a plugin that what it asked for was not done, for its author.
+    fn reject(&mut self, id: &str, what: &str, reason: impl Into<String>, cx: &mut Context<Self>) {
+        let Some(loaded) = self.plugins.get_mut(id) else {
+            return;
+        };
+        if within(&mut loaded.rejected, REJECTIONS) {
+            let message = ToPlugin::Rejected {
+                what: what.to_owned(),
+                reason: reason.into(),
+            };
+            self.plugin_send(id, message, cx);
+        }
+    }
+
+    /// The parts of a tree that will not show as meant.
+    fn check_styles<'a>(
+        &mut self,
+        id: &str,
+        mut trees: impl Iterator<Item = &'a Node>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(node) = trees.find_map(unreadable_style) {
+            let reason = format!("a style of \"{node}\" cannot be read");
+            self.reject(id, "style", reason, cx);
+        }
+    }
+
     pub(super) fn start_plugins(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<String> = self
             .config
@@ -407,9 +476,7 @@ impl Keel {
                 .ok();
         }));
         for name in shown.undeclared {
-            if self.plugins.get_mut(id).is_some_and(Loaded::may_toast) {
-                self.plugin_error(id, t!("plugin_undeclared", id = name).into());
-            }
+            self.reject(id, "update", format!("\"{name}\" was not registered"), cx);
         }
         for text in unusable {
             self.plugin_error(id, text);
@@ -555,6 +622,19 @@ impl Keel {
             return;
         }
         let mut unusable = Vec::new();
+        match &message {
+            FromPlugin::View { tree, .. } => self.check_styles(id, std::iter::once(tree), cx),
+            FromPlugin::Patch { patches, .. } => {
+                let nodes = patches.iter().map(|patch| match patch {
+                    Patch::Update { node } | Patch::Replace { node, .. } => node,
+                });
+                self.check_styles(id, nodes, cx);
+            }
+            _ => {}
+        }
+        let Some(loaded) = self.plugins.get_mut(id) else {
+            return;
+        };
         match message {
             FromPlugin::Register {
                 protocol,
@@ -670,13 +750,17 @@ impl Keel {
                     loaded.surfaces.get(&surface)
                 };
                 // A dialog the user closed, or a tab never shown: nothing to do.
-                if let Some((shown, _)) = shown
-                    && let Err(TreeError::NoSuchNode(_)) = shown.update(cx, |surface, cx| {
-                        surface.version = version;
-                        surface.patch(patches, cx)
-                    })
-                {
-                    loaded.error = Some(t!("plugin_bad_patch").into());
+                if let Some((shown, _)) = shown {
+                    let lost = shown.update(cx, |shown, cx| {
+                        shown.version = version;
+                        let missed =
+                            matches!(shown.patch(patches, cx), Err(TreeError::NoSuchNode(_)));
+                        // One over a limit may be back under it.
+                        missed || shown.is_refused()
+                    });
+                    if lost && loaded.may_resync(&surface) {
+                        self.plugin_send(id, ToPlugin::Show { page: surface }, cx);
+                    }
                 }
             }
             FromPlugin::CloseDialog { id: closed } => {
@@ -722,7 +806,11 @@ impl Keel {
                 self.toasts.push(toast.title(name));
             }
             FromPlugin::OpenPage { page } => {
-                if loaded.has_page(&page) && loaded.may_open() {
+                if !loaded.has_page(&page) {
+                    self.reject(id, "open_page", format!("there is no page \"{page}\""), cx);
+                } else if !loaded.may_open() {
+                    self.reject(id, "open_page", "one page or repository a second", cx);
+                } else {
                     self.plugin_opens.push(Tab::Plugin {
                         plugin: id.to_owned(),
                         page,
@@ -748,7 +836,11 @@ impl Keel {
                     .opened_url
                     .is_none_or(|last| now.duration_since(last) >= URL_EVERY);
                 // Only web addresses: a plugin does not get to start other programs.
-                if fresh && (url.starts_with("http://") || url.starts_with("https://")) {
+                if !url.starts_with("http://") && !url.starts_with("https://") {
+                    self.reject(id, "open_url", "only http and https are opened", cx);
+                } else if !fresh {
+                    self.reject(id, "open_url", "one address a second", cx);
+                } else {
                     loaded.opened_url = Some(now);
                     cx.open_url(&url);
                 }
@@ -756,6 +848,8 @@ impl Keel {
             FromPlugin::Copy { text } => {
                 if text.len() <= MAX_COPY {
                     cx.write_to_clipboard(ClipboardItem::new_string(text));
+                } else {
+                    self.reject(id, "copy", format!("more than {MAX_COPY} bytes"), cx);
                 }
             }
             FromPlugin::PickFolder { id: pick } => {
@@ -792,7 +886,12 @@ impl Keel {
             }
             FromPlugin::OpenRepo { path } => {
                 let path = PathBuf::from(path);
-                if self.rows.iter().any(|row| row.entry.path == path) && loaded.may_open() {
+                if !self.rows.iter().any(|row| row.entry.path == path) {
+                    let reason = format!("Keel lists no repository {}", path.display());
+                    self.reject(id, "open_repo", reason, cx);
+                } else if !loaded.may_open() {
+                    self.reject(id, "open_repo", "one page or repository a second", cx);
+                } else {
                     self.plugin_opens.push(Tab::Repo(path));
                 }
             }

@@ -38,6 +38,8 @@ pub enum ToPlugin {
     Hello { protocol: String, language: String },
     /// The plugin was accepted; `data` is what it saved last.
     Ready { data: Value },
+    /// Keel did not do what the plugin asked; for its author.
+    Rejected { what: String, reason: String },
     /// Keel is shown in another language now. The plugin answers with `register`
     /// and everything else again.
     Language { language: String },
@@ -429,7 +431,6 @@ pub enum FromPlugin {
         version: u64,
     },
     CloseDialog {
-        #[serde(default)]
         id: String,
     },
     /// The plugin has dealt with OK and keeps the dialog.

@@ -147,6 +147,19 @@ impl Process {
 
     /// Never waits. If the plugin does not read what is sent, [`Self::is_stuck`]
     /// says so, and the message is lost with it.
+    /// One without a program, for tests to read what would be sent to it.
+    #[cfg(test)]
+    pub fn to_channel() -> (Self, mpsc::Receiver<ToPlugin>) {
+        let (input, sent) = mpsc::sync_channel(QUEUE);
+        let process = Self {
+            child: None,
+            input: Some(input),
+            busy: false,
+            stuck: Arc::default(),
+        };
+        (process, sent)
+    }
+
     pub fn send(&self, message: ToPlugin) {
         // A plugin that is gone says so through its output.
         let Some(input) = &self.input else { return };
@@ -555,9 +568,9 @@ mod tests {
 
     #[test]
     fn says_once_that_lines_are_unreadable_and_gives_up() {
-        let mut input = b"a\n\xff\nb\nc\nd\n{\"type\":\"close_dialog\"}\n".to_vec();
+        let mut input = b"a\n\xff\nb\nc\nd\n{\"type\":\"close_dialog\",\"id\":\"a\"}\n".to_vec();
         input.extend(b"x\n".repeat(UNREADABLE + 1));
-        input.extend(b"{\"type\":\"close_dialog\"}\n");
+        input.extend(b"{\"type\":\"close_dialog\",\"id\":\"a\"}\n");
         let mut outputs = Vec::new();
         let room = |_| Some(Permit::default());
         let going = read_outputs(io::Cursor::new(input), room, |output| {
