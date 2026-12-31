@@ -82,7 +82,11 @@
   spinner until the SDK has answered; for longer work return the dialog with
   `.busy(true)`.
 - On cancel the dialog is closed already; just drop the state.
-- `.masked()` for passwords, and never log or save them.
+- `.masked()` for passwords, and never log or `save` them. To keep one use
+  `cx.secret_set(key, value, Msg::..)`: it goes into the system's keychain,
+  apart from other plugins, and `secret_get` reads it back. Each calls your
+  message once with the result. A key is up to 128 letters, digits, `-`, `_` or
+  `.`, a value up to 2560 bytes of UTF-16, a plugin keeps up to 100.
 
 ## Folders
 

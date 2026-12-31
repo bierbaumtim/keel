@@ -66,6 +66,14 @@ Regeln:
 3. Dann wird entschieden: die alte Eigenschaft in Keel auf die neue Methode abbilden, oder die Version erhöhen.
 4. Tests spielen gespeicherte Nachrichten veröffentlichter, noch unterstützter Versionen gegen das aktuelle Keel ab und prüfen, dass es jede genannte Komponente und Eigenschaft noch gibt.
 
+### Geheimnisse
+
+Ein Plugin fragt mit `secret { request, op, key, value }` (`get`, `set`, `delete`; im SDK `Context::secret_get`, `secret_set`, `secret_delete`) und bekommt genau eine Antwort `secret_result`. Keel legt unter einer zufälligen ID je Plugin ab, die nur Keel kennt: Ein Plugin kann die Einträge eines anderen nicht benennen. Ein Schlüssel hat 1 bis 128 Zeichen aus Buchstaben, Ziffern, `-`, `_` und `.`, ein Wert höchstens 2560 Byte in UTF-16, ein Plugin höchstens 100 Einträge.
+
+Beim Entfernen eines Plugins löscht Keel seine Geheimnisse; geht das nicht, bleibt es abgeschaltet in der Liste. Eine neuere Version aus derselben Quelle behält sie, ein anderes Programm mit nur demselben Dateinamen nicht.
+
+**Kein Schutz** vor anderen Programmen desselben Nutzers: Sie können den Schlüsselbund lesen, auch andere Plugins an Keel vorbei, denn es gibt keine Sandbox.
+
 ### Datenablage
 
 Alle Daten von Keel liegen an **einem Ort**, auch die der Plugins. Das Protokoll enthält dafür ein Settings-Repository: Ein Plugin lädt und speichert seine Daten über Nachrichten an Keel und legt selbst keine Dateien ab.
@@ -191,7 +199,7 @@ Code-Editor oder Commit-Graph eines Plugins sind damit nicht sinnvoll umsetzbar.
 ## 7. Regeln aus dem Projekt
 
 - Ein Plugin startet nur durch eine ausdrückliche Handlung des Nutzers: Er trägt es ein oder aktiviert es.
-- Keel speichert keine Zugangsdaten. Braucht ein Plugin Zugangsdaten, nutzt es vorhandene Anmeldungen oder den Schlüsselbund des Systems. Das ist die einzige Ausnahme von der Ablage an einem Ort. Passwortfelder sind maskiert, ihr Inhalt wird nie protokolliert.
+- Keel speichert Zugangsdaten nur für Plugins und nur im Schlüsselbund des Systems, je Plugin getrennt (Abschnitt „Geheimnisse“). Vorhandene Anmeldungen gehen vor. Das ist die einzige Ausnahme von der Ablage an einem Ort. Passwortfelder sind maskiert, ihr Inhalt wird nie protokolliert.
 - Texte aus Plugins stehen nicht in `app.yml`. Keels eigene neue Texte (Platzhalter, Ablehnungsgrund) stehen dort mit `en` und `de`.
 
 ## 8. Phasen

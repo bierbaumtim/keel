@@ -27,7 +27,7 @@ Developed on macOS; Windows is a target but has not been tried on a real machine
 - Sparse checkout of chosen folders and files; blame skips the commits in `.git-blame-ignore-revs`
 - Across all repositories: text search, recent commits, and clean-up of merged or gone branches
 
-Keel stores no credentials. It uses your existing credential helpers, SSH agent and signing setup, and passes an SSH or GPG key passphrase through when one is asked for.
+Keel stores no credentials of its own. It uses your existing credential helpers, SSH agent and signing setup, and passes an SSH or GPG key passphrase through when one is asked for. A plugin can keep secrets in the system keychain through Keel, apart from other plugins; other programs of your user can read the keychain too.
 
 **Notifications** from GitHub and GitLab, read through the `gh` and `glab` CLIs with their own login (install and log in to them first; Keel stores nothing). The sidebar shows the unread count.
 

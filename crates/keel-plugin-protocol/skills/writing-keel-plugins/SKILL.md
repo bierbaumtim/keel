@@ -61,7 +61,7 @@ Do not guess a builder method; look it up there.
 | Every id is unique on its page and stays with its item. Give `.id()` to inputs and to anything in a list that changes | Inputs lose their text or take another one's |
 | Say what you have once (`sections`, `pages`, `overview`, `settings`, `commands`) and what changes in `content` | Keel ignores a second `register` |
 | What you start, you stop in `closed()`; while it runs say so with `cx.busy` | Without `busy`, Keel kills the plugin at once: `closed` may not run, and processes you detached stay behind |
-| No credentials in `cx.save`; use the system's keychain or existing logins | They are written to a plain file |
+| No credentials in `cx.save`; use existing logins, or `cx.secret_set` and `cx.secret_get` | They are written to a plain file |
 | The package builds exactly one program; commit `Cargo.lock` | Keel's install from git fails, or builds with other versions |
 
 | To show or ask | Use |

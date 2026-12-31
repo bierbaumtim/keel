@@ -233,8 +233,8 @@ impl<M> Context<M> {
         &self.language
     }
 
-    /// Stores the plugin's data where Keel keeps its own. No passwords: use the
-    /// system's keychain or logins that exist.
+    /// Stores the plugin's data where Keel keeps its own. No passwords: use
+    /// logins that exist or [`Context::secret_set`].
     pub fn save(&mut self, data: Value) {
         self.out.push(FromPlugin::Save { data });
     }
