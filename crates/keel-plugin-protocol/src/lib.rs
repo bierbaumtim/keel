@@ -38,6 +38,8 @@ pub enum ToPlugin {
     Hello { protocol: String, language: String },
     /// The plugin was accepted; `data` is what it saved last.
     Ready { data: Value },
+    /// The user asked to stop a task that says it can be.
+    CancelTask { id: String },
     /// Keel did not do what the plugin asked; for its author.
     Rejected { what: String, reason: String },
     /// Keel is shown in another language now. The plugin answers with `register`
@@ -331,6 +333,46 @@ pub struct Content {
     pub commands: Option<Vec<Command>>,
 }
 
+/// Long work of a plugin, listed by Keel while it runs.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// From 0 to 1; without it Keel shows that it works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancellable: bool,
+}
+
+impl Task {
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
+    }
+
+    pub fn progress(mut self, progress: f32) -> Self {
+        self.progress = Some(progress);
+        self
+    }
+
+    /// Keel shows a button that sends `cancel_task`.
+    pub fn cancellable(mut self) -> Self {
+        self.cancellable = true;
+        self
+    }
+}
+
 /// One line of a context menu; without an id it is a separator.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct MenuEntry {
@@ -431,6 +473,11 @@ pub enum FromPlugin {
         version: u64,
     },
     CloseDialog {
+        id: String,
+    },
+    /// Long work: a new id starts a task, a known one says how far it is.
+    Task(Task),
+    TaskDone {
         id: String,
     },
     /// The plugin has dealt with OK and keeps the dialog.

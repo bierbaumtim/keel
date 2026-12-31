@@ -1,14 +1,15 @@
 //! The loop of a plugin: read a message, update, send what changed.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, BufRead, Read as _, Write};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use keel_plugin_protocol as protocol;
 use keel_plugin_protocol::{
-    Command, Content, DIALOG, Field, FromPlugin, Level, Node, Page, Section, ToPlugin,
+    Command, Content, DIALOG, Field, FromPlugin, Level, Node, Page, Section, Task, ToPlugin,
 };
 use serde_json::Value;
 
@@ -79,6 +80,10 @@ pub trait Plugin {
     /// The user folded or unfolded a section of the sidebar. Keep it and say so
     /// in [`Plugin::content`].
     fn section(&mut self, _section: &str, _collapsed: bool, _cx: &mut Context<Self::Msg>) {}
+
+    /// The user asked to stop the task `id`; say [`Context::task_done`] when
+    /// it has.
+    fn cancel_task(&mut self, _id: &str, _cx: &mut Context<Self::Msg>) {}
 
     /// Keel closed the input: stop what runs, then return. Keel waits for this
     /// as long as the last [`Context::busy`] said it must.
@@ -160,8 +165,54 @@ impl<M> Proxy<M> {
 }
 
 /// What a plugin can ask of Keel.
+/// A little over Keel's 100 ms, so that jitter does not get an update dropped.
+const PROGRESS_EVERY: Duration = Duration::from_millis(110);
+
+/// Holds back progress until Keel takes the next, one task after another.
+#[derive(Default)]
+struct Pacer {
+    started: BTreeSet<String>,
+    waiting: VecDeque<Task>,
+    next: Option<Instant>,
+}
+
+impl Pacer {
+    /// The task, if it may be said at once: it is new.
+    fn put(&mut self, task: Task) -> Option<Task> {
+        if self.started.insert(task.id.clone()) {
+            return Some(task);
+        }
+        match self.waiting.iter_mut().find(|held| held.id == task.id) {
+            Some(held) => *held = task,
+            None => self.waiting.push_back(task),
+        }
+        None
+    }
+
+    fn done(&mut self, id: &str) {
+        self.started.remove(id);
+        self.waiting.retain(|held| held.id != id);
+    }
+
+    fn due(&mut self, now: Instant) -> Option<Task> {
+        if self.next.is_some_and(|next| now < next) {
+            return None;
+        }
+        let task = self.waiting.pop_front()?;
+        self.next = Some(now + PROGRESS_EVERY);
+        Some(task)
+    }
+
+    /// How long until something held back is due.
+    fn wait(&self, now: Instant) -> Option<Duration> {
+        let next = self.next.unwrap_or(now);
+        (!self.waiting.is_empty()).then(|| next.saturating_duration_since(now))
+    }
+}
+
 pub struct Context<M> {
     language: String,
+    tasks: Pacer,
     sender: Sender<Incoming<M>>,
     out: Vec<FromPlugin>,
     /// Sent once the trees that hold these elements are.
@@ -232,6 +283,21 @@ impl<M> Context<M> {
         });
     }
 
+    /// Lists long work in Keel: a new id starts it, the same one again says how
+    /// far it is. Call it as often as you like; the newest is passed on.
+    pub fn task(&mut self, task: Task) {
+        if let Some(start) = self.tasks.put(task) {
+            self.out.push(FromPlugin::Task(start));
+        }
+    }
+
+    /// Takes a task off the list.
+    pub fn task_done(&mut self, id: impl Into<String>) {
+        let id = id.into();
+        self.tasks.done(&id);
+        self.out.push(FromPlugin::TaskDone { id });
+    }
+
     pub fn proxy(&self) -> Proxy<M> {
         Proxy(self.sender.clone())
     }
@@ -256,6 +322,7 @@ pub fn run_on<P: Plugin>(
         writer,
         context: Context {
             language: "en".into(),
+            tasks: Pacer::default(),
             sender,
             out: Vec::new(),
             values: Vec::new(),
@@ -318,7 +385,21 @@ struct Runtime<P: Plugin, W> {
 
 impl<P: Plugin, W: Write> Runtime<P, W> {
     fn serve(mut self, receiver: Receiver<Incoming<P::Msg>>) -> io::Result<()> {
-        for incoming in receiver {
+        loop {
+            if let Some(task) = self.context.tasks.due(Instant::now()) {
+                self.send(&FromPlugin::Task(task))?;
+            }
+            let incoming = match self.context.tasks.wait(Instant::now()) {
+                Some(wait) => match receiver.recv_timeout(wait) {
+                    Ok(incoming) => incoming,
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                },
+                None => match receiver.recv() {
+                    Ok(incoming) => incoming,
+                    Err(_) => break,
+                },
+            };
             let mut confirmed = None;
             match incoming {
                 Incoming::Closed => {
@@ -385,6 +466,9 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                     {
                         self.plugin.update(msg, &mut self.context);
                     }
+                }
+                Incoming::Keel(ToPlugin::CancelTask { id }) => {
+                    self.plugin.cancel_task(&id, &mut self.context)
                 }
                 Incoming::Keel(ToPlugin::Unknown) => continue,
             }
@@ -894,6 +978,86 @@ mod tests {
             .collect();
         assert_eq!(kinds(&said), ["register", "view", "view"]);
         assert_eq!(said[2]["surface"], "dialog");
+    }
+
+    /// Two tasks that report far more often than Keel takes.
+    struct Busy;
+
+    impl Plugin for Busy {
+        type Msg = ();
+
+        fn name(&self) -> String {
+            "Busy".into()
+        }
+
+        fn command(&mut self, command: &str, cx: &mut Context<()>) {
+            if command == "start" {
+                cx.task(Task::new("a", "A"));
+                cx.task(Task::new("b", "B"));
+            }
+            for step in 1..=50 {
+                cx.task(Task::new("a", "A").progress(step as f32 / 50.));
+                cx.task(Task::new("b", "B").progress(step as f32 / 50.));
+            }
+            if command == "end" {
+                cx.task_done("a");
+            }
+        }
+
+        fn cancel_task(&mut self, id: &str, cx: &mut Context<()>) {
+            cx.task_done(id);
+        }
+
+        fn update(&mut self, _msg: (), _cx: &mut Context<()>) {}
+
+        fn view(&self, _page: &str) -> Element<()> {
+            text("")
+        }
+    }
+
+    #[test]
+    fn paces_progress_and_takes_turns() {
+        let (input, mut keel) = io::pipe().unwrap();
+        let (output, writer) = io::pipe().unwrap();
+        let plugin = thread::spawn(move || run_on(Busy, BufReader::new(input), writer));
+        let mut lines = BufReader::new(output).lines();
+        let mut send = move |line: Value| writeln!(keel, "{line}").unwrap();
+        let mut next = move || {
+            let line = lines.next()?.unwrap();
+            let message: Value = serde_json::from_str(&line).unwrap();
+            let id = message["id"].as_str().unwrap_or_default().to_owned();
+            Some((message["type"].as_str().unwrap().to_owned(), id, message))
+        };
+        let command = |command: &str| json!({"type": "command", "command": command});
+        send(json!({"type": "hello", "protocol": "0.2", "language": "en"}));
+        next();
+        send(command("start"));
+        for id in ["a", "b"] {
+            let (kind, of, message) = next().unwrap();
+            assert_eq!(
+                (&*kind, &*of, &message["progress"]),
+                ("task", id, &Value::Null)
+            );
+        }
+        let mut paced = |id: &str| {
+            let (kind, of, message) = next().unwrap();
+            assert_eq!((&*kind, &*of), ("task", id));
+            assert_eq!(message["progress"], 1.0);
+            std::time::Instant::now()
+        };
+        let first = paced("a");
+        assert!(paced("b") - first >= std::time::Duration::from_millis(90));
+        send(command("end"));
+        let (kind, of, _) = next().unwrap();
+        assert_eq!((&*kind, &*of), ("task_done", "a"), "done does not wait");
+        let (kind, of, _) = next().unwrap();
+        assert_eq!((&*kind, &*of), ("task", "b"), "a says nothing after done");
+        send(json!({"type": "cancel_task", "id": "b"}));
+        let (kind, of, _) = next().unwrap();
+        assert_eq!((&*kind, &*of), ("task_done", "b"));
+        drop(send);
+        assert!(next().is_none());
+        plugin.join().unwrap().unwrap();
     }
 
     #[test]

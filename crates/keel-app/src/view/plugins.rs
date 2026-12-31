@@ -763,6 +763,7 @@ impl Keel {
                     }
                 }
             }
+            FromPlugin::Task(_) | FromPlugin::TaskDone { .. } => {}
             FromPlugin::CloseDialog { id: closed } => {
                 loaded.dialog.take_if(|dialog| dialog.id == closed);
             }

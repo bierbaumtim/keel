@@ -10,7 +10,7 @@ mod style;
 pub use element::*;
 pub use keel_plugin_protocol::{
     Command, Content, Entry, Field, FieldKind, ItemAction, Level, Mark, MenuEntry, Page, Section,
-    SectionContent, Tone,
+    SectionContent, Task, Tone,
 };
 pub use runtime::{Context, Dialog, Plugin, Proxy, run, run_on};
 pub use serde_json::{Value, json};

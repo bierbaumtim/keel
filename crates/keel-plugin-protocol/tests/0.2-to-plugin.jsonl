@@ -7,6 +7,7 @@
 {"type":"event","surface":"notes","node":"add","name":"on_click","value":null,"version":1}
 {"type":"event","surface":"dialog","node":"","name":"ok","dialog":"new"}
 {"type":"folder","id":"root","path":"/s"}
+{"type":"cancel_task","id":"build"}
 {"type":"section","section":"net","collapsed":true}
 {"type":"setting","id":"x","value":4}
 {"type":"rejected","what":"copy","reason":"too long"}

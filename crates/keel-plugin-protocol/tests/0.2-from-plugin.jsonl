@@ -15,3 +15,5 @@
 {"type":"open_url","url":"http://localhost:5000"}
 {"type":"copy","text":"x"}
 {"type":"pick_folder","id":"root"}
+{"type":"task","id":"build","title":"Build","detail":"Api","progress":0.5,"cancellable":true}
+{"type":"task_done","id":"build"}
