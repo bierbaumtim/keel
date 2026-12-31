@@ -1454,6 +1454,12 @@ plugin_stuck:
 plugin_broken:
   en: "The plugin sends only unreadable lines, and was stopped."
   de: "Das Plugin sendet nur unlesbare Zeilen und wurde gestoppt."
+plugin_tree_too_deep:
+  en: "The plugin's page is nested deeper than %{limit} levels."
+  de: "Die Seite des Plugins ist tiefer als %{limit} Ebenen verschachtelt."
+plugin_tree_too_large:
+  en: "The plugin's page has more than %{limit} elements."
+  de: "Die Seite des Plugins hat mehr als %{limit} Elemente."
 plugin_unreadable:
   en: "The plugin sent a line that is no message."
   de: "Das Plugin hat eine Zeile gesendet, die keine Nachricht ist."

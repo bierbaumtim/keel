@@ -5,6 +5,8 @@
 
 mod components;
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -396,15 +398,6 @@ impl Node {
         self.events.iter().any(|name| name == event)
     }
 
-    fn find_mut(&mut self, id: &str) -> Option<&mut Node> {
-        if self.id == id {
-            return Some(self);
-        }
-        self.children
-            .iter_mut()
-            .find_map(|child| child.find_mut(id))
-    }
-
     /// The node without its children.
     fn shallow(&self) -> Node {
         Node {
@@ -466,19 +459,125 @@ fn compare(old: &Node, new: &Node, patches: &mut Vec<Patch>) {
     }
 }
 
-/// Applies the patches; `false` if one names a node the tree does not have, and
-/// the tree is then not to be trusted.
-pub fn apply(tree: &mut Node, patches: Vec<Patch>) -> bool {
-    patches.into_iter().all(|patch| {
-        match patch {
-            Patch::Update { mut node } => tree.find_mut(&node.id).map(|old| {
-                node.children = std::mem::take(&mut old.children);
-                *old = node;
-            }),
-            Patch::Replace { id, node } => tree.find_mut(&id).map(|old| *old = node),
+/// Levels a tree may have, its root being the first. A `view` deeper than about
+/// 62 cannot be parsed at all, so the limit is below that and can be named.
+pub const MAX_DEPTH: usize = 60;
+
+/// Elements a tree may have: Keel draws every one of them.
+pub const MAX_NODES: usize = 10_000;
+
+/// Why a tree is not taken.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TreeError {
+    NoSuchNode(String),
+    TooDeep,
+    TooLarge,
+}
+
+/// Whether the tree is within the limits.
+pub fn check(tree: &Node) -> Result<(), TreeError> {
+    fn measure(node: &Node, depth: usize, nodes: &mut usize) -> Result<(), TreeError> {
+        count(depth, nodes)?;
+        node.children
+            .iter()
+            .try_for_each(|child| measure(child, depth + 1, nodes))
+    }
+    measure(tree, 1, &mut 0)
+}
+
+fn count(depth: usize, nodes: &mut usize) -> Result<(), TreeError> {
+    *nodes += 1;
+    if depth > MAX_DEPTH {
+        Err(TreeError::TooDeep)
+    } else if *nodes > MAX_NODES {
+        Err(TreeError::TooLarge)
+    } else {
+        Ok(())
+    }
+}
+
+/// The patches still to apply, found by the id of the node each is for. A patch
+/// is large, so they stay where they are and only their places are grouped.
+struct Waiting {
+    patches: Vec<Option<Patch>>,
+    by_id: HashMap<String, Places>,
+}
+
+/// Almost every node has one patch, which then needs no list of its own.
+enum Places {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+impl Waiting {
+    fn new(patches: Vec<Patch>) -> Self {
+        let mut by_id = HashMap::<String, Places>::with_capacity(patches.len());
+        for (at, patch) in patches.iter().enumerate() {
+            let id = match patch {
+                Patch::Update { node } => &node.id,
+                Patch::Replace { id, .. } => id,
+            };
+            match by_id.get_mut(id) {
+                None => drop(by_id.insert(id.clone(), Places::One(at))),
+                Some(places @ Places::One(_)) => {
+                    if let Places::One(first) = *places {
+                        *places = Places::Many(vec![first, at]);
+                    }
+                }
+                Some(Places::Many(places)) => places.push(at),
+            }
         }
-        .is_some()
-    })
+        Self {
+            patches: patches.into_iter().map(Some).collect(),
+            by_id,
+        }
+    }
+
+    fn apply_to(&mut self, node: &mut Node) {
+        // A replacement may have another id, which may have patches of its own.
+        while let Some(places) = self.by_id.remove(&node.id) {
+            let places = match places {
+                Places::One(at) => &[at][..],
+                Places::Many(ref places) => places,
+            };
+            for &at in places {
+                match self.patches.get_mut(at).and_then(Option::take) {
+                    Some(Patch::Update { node: mut new }) => {
+                        new.children = std::mem::take(&mut node.children);
+                        *node = new;
+                    }
+                    Some(Patch::Replace { node: new, .. }) => *node = new,
+                    None => {}
+                }
+            }
+        }
+    }
+}
+
+/// Applies the patches in one pass over the tree. After an error the tree is not
+/// to be trusted.
+pub fn apply(tree: &mut Node, patches: Vec<Patch>) -> Result<(), TreeError> {
+    let mut waiting = Waiting::new(patches);
+    visit(tree, &mut waiting, 1, &mut 0)?;
+    match waiting.by_id.into_keys().next() {
+        Some(id) => Err(TreeError::NoSuchNode(id)),
+        None => Ok(()),
+    }
+}
+
+// The limits are checked on the way down, so that replacements inside
+// replacements cannot grow a tree the recursion does not survive.
+fn visit(
+    node: &mut Node,
+    waiting: &mut Waiting,
+    depth: usize,
+    nodes: &mut usize,
+) -> Result<(), TreeError> {
+    waiting.apply_to(node);
+    count(depth, nodes)?;
+    node.children
+        .iter_mut()
+        .try_for_each(|child| visit(child, waiting, depth + 1, nodes))
 }
 
 #[cfg(test)]
@@ -495,6 +594,86 @@ mod tests {
         };
         node.props.insert("text".into(), label.into());
         node
+    }
+
+    /// A tree `levels` deep, with the ids `n{first}` downwards.
+    fn chain(first: usize, levels: usize) -> Node {
+        let mut tree = node(&format!("n{}", first + levels - 1), "", vec![]);
+        for at in (first..first + levels - 1).rev() {
+            tree = node(&format!("n{at}"), "", vec![tree]);
+        }
+        tree
+    }
+
+    fn wide(children: usize) -> Node {
+        let children = (0..children).map(|at| node(&at.to_string(), "", vec![]));
+        node("r", "", children.collect())
+    }
+
+    #[test]
+    fn refuses_a_tree_that_is_too_deep_or_too_large() {
+        assert_eq!(check(&chain(0, MAX_DEPTH)), Ok(()));
+        assert_eq!(check(&chain(0, MAX_DEPTH + 1)), Err(TreeError::TooDeep));
+        assert_eq!(check(&wide(MAX_NODES - 1)), Ok(()));
+        assert_eq!(check(&wide(MAX_NODES)), Err(TreeError::TooLarge));
+    }
+
+    #[test]
+    fn a_replacement_inside_a_replacement_ends_at_the_limit() {
+        let mut tree = chain(0, 1);
+        let patches = (0..10_000)
+            .map(|at| Patch::Replace {
+                id: format!("n{}", at * 49),
+                node: chain(at * 49, 50),
+            })
+            .collect();
+        assert_eq!(apply(&mut tree, patches), Err(TreeError::TooDeep));
+    }
+
+    #[test]
+    fn a_patch_for_a_missing_node_is_an_error() {
+        let patch = Patch::Replace {
+            id: "nope".into(),
+            node: chain(0, 1),
+        };
+        let missing = Err(TreeError::NoSuchNode("nope".into()));
+        assert_eq!(apply(&mut chain(0, 2), vec![patch]), missing);
+    }
+
+    #[test]
+    fn a_tree_at_the_depth_limit_can_be_sent() {
+        let view = FromPlugin::View {
+            surface: "s".into(),
+            title: String::new(),
+            ok: None,
+            tree: chain(0, MAX_DEPTH),
+        };
+        let patch = FromPlugin::Patch {
+            surface: "s".into(),
+            patches: vec![Patch::Replace {
+                id: "n0".into(),
+                node: chain(0, MAX_DEPTH),
+            }],
+        };
+        for message in [view, patch] {
+            let line = serde_json::to_string(&message).unwrap();
+            assert_eq!(serde_json::from_str::<FromPlugin>(&line).unwrap(), message);
+        }
+    }
+
+    #[test]
+    #[ignore = "timing; run with --release"]
+    fn patches_every_node_of_a_full_tree_within_a_frame() {
+        let mut tree = wide(MAX_NODES - 1);
+        let patches = (0..MAX_NODES - 1)
+            .map(|at| Patch::Update {
+                node: node(&at.to_string(), "new", vec![]),
+            })
+            .collect();
+        let since = std::time::Instant::now();
+        assert_eq!(apply(&mut tree, patches), Ok(()));
+        let taken = since.elapsed();
+        assert!(taken.as_millis() < 16, "{taken:?}");
     }
 
     #[test]
@@ -517,14 +696,14 @@ mod tests {
             let patches = diff(&old, &new);
             assert_eq!(patches.is_empty(), old == new);
             let mut tree = old.clone();
-            assert!(apply(&mut tree, patches));
+            assert_eq!(apply(&mut tree, patches), Ok(()));
             assert_eq!(tree, new);
         }
         let mut tree = old.clone();
         let update = Patch::Update {
             node: node("gone", "", vec![]),
         };
-        assert!(!apply(&mut tree, vec![update]));
+        assert!(apply(&mut tree, vec![update]).is_err());
     }
 
     #[test]

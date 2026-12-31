@@ -152,6 +152,8 @@ Tabelle, Eingabefeld, Auswahlliste, Liste und Dialog kann der Generator nicht er
 | Code beim Zeichnen (Tabellenzellen, eigene Tooltips) | Inhalt wird vorab mitgeschickt |
 | Sehr lange Listen | später: Keel fragt nur die sichtbaren Zeilen ab |
 | Eigenes Zeichnen (`canvas`) | nicht unterstützt |
+| Tiefe eines Baums | höchstens 60 Ebenen; sonst zeigt Keel statt der Seite den Grund |
+| Größe eines Baums | höchstens 10 000 Elemente; sonst ebenso |
 
 Code-Editor oder Commit-Graph eines Plugins sind damit nicht sinnvoll umsetzbar.
 

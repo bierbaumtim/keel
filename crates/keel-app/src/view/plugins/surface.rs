@@ -19,7 +19,9 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::*;
-use keel_plugin_protocol::{MenuEntry, Node, Patch, apply};
+use keel_plugin_protocol::{
+    MAX_DEPTH, MAX_NODES, MenuEntry, Node, Patch, TreeError, apply, check,
+};
 use rust_i18n::t;
 use serde_json::{Map, Value, json};
 
@@ -102,6 +104,8 @@ pub struct Surface {
     /// The id of the plugin it shows.
     owner: String,
     tree: Option<Node>,
+    /// Why there is no tree: the plugin's was over a limit.
+    refused: Option<TreeError>,
     held: HashMap<String, adapters::Held>,
     selects: HashMap<String, Choice>,
     tables: HashMap<String, Grid>,
@@ -123,16 +127,29 @@ impl Surface {
         self.tree.as_ref()
     }
 
-    pub fn set_tree(&mut self, tree: Node, cx: &mut Context<Self>) {
-        self.tree = Some(tree);
+    pub fn set_tree(&mut self, tree: Node, cx: &mut Context<Self>) -> Result<(), TreeError> {
+        let taken = check(&tree);
+        self.tree = taken.is_ok().then_some(tree);
+        self.refused = taken.clone().err();
         self.forget_gone(cx);
+        taken
     }
 
-    /// `false` if the patches do not fit the tree held.
-    pub fn patch(&mut self, patches: Vec<Patch>, cx: &mut Context<Self>) -> bool {
-        let fits = self.tree.as_mut().is_some_and(|tree| apply(tree, patches));
+    pub fn patch(&mut self, patches: Vec<Patch>, cx: &mut Context<Self>) -> Result<(), TreeError> {
+        // They are for the tree that was not taken.
+        if self.refused.is_some() {
+            return Ok(());
+        }
+        let applied = match &mut self.tree {
+            Some(tree) => apply(tree, patches),
+            None => Err(TreeError::NoSuchNode(String::new())),
+        };
+        if let Err(error @ (TreeError::TooDeep | TreeError::TooLarge)) = &applied {
+            self.tree = None;
+            self.refused = Some(error.clone());
+        }
         self.forget_gone(cx);
-        fits
+        applied
     }
 
     fn forget_gone(&mut self, cx: &mut Context<Self>) {
@@ -401,12 +418,20 @@ impl Surface {
 impl Render for Surface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(tree) = self.tree.take() else {
-            return Spinner::new().into_any_element();
+            return match &self.refused {
+                Some(TreeError::TooDeep) => refusal(t!("plugin_tree_too_deep", limit = MAX_DEPTH)),
+                Some(_) => refusal(t!("plugin_tree_too_large", limit = MAX_NODES)),
+                None => Spinner::new().into_any_element(),
+            };
         };
         let element = self.element(&tree, window, cx);
         self.tree = Some(tree);
         element
     }
+}
+
+fn refusal(text: impl Into<SharedString>) -> AnyElement {
+    div().p_2().child(text.into()).into_any_element()
 }
 
 fn emit(cx: &mut Context<Surface>, node: &str, name: &'static str, value: Value) {
@@ -950,6 +975,8 @@ mod tests {
     };
     use serde_json::{Value, json};
 
+    use keel_plugin_protocol::{MAX_DEPTH, TreeError};
+
     use super::{Surface, SurfaceEvent};
 
     fn node(id: &str, kind: &str, extra: Value) -> Value {
@@ -1009,7 +1036,9 @@ mod tests {
             .detach();
         });
         surface.update(cx, |surface, cx| {
-            surface.set_tree(serde_json::from_value(tree).unwrap(), cx)
+            surface
+                .set_tree(serde_json::from_value(tree).unwrap(), cx)
+                .unwrap();
         });
         (window, surface, seen)
     }
@@ -1030,6 +1059,33 @@ mod tests {
 
     fn took(seen: &Seen) -> Vec<(String, &'static str, Value)> {
         seen.borrow_mut().drain(..).collect()
+    }
+
+    /// A `div` in a `div` and so on, with text at the bottom.
+    fn nested(levels: usize) -> Value {
+        let mut tree = json!({"id": "bottom", "kind": "text", "props": {"text": "bottom"}});
+        for at in 1..levels {
+            tree = json!({"id": at.to_string(), "kind": "div", "children": [tree]});
+        }
+        tree
+    }
+
+    #[gpui_kit::test]
+    async fn draws_a_tree_at_the_depth_limit_and_refuses_a_deeper_one(cx: &mut TestAppContext) {
+        let (window, surface, _) = show(cx, nested(MAX_DEPTH)).await;
+        act(cx, window, |_, _| {});
+        let take = |cx: &mut TestAppContext, levels| {
+            let tree = serde_json::from_value(nested(levels)).unwrap();
+            surface.update(cx, |surface, cx| surface.set_tree(tree, cx))
+        };
+        assert_eq!(take(cx, MAX_DEPTH + 1), Err(TreeError::TooDeep));
+        assert_eq!(surface.read_with(cx, |surface, _| surface.tree().cloned()), None);
+        // Patches for the tree it did not take are no news.
+        let patched = surface.update(cx, |surface, cx| surface.patch(Vec::new(), cx));
+        assert_eq!(patched, Ok(()));
+        act(cx, window, |_, _| {});
+        assert_eq!(take(cx, 2), Ok(()));
+        act(cx, window, |_, _| {});
     }
 
     #[gpui_kit::test]

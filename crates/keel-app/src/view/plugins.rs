@@ -22,7 +22,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use keel_plugin_protocol::{
-    DIALOG, FromPlugin, Item, Level, Setting, ToPlugin, VERSION, compatible,
+    DIALOG, FromPlugin, Item, Level, Setting, ToPlugin, TreeError, VERSION, compatible,
 };
 use rust_i18n::t;
 use serde_json::Value;
@@ -566,7 +566,8 @@ impl Keel {
                         Some(dialog) => dialog.surface,
                         None => Self::new_surface(id, DIALOG, cx),
                     };
-                    shown.0.update(cx, |surface, cx| surface.set_tree(tree, cx));
+                    // A tree it refuses, it says so itself.
+                    let _ = shown.0.update(cx, |surface, cx| surface.set_tree(tree, cx));
                     if let Some(loaded) = self.plugins.get_mut(id) {
                         loaded.dialog = Some(PluginDialog {
                             title,
@@ -576,7 +577,7 @@ impl Keel {
                         });
                     }
                 } else if let Some((shown, _)) = loaded.surfaces.get(&surface) {
-                    shown.update(cx, |surface, cx| surface.set_tree(tree, cx));
+                    let _ = shown.update(cx, |surface, cx| surface.set_tree(tree, cx));
                 }
             }
             FromPlugin::Patch { surface, patches } => {
@@ -587,7 +588,8 @@ impl Keel {
                 };
                 // A dialog the user closed, or a tab never shown: nothing to do.
                 if let Some((shown, _)) = shown
-                    && !shown.update(cx, |surface, cx| surface.patch(patches, cx))
+                    && let Err(TreeError::NoSuchNode(_)) =
+                        shown.update(cx, |surface, cx| surface.patch(patches, cx))
                 {
                     loaded.error = Some(t!("plugin_bad_patch").into());
                 }

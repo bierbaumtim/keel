@@ -729,7 +729,7 @@ async fn draws_every_component(cx: &mut TestAppContext) {
             if let Some(count) = count {
                 props.extend(counts.iter().map(|name| ((*name).into(), count.into())));
             }
-            surface.update(cx, |surface, cx| surface.set_tree(node, cx));
+            surface.update(cx, |surface, cx| surface.set_tree(node, cx).unwrap());
             cx.update_window(window, |_, window, cx| window.render_frame(cx))
                 .unwrap();
             cx.run_until_parked();

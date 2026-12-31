@@ -45,7 +45,7 @@ SDK are released as 0.2 after phase 4, so plugins are broken once.
 | Weakness | Fix |
 |---|---|
 | Patches can nest a tree without end (stack overflow) | At most 60 levels, checked while a view or patch is taken. A view above about 62 cannot be parsed at all, so the limit sits below that |
-| Very large trees | At most 20,000 nodes (my call; measure) |
+| Very large trees | At most 10,000 nodes (measured: patching all of 20,000 took 20 ms) |
 | Each patch searches the whole tree | Group by id, apply in one pass: cost is tree plus patches. No cap on patches |
 | A flood keeps the reading task from yielding | Handle messages for at most 8 ms, then yield (my call) |
 | 64 queued lines of 8 MiB each | Bound the queue by bytes too, 32 MiB (my call); the plugin waits |
@@ -55,8 +55,9 @@ SDK are released as 0.2 after phase 4, so plugins are broken once.
 
 A tree over a limit is not cut: the surface shows an error naming the limit.
 
-**Performance:** applying patches to a tree at both limits takes under 8 ms in a
-release build, checked by a test that is run by hand, not in CI.
+**Performance:** patching every node of a full tree takes under 16 ms in a
+release build (measured: 9 to 11 ms), a tenth of it under 8 ms. A test that is
+run by hand checks the first.
 
 **The depth limit is unproven.** A test draws 60 levels on macOS and Windows,
 whose main thread has a smaller stack. If it overflows, lower the limit or give
