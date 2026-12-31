@@ -617,6 +617,7 @@ impl Keel {
                 ok,
                 dialog,
                 busy,
+                version,
                 tree,
             } => {
                 if surface == DIALOG {
@@ -627,7 +628,10 @@ impl Keel {
                         _ => (Self::new_surface(id, DIALOG, cx), false),
                     };
                     // A tree it refuses, it says so itself.
-                    let _ = shown.0.update(cx, |surface, cx| surface.set_tree(tree, cx));
+                    let _ = shown.0.update(cx, |surface, cx| {
+                        surface.version = version;
+                        surface.set_tree(tree, cx)
+                    });
                     if let Some(loaded) = self.plugins.get_mut(id) {
                         loaded.dialog = Some(PluginDialog {
                             id: dialog,
@@ -639,10 +643,17 @@ impl Keel {
                         });
                     }
                 } else if let Some((shown, _)) = loaded.surfaces.get(&surface) {
-                    let _ = shown.update(cx, |surface, cx| surface.set_tree(tree, cx));
+                    let _ = shown.update(cx, |surface, cx| {
+                        surface.version = version;
+                        surface.set_tree(tree, cx)
+                    });
                 }
             }
-            FromPlugin::Patch { surface, patches } => {
+            FromPlugin::Patch {
+                surface,
+                patches,
+                version,
+            } => {
                 let shown = if surface == DIALOG {
                     loaded.dialog.as_ref().map(|dialog| &dialog.surface)
                 } else {
@@ -650,8 +661,10 @@ impl Keel {
                 };
                 // A dialog the user closed, or a tab never shown: nothing to do.
                 if let Some((shown, _)) = shown
-                    && let Err(TreeError::NoSuchNode(_)) =
-                        shown.update(cx, |surface, cx| surface.patch(patches, cx))
+                    && let Err(TreeError::NoSuchNode(_)) = shown.update(cx, |surface, cx| {
+                        surface.version = version;
+                        surface.patch(patches, cx)
+                    })
                 {
                     loaded.error = Some(t!("plugin_bad_patch").into());
                 }
@@ -786,7 +799,8 @@ impl Keel {
     fn new_surface(id: &str, name: &str, cx: &mut Context<Self>) -> Shown {
         let surface = cx.new(|_| Surface::new(id.to_owned()));
         let (id, name) = (id.to_owned(), name.to_owned());
-        let events = cx.subscribe(&surface, move |this, _, event: &SurfaceEvent, cx| {
+        let events = cx.subscribe(&surface, move |this, surface, event: &SurfaceEvent, cx| {
+            let version = surface.read(cx).version;
             let dialog = if name == DIALOG {
                 this.dialog_id(&id)
             } else {
@@ -800,6 +814,7 @@ impl Keel {
                     name: event.name.into(),
                     value: event.value.clone(),
                     dialog,
+                    version,
                 },
                 cx,
             );
@@ -1263,6 +1278,7 @@ impl Keel {
     }
 }
 
+/// OK and cancel belong to the dialog, not to one tree of it.
 fn dialog_event(name: &str, dialog: String) -> ToPlugin {
     ToPlugin::Event {
         surface: DIALOG.into(),
@@ -1270,5 +1286,6 @@ fn dialog_event(name: &str, dialog: String) -> ToPlugin {
         name: name.into(),
         value: Value::Null,
         dialog,
+        version: 0,
     }
 }

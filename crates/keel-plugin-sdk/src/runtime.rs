@@ -1,6 +1,6 @@
 //! The loop of a plugin: read a message, update, send what changed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufRead, Read as _, Write};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -93,6 +93,12 @@ pub trait Plugin {
         None
     }
 }
+
+/// For how many trees of a surface an event is still understood.
+const VERSIONS: usize = 8;
+
+/// The handlers of the trees last sent for a surface, by their version.
+type Drawn<M> = VecDeque<(u64, Handlers<M>)>;
 
 /// A dialog over Keel's window.
 pub struct Dialog<M> {
@@ -307,7 +313,7 @@ struct Runtime<P: Plugin, W> {
     /// The dialog the user closed and the plugin still returns.
     dismissed: Option<String>,
     /// By surface.
-    handlers: BTreeMap<String, Handlers<P::Msg>>,
+    handlers: BTreeMap<String, Drawn<P::Msg>>,
 }
 
 impl<P: Plugin, W: Write> Runtime<P, W> {
@@ -352,11 +358,13 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                     name,
                     value,
                     dialog,
+                    version,
                 }) => {
                     if surface == DIALOG && node.is_empty() && name == "ok" {
                         confirmed = Some(dialog.clone());
                     }
-                    if let Some(msg) = self.message(&surface, &dialog, node, &name, value) {
+                    if let Some(msg) = self.message(&surface, &dialog, version, node, &name, value)
+                    {
                         self.plugin.update(msg, &mut self.context);
                     }
                 }
@@ -384,6 +392,7 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
         &mut self,
         surface: &str,
         of: &str,
+        version: u64,
         node: String,
         name: &str,
         value: Value,
@@ -405,7 +414,13 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                 _ => None,
             };
         }
-        let handler = self.handlers.get(surface)?.get(&(node, name.to_owned()))?;
+        let drawn = self.handlers.get(surface)?;
+        // Without a version it is meant for what is there now.
+        let (_, handlers) = match version {
+            0 => drawn.back()?,
+            _ => drawn.iter().find(|(shown, _)| *shown == version)?,
+        };
+        let handler = handlers.get(&(node, name.to_owned()))?;
         handler(value)
     }
 
@@ -439,6 +454,28 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
         Ok(())
     }
 
+    /// The version of the tree Keel has of a surface.
+    fn newest(&self, surface: &str) -> u64 {
+        let drawn = self.handlers.get(surface);
+        drawn
+            .and_then(|drawn| drawn.back())
+            .map_or(0, |(version, _)| *version)
+    }
+
+    /// Remembers the handlers of the tree just drawn: of the one Keel has if it
+    /// did not change, or of a new one.
+    fn keep(&mut self, surface: &str, handlers: Handlers<P::Msg>, changed: bool) {
+        let version = self.newest(surface);
+        let drawn = self.handlers.entry(surface.to_owned()).or_default();
+        if !changed {
+            drawn.pop_back();
+        }
+        drawn.push_back((version + u64::from(changed), handlers));
+        if drawn.len() > VERSIONS {
+            drawn.pop_front();
+        }
+    }
+
     fn send(&mut self, message: &FromPlugin) -> io::Result<()> {
         serde_json::to_writer(&mut self.writer, message)?;
         self.writer.write_all(b"\n")?;
@@ -450,9 +487,10 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
         for page in pages {
             let mut handlers = Handlers::new();
             let tree = self.plugin.view(&page).render("~", &mut handlers);
-            self.handlers.insert(page.clone(), handlers);
+            let version = self.newest(&page);
             let message = match self.pages.get(&page).and_then(Option::as_ref) {
                 None => Some(FromPlugin::View {
+                    version: version + 1,
                     surface: page.clone(),
                     title: String::new(),
                     ok: None,
@@ -463,11 +501,13 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                 Some(old) => {
                     let patches = protocol::diff(old, &tree);
                     (!patches.is_empty()).then(|| FromPlugin::Patch {
+                        version: version + 1,
                         surface: page.clone(),
                         patches,
                     })
                 }
             };
+            self.keep(&page, handlers, message.is_some());
             if let Some(message) = message {
                 self.send(&message)?;
                 self.pages.insert(page, Some(tree));
@@ -489,7 +529,7 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
         };
         let mut handlers = Handlers::new();
         let tree = dialog.body.render("~", &mut handlers);
-        self.handlers.insert(DIALOG.into(), handlers);
+        let version = self.newest(DIALOG);
         let ok = dialog.ok.map(|(label, _)| label);
         let message = match &self.dialog {
             Some(old)
@@ -500,11 +540,13 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
             {
                 let patches = protocol::diff(&old.tree, &tree);
                 (!patches.is_empty()).then(|| FromPlugin::Patch {
+                    version: version + 1,
                     surface: DIALOG.into(),
                     patches,
                 })
             }
             _ => Some(FromPlugin::View {
+                version: version + 1,
                 surface: DIALOG.into(),
                 title: dialog.title.clone(),
                 ok: ok.clone(),
@@ -513,6 +555,7 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                 tree: tree.clone(),
             }),
         };
+        self.keep(DIALOG, handlers, message.is_some());
         if let Some(message) = message {
             self.send(&message)?;
             self.dialog = Some(Sent {
@@ -548,7 +591,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::element::text;
+    use crate::element::{Widget as _, text};
 
     #[derive(Default)]
     struct Listed {
@@ -597,9 +640,9 @@ mod tests {
 
     fn said(script: &[Value]) -> Vec<Value> {
         let input: String = script.iter().map(|line| format!("{line}\n")).collect();
-        let (output, writer) = io::pipe().unwrap();
-        run_on(Listed::default(), io::Cursor::new(input), writer).unwrap();
-        BufReader::new(output)
+        let mut output = Vec::new();
+        run_on(Listed::default(), io::Cursor::new(input), &mut output).unwrap();
+        BufReader::new(output.as_slice())
             .lines()
             .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
             .collect()
@@ -672,9 +715,9 @@ mod tests {
             command("a"),
         ];
         let input: String = script.iter().map(|line| format!("{line}\n")).collect();
-        let (output, writer) = io::pipe().unwrap();
-        run_on(Asking::default(), io::Cursor::new(input), writer).unwrap();
-        let said: Vec<(String, String)> = BufReader::new(output)
+        let mut output = Vec::new();
+        run_on(Asking::default(), io::Cursor::new(input), &mut output).unwrap();
+        let said: Vec<(String, String)> = BufReader::new(output.as_slice())
             .lines()
             .skip(1)
             .map(|line| {
@@ -698,6 +741,83 @@ mod tests {
                 ("view", "a"),
             ]
         );
+    }
+
+    /// Rows without ids of their own, each with a button that deletes it.
+    struct Rows(Vec<&'static str>);
+
+    impl Plugin for Rows {
+        type Msg = &'static str;
+
+        fn name(&self) -> String {
+            "Rows".into()
+        }
+
+        fn update(&mut self, msg: &'static str, _cx: &mut Context<&'static str>) {
+            self.0.retain(|row| *row != msg);
+        }
+
+        fn view(&self, _page: &str) -> Element<&'static str> {
+            let rows = self.0.iter().map(|&row| {
+                crate::element::div()
+                    .on_click(row)
+                    .child(crate::element::text(row))
+            });
+            crate::element::div().children(rows)
+        }
+    }
+
+    #[test]
+    fn a_click_reaches_what_was_clicked() {
+        let show = json!({"type": "show", "page": "p"});
+        let click = |node: &str, version: u64| {
+            json!({"type": "event", "surface": "p", "node": node, "name": "on_click",
+                "version": version})
+        };
+        let rows = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"];
+        let mut script = vec![
+            json!({"type": "hello", "protocol": "0.2", "language": "en"}),
+            show,
+        ];
+        // Version 1 is drawn: delete "a", then click what showed "b" in it.
+        script.push(click("~.0", 1));
+        script.push(click("~.1", 1));
+        // Nine trees on, version 1 is forgotten.
+        script.extend((3..11).map(|version| click("~.0", version)));
+        script.push(click("~.1", 1));
+        let input: String = script.iter().map(|line| format!("{line}\n")).collect();
+        let mut output = Vec::new();
+        run_on(Rows(rows.to_vec()), io::Cursor::new(input), &mut output).unwrap();
+        let mut tree = None;
+        let mut versions = Vec::new();
+        for line in BufReader::new(output.as_slice()).lines() {
+            match serde_json::from_str(&line.unwrap()).unwrap() {
+                FromPlugin::View {
+                    tree: shown,
+                    version,
+                    ..
+                } => {
+                    tree = Some(shown);
+                    versions.push(version);
+                }
+                FromPlugin::Patch {
+                    patches, version, ..
+                } => {
+                    protocol::apply(tree.as_mut().unwrap(), patches).unwrap();
+                    versions.push(version);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(versions, (1..=11).collect::<Vec<u64>>());
+        let labels: Vec<_> = tree
+            .unwrap()
+            .children
+            .iter()
+            .map(|row| row.children[0].text("text").unwrap().to_owned())
+            .collect();
+        // "a" and "b", then the first of the rest eight times.
+        assert_eq!(labels, ["k", "l"]);
     }
 
     #[test]

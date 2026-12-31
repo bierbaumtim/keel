@@ -100,6 +100,8 @@ fn menu_of(
 pub struct Surface {
     /// The id of the plugin it shows.
     owner: String,
+    /// Which of the plugin's trees is shown, for its events to say.
+    pub version: u64,
     tree: Option<Node>,
     /// Why there is no tree: the plugin's was over a limit.
     refused: Option<TreeError>,

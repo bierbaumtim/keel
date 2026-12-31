@@ -52,6 +52,9 @@ pub enum ToPlugin {
         /// The id of the dialog, for events of one.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         dialog: String,
+        /// The version of the tree it happened in.
+        #[serde(default)]
+        version: u64,
     },
     /// A folder chosen after `pick_folder`.
     Folder { id: String, path: String },
@@ -408,12 +411,17 @@ pub enum FromPlugin {
         /// The confirming button of a dialog shows that the plugin works.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         busy: bool,
+        /// Counts the trees of a surface; events say which one they came from.
+        #[serde(default)]
+        version: u64,
         tree: Node,
     },
     /// Changes to the tree last sent.
     Patch {
         surface: String,
         patches: Vec<Patch>,
+        #[serde(default)]
+        version: u64,
     },
     CloseDialog {
         #[serde(default)]
@@ -771,6 +779,7 @@ mod tests {
             ok: None,
             dialog: String::new(),
             busy: false,
+            version: 1,
             tree: chain(0, MAX_DEPTH),
         };
         let patch = FromPlugin::Patch {
@@ -779,6 +788,7 @@ mod tests {
                 id: "n0".into(),
                 node: chain(0, MAX_DEPTH),
             }],
+            version: 2,
         };
         for message in [view, patch] {
             let line = serde_json::to_string(&message).unwrap();

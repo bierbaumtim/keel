@@ -927,6 +927,7 @@ async fn only_the_answer_ends_the_wait_for_ok(cx: &mut TestAppContext) {
             ok: Some("OK".into()),
             dialog: "a".into(),
             busy,
+            version: 1,
             tree: Node {
                 id: "~".into(),
                 kind: "div".into(),
