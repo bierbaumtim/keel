@@ -49,6 +49,7 @@ The interface is available in English and German, with a light and a dark theme.
 - Added under Settings → Plugins; a plugin is a program with all your rights, so add only ones you trust
 - Example with a gallery of elements: `cargo build -p keel-plugin-sdk --example demo`, then add `target/debug/examples/demo`
 - Design and protocol: `docs/PLUGINS.md` (German)
+- Writing one with Claude Code: `claude plugin marketplace add bierbaumtim/keel`, then `claude plugin install keel-plugin-dev@keel` installs a skill with best practices and a starter plugin
 
 ## Requirements
 
