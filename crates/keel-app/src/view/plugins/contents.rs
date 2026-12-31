@@ -1,10 +1,44 @@
 //! What a plugin registered, filled with what its updates brought.
 
+use std::collections::BTreeMap;
+
 use gpui_kit::App;
 use keel_plugin_protocol::{Command, Content, Tone as Mark};
 
 use super::{Loaded, menus};
 use crate::view::style::Tone;
+
+/// More of one kind than this is cut off: each is drawn, and looked up among
+/// the others, on the thread of the window.
+pub(super) const MAX_LISTED: usize = 1000;
+
+/// Whether something had to be cut off.
+pub(super) fn cut<T>(list: &mut Vec<T>) -> bool {
+    let long = list.len() > MAX_LISTED;
+    list.truncate(MAX_LISTED);
+    long
+}
+
+/// The same for all of an update.
+pub(super) fn cut_content(content: &mut Content) -> bool {
+    fn cut_keys<T>(map: &mut BTreeMap<String, T>) -> bool {
+        let long = map.len() > MAX_LISTED;
+        if let Some(first_too_many) = map.keys().nth(MAX_LISTED).cloned() {
+            map.split_off(&first_too_many);
+        }
+        long
+    }
+    let mut long = cut_keys(&mut content.sections);
+    long |= cut_keys(&mut content.marks);
+    long |= cut_keys(&mut content.settings);
+    for section in content.sections.values_mut() {
+        long |= cut(&mut section.entries);
+    }
+    if let Some(commands) = &mut content.commands {
+        long |= cut(commands);
+    }
+    long
+}
 
 /// What an update leaves to do.
 pub(super) struct Applied {
@@ -12,6 +46,8 @@ pub(super) struct Applied {
     pub menus: bool,
     /// Ids it updated without having registered them.
     pub undeclared: Vec<String>,
+    /// Entries of the sidebar were cut off.
+    pub cut: bool,
 }
 
 impl Loaded {
@@ -54,10 +90,22 @@ impl Loaded {
         };
         let before = listed(self);
         let mut undeclared = Vec::new();
+        let mut cut = false;
         for (id, mut section) in content.sections {
             if self.sections.iter().any(|declared| declared.id == id) {
                 // A fixed page or side keeps its id to itself.
                 section.entries.retain(|entry| !self.is_fixed(&entry.id));
+                // All sections share the room for entries.
+                let others: usize = self
+                    .content
+                    .sections
+                    .iter()
+                    .filter(|(other, _)| **other != id)
+                    .map(|(_, content)| content.entries.len())
+                    .sum();
+                let room = MAX_LISTED.saturating_sub(others);
+                cut |= section.entries.len() > room;
+                section.entries.truncate(room);
                 self.content.sections.insert(id, section);
             } else {
                 undeclared.push(id);
@@ -85,6 +133,7 @@ impl Loaded {
         Applied {
             menus: menus || before != listed(self),
             undeclared,
+            cut,
         }
     }
 

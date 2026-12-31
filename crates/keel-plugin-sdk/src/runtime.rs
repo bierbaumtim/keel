@@ -578,6 +578,9 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                 "cancel" => {
                     // Keel closed it already.
                     self.dialog = None;
+                    // A view on its way would open it again.
+                    let id = dialog.id.clone();
+                    self.context.out.push(FromPlugin::CloseDialog { id });
                     self.dismissed = Some(dialog.id);
                     Some(dialog.cancel)
                 }
@@ -913,6 +916,8 @@ mod tests {
             said,
             [
                 ("view", "a"),
+                // Also a view sent before Keel's cancel arrived is closed by it.
+                ("close_dialog", "a"),
                 ("view", "b"),
                 ("dialog_answered", "b"),
                 // The dismissed one is wanted again: the other one goes.

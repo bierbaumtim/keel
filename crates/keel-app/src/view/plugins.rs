@@ -31,9 +31,10 @@ use keel_plugin_protocol::{
 use rust_i18n::t;
 use serde_json::{Map, Value};
 
+use self::contents::{MAX_LISTED, cut, cut_content};
 pub(super) use self::surface::lucide;
 use self::surface::{Surface, SurfaceEvent, dialog_button};
-use self::tasks::{OPEN_TASKS, Taken, Tasks};
+use self::tasks::{OPEN_TASKS, PROGRESS_EVERY, Taken, Tasks};
 use super::Keel;
 use super::modal::{action, frame};
 use super::style::{Lucide, Tone, nothing, panel, waiting};
@@ -133,6 +134,10 @@ pub(super) struct Loaded {
     asking: usize,
     /// When each of its surfaces was last asked for again.
     resynced: HashMap<String, Instant>,
+    /// The surfaces that are asked for again in a moment.
+    resyncing: HashMap<String, Task<()>>,
+    /// Runs while progress is being held back.
+    releasing: Option<Task<()>>,
     /// Shortcuts already reported as unusable, so that each is said once.
     refused: Vec<String>,
     /// What it keeps running, as it said last, and what that belongs to.
@@ -178,16 +183,6 @@ impl Loaded {
     fn may_toast(&mut self) -> bool {
         within(&mut self.toasted, TOASTS)
     }
-
-    fn may_resync(&mut self, surface: &str) -> bool {
-        let now = Instant::now();
-        let last = self.resynced.get(surface);
-        let may = last.is_none_or(|last| now.duration_since(*last) >= RESYNC_EVERY);
-        if may {
-            self.resynced.insert(surface.to_owned(), now);
-        }
-        may
-    }
 }
 
 /// Counts one more in the span that runs, or the first of a new one.
@@ -219,6 +214,10 @@ fn unreadable_style(node: &Node) -> Option<&str> {
     } else {
         Some(&node.id)
     }
+}
+
+fn too_many() -> String {
+    format!("at most {MAX_LISTED} of each are kept")
 }
 
 impl Keel {
@@ -263,6 +262,10 @@ impl Keel {
     }
 
     fn start_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
+        // Its secrets are being deleted: a run would write new ones.
+        if self.forgetting.contains(id) {
+            return;
+        }
         // What the run before asked to save is not lost to this one.
         self.flush_save(id);
         let Some(entry) = self.config.plugins.iter().find(|entry| entry.id == id) else {
@@ -483,6 +486,9 @@ impl Keel {
             this.update(cx, |this, cx| this.show_content(&waited, cx))
                 .ok();
         }));
+        if shown.cut {
+            self.reject(id, "update", too_many(), cx);
+        }
         for name in shown.undeclared {
             self.reject(id, "update", format!("\"{name}\" was not registered"), cx);
         }
@@ -647,10 +653,10 @@ impl Keel {
             FromPlugin::Register {
                 protocol,
                 name,
-                sections,
-                pages,
-                overview,
-                settings,
+                mut sections,
+                mut pages,
+                mut overview,
+                mut settings,
                 mut commands,
                 ..
             } => {
@@ -663,6 +669,13 @@ impl Keel {
                     self.plugin_error(id, text);
                     return;
                 }
+                let too_long = [
+                    cut(&mut sections),
+                    cut(&mut pages),
+                    cut(&mut overview),
+                    cut(&mut settings),
+                    cut(&mut commands),
+                ];
                 let first = !std::mem::replace(&mut loaded.may_register, false);
                 loaded.name = if name.is_empty() { id.to_owned() } else { name };
                 unusable = loaded.drop_unusable(&mut commands, cx);
@@ -702,11 +715,18 @@ impl Keel {
                         }
                     }
                 }
+                if too_long.contains(&true) {
+                    self.reject(id, "register", too_many(), cx);
+                }
             }
-            FromPlugin::Update(content) => {
+            FromPlugin::Update(mut content) => {
+                let too_long = cut_content(&mut content);
                 loaded.hold(content);
                 if loaded.showing.is_none() {
                     self.show_content(id, cx);
+                }
+                if too_long {
+                    self.reject(id, "update", too_many(), cx);
                 }
             }
             FromPlugin::View {
@@ -731,6 +751,7 @@ impl Keel {
                         surface.set_tree(tree, cx)
                     });
                     if let Some(loaded) = self.plugins.get_mut(id) {
+                        loaded.resyncing.remove(DIALOG);
                         loaded.dialog = Some(PluginDialog {
                             id: dialog,
                             title,
@@ -741,6 +762,7 @@ impl Keel {
                         });
                     }
                 } else if let Some((shown, _)) = loaded.surfaces.get(&surface) {
+                    loaded.resyncing.remove(&surface);
                     let _ = shown.update(cx, |surface, cx| {
                         surface.version = version;
                         surface.set_tree(tree, cx)
@@ -766,17 +788,19 @@ impl Keel {
                         // One over a limit may be back under it.
                         missed || shown.is_refused()
                     });
-                    if lost && loaded.may_resync(&surface) {
-                        self.plugin_send(id, ToPlugin::Show { page: surface }, cx);
+                    if lost {
+                        self.resync(id, surface, cx);
                     }
                 }
             }
-            FromPlugin::Task(task) => {
-                if loaded.tasks.put(task, Instant::now()) == Taken::Refused {
+            FromPlugin::Task(task) => match loaded.tasks.put(task, Instant::now()) {
+                Taken::Changed => {}
+                Taken::Held => self.release_tasks_later(id, cx),
+                Taken::Refused => {
                     let reason = format!("at most {OPEN_TASKS} at once");
                     self.reject(id, "task", reason, cx);
                 }
-            }
+            },
             FromPlugin::TaskDone { id: done } => {
                 loaded.tasks.done(&done);
             }
@@ -972,6 +996,71 @@ impl Keel {
             self.set_menus(cx);
             cx.notify();
         }
+    }
+
+    /// Asks a plugin for the whole tree of a surface again, at once or when
+    /// the last time is long enough ago.
+    fn resync(&mut self, id: &str, surface: String, cx: &mut Context<Self>) {
+        let Some(loaded) = self.plugins.get_mut(id) else {
+            return;
+        };
+        if loaded.resyncing.contains_key(&surface) {
+            return;
+        }
+        let now = Instant::now();
+        let wait = loaded
+            .resynced
+            .get(&surface)
+            .map_or(Duration::ZERO, |last| {
+                RESYNC_EVERY.saturating_sub(now.duration_since(*last))
+            });
+        if wait.is_zero() {
+            loaded.resynced.insert(surface.clone(), now);
+            return self.plugin_send(id, ToPlugin::Show { page: surface }, cx);
+        }
+        let (plugin, page) = (id.to_owned(), surface.clone());
+        let later = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| {
+                let Some(loaded) = this.plugins.get_mut(&plugin) else {
+                    return;
+                };
+                loaded.resyncing.remove(&page);
+                // A page closed meanwhile is not to be drawn again.
+                let open = match &*page {
+                    DIALOG => loaded.dialog.is_some(),
+                    _ => loaded.surfaces.contains_key(&page),
+                };
+                if open {
+                    loaded.resynced.insert(page.clone(), Instant::now());
+                    this.plugin_send(&plugin, ToPlugin::Show { page }, cx);
+                }
+            })
+            .ok();
+        });
+        loaded.resyncing.insert(surface, later);
+    }
+
+    /// Shows progress that came too soon once its time has come.
+    fn release_tasks_later(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(loaded) = self.plugins.get_mut(id) else {
+            return;
+        };
+        if loaded.releasing.is_some() {
+            return;
+        }
+        let plugin = id.to_owned();
+        loaded.releasing = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PROGRESS_EVERY).await;
+            this.update(cx, |this, cx| {
+                if let Some(loaded) = this.plugins.get_mut(&plugin) {
+                    loaded.releasing = None;
+                    loaded.tasks.release(Instant::now());
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
     }
 
     /// What the running plugins work on: the plugin's id and name with each task.
@@ -1275,7 +1364,6 @@ impl Keel {
             return self.replace_plugin(&id, program, source, cx);
         }
         // Another program of the same name does not inherit the secrets.
-        self.stop_plugin(&id, cx);
         let replaced = id.clone();
         self.forget_secrets(&id, cx, move |this, cx| {
             if let Some(entry) = this.config.plugins.iter_mut().find(|p| p.id == replaced) {
@@ -1360,9 +1448,8 @@ impl Keel {
     }
 
     /// Takes it out of the list and deletes its secrets; neither the program nor
-    /// its data is deleted.
+    /// its data is deleted. It stays listed while that runs.
     fn remove_plugin(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.stop_plugin(id, cx);
         while let Some(at) = self
             .tabs
             .iter()

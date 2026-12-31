@@ -125,6 +125,8 @@ enum Progress {
 
 pub struct Keel {
     setup: Option<Setup>,
+    /// The plugins whose secrets are being deleted.
+    forgetting: HashSet<String>,
     config: Config,
     /// `None` if the file must not be written, e.g. because it could not be read.
     config_path: Option<PathBuf>,
@@ -355,6 +357,7 @@ impl Keel {
 
         let mut this = Self {
             setup: None,
+            forgetting: HashSet::new(),
             rows: config.repos.iter().cloned().map(Row::new).collect(),
             config,
             config_path,

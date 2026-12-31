@@ -15,19 +15,21 @@ use crate::view::style::RowHover as _;
 /// More open ones of a plugin are refused.
 pub(super) const OPEN_TASKS: usize = 10;
 /// One progress update per plugin is taken in this time.
-const PROGRESS_EVERY: Duration = Duration::from_millis(100);
+pub(super) const PROGRESS_EVERY: Duration = Duration::from_millis(100);
 
 /// The long work a plugin says it is doing.
 #[derive(Default)]
 pub(super) struct Tasks {
     open: Vec<Task>,
     progressed: Option<Instant>,
+    /// The newest of each task that came too soon to be taken.
+    held: Vec<Task>,
 }
 
 #[derive(Debug, PartialEq)]
 pub(super) enum Taken {
     Changed,
-    Dropped,
+    Held,
     Refused,
 }
 
@@ -43,15 +45,28 @@ impl Tasks {
             return Taken::Changed;
         };
         let last = self.progressed;
+        self.held.retain(|later| later.id != task.id);
         if last.is_some_and(|last| now.duration_since(last) < PROGRESS_EVERY) {
-            return Taken::Dropped;
+            self.held.push(task);
+            return Taken::Held;
         }
         self.progressed = Some(now);
         *held = task;
         Taken::Changed
     }
 
+    /// Takes what was held back, once the time for it has come.
+    pub fn release(&mut self, now: Instant) {
+        for task in self.held.drain(..) {
+            if let Some(open) = self.open.iter_mut().find(|open| open.id == task.id) {
+                *open = task;
+                self.progressed = Some(now);
+            }
+        }
+    }
+
     pub fn done(&mut self, id: &str) -> bool {
+        self.held.retain(|task| task.id != id);
         let before = self.open.len();
         self.open.retain(|task| task.id != id);
         self.open.len() < before
@@ -161,10 +176,12 @@ mod tests {
         let mut tasks = Tasks::default();
         assert_eq!(tasks.put(task("a", 0.), at(0)), Taken::Changed);
         assert_eq!(tasks.put(task("a", 0.1), at(1)), Taken::Changed);
-        assert_eq!(tasks.put(task("a", 0.2), at(50)), Taken::Dropped);
+        assert_eq!(tasks.put(task("a", 0.2), at(50)), Taken::Held);
         assert_eq!(tasks.put(task("b", 0.), at(51)), Taken::Changed);
-        assert_eq!(tasks.put(task("b", 0.5), at(60)), Taken::Dropped);
-        assert_eq!(tasks.put(task("a", 0.3), at(101)), Taken::Changed);
+        assert_eq!(tasks.put(task("b", 0.5), at(60)), Taken::Held);
+        tasks.release(at(101));
+        assert_eq!(tasks.list(), [task("a", 0.2), task("b", 0.5)]);
+        assert_eq!(tasks.put(task("a", 0.3), at(202)), Taken::Changed);
         assert!(tasks.done("b"));
         assert!(!tasks.done("b"));
         assert_eq!(tasks.list(), [task("a", 0.3)]);

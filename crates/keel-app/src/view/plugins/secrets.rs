@@ -102,7 +102,14 @@ impl Keel {
             return Err(format!("at most {MAX_SECRETS} secrets"));
         }
         entry.secrets.push(key.to_owned());
-        self.try_save()
+        let saved = self.try_save();
+        if saved.is_err()
+            && let Some(entry) = self.config.plugins.iter_mut().find(|p| p.id == id)
+        {
+            // Else a retry would take it for recorded.
+            entry.secrets.pop();
+        }
+        saved
     }
 
     fn drop_secret_name(&mut self, id: &str, key: &str) {
@@ -112,28 +119,55 @@ impl Keel {
         }
     }
 
-    /// Deletes what the keychain holds for a plugin, then calls `done`. If that
-    /// fails while it has secrets, it is turned off and Keel says why.
+    fn secret_names(&self, id: &str) -> Vec<String> {
+        let entry = self.config.plugins.iter().find(|p| p.id == id);
+        entry.map(|entry| entry.secrets.clone()).unwrap_or_default()
+    }
+
+    /// Stops a plugin, deletes what the keychain holds for it, then calls
+    /// `done`. If that fails while it has secrets, it is turned off and Keel
+    /// says why.
     pub(super) fn forget_secrets(
         &mut self,
         id: &str,
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
-        let entry = self.config.plugins.iter().find(|p| p.id == id);
-        let keys = entry.map(|entry| entry.secrets.clone()).unwrap_or_default();
+        if self.forgetting.contains(id) {
+            return;
+        }
         let Some(setup) = &self.setup else {
-            return done(self, cx);
+            // Without names there is no secret to be left behind.
+            if self.secret_names(id).is_empty() {
+                self.stop_plugin(id, cx);
+                return done(self, cx);
+            }
+            let text = t!("plugin_secrets_failed", error = t!("loading_env"));
+            return self.plugin_error(id, text.into());
         };
         let secrets = setup.secrets.clone();
         let id = id.to_owned();
+        self.forgetting.insert(id.clone());
+        // A secret on its way to the keychain is written first, then deleted.
+        let pending = self
+            .plugins
+            .get_mut(&id)
+            .and_then(|loaded| loaded.keychain.take());
+        self.stop_plugin(&id, cx);
         cx.spawn(async move |this, cx| {
+            if let Some(pending) = pending {
+                pending.await;
+            }
+            let Ok(keys) = this.update(cx, |this, _| this.secret_names(&id)) else {
+                return;
+            };
             let (plugin, names) = (id.clone(), keys.clone());
             let forgotten = cx
                 .background_executor()
                 .spawn(async move { secrets.forget(&plugin, &names) })
                 .await;
             this.update(cx, |this, cx| {
+                this.forgetting.remove(&id);
                 match forgotten {
                     // Without names there is no secret to be left behind.
                     Err(error) if !keys.is_empty() => {

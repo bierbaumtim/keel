@@ -21,6 +21,7 @@ use keel_plugin_protocol::{
 use keel_plugin_protocol::{Secret, SecretOp};
 use serde_json::{Value, json};
 
+use super::contents::MAX_LISTED;
 use super::demo;
 use super::menus::Choose;
 use super::surface::SurfaceEvent;
@@ -31,6 +32,7 @@ use crate::view::tests::{isolation, remove_when_idle, wait};
 use crate::view::{Keel, Setup};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 const AS_PLUGIN: &str = "view::plugins::tests::as_plugin";
 
@@ -48,8 +50,6 @@ fn as_plugin() {
 #[cfg(unix)]
 fn script(path: &std::path::Path, body: &str) {
     use std::os::unix::fs::PermissionsExt as _;
-    use std::sync::Arc;
-    use std::sync::atomic::Ordering;
     std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
@@ -1089,7 +1089,7 @@ async fn says_why_something_was_refused(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn asks_again_for_a_tree_whose_patch_does_not_fit(cx: &mut TestAppContext) {
     let (root, view) = fed(cx, "resync").await;
-    view.update(cx, |keel, cx| {
+    let sent = view.update(cx, |keel, cx| {
         let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
         keel.plugin_message("x", register, cx);
         let sent = listen(keel);
@@ -1110,7 +1110,13 @@ async fn asks_again_for_a_tree_whose_patch_does_not_fit(cx: &mut TestAppContext)
         let asked: Vec<_> = sent.try_iter().collect();
         assert_eq!(asked, [ToPlugin::Show { page: "p".into() }]);
         assert!(keel.plugins["x"].error.is_none());
+        sent
     });
+    // The patch that came too soon is made up for.
+    cx.executor().advance_clock(super::RESYNC_EVERY);
+    cx.run_until_parked();
+    let asked: Vec<_> = sent.try_iter().collect();
+    assert_eq!(asked, [ToPlugin::Show { page: "p".into() }]);
     remove_when_idle(cx, &root);
 }
 
@@ -1322,6 +1328,143 @@ async fn a_replacement_keeps_secrets_only_from_the_same_source(cx: &mut TestAppC
         assert!(keel.config.plugins[0].secrets.is_empty());
         assert_eq!(keel.config.plugins[0].program, root.join("three").join("p"));
     });
+    assert!(vault.entries.lock().unwrap().is_empty());
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
+async fn cuts_lists_that_are_too_long(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "long").await;
+    view.update(cx, |keel, cx| {
+        let pages = (0..=MAX_LISTED).map(|i| Page::new(format!("p{i}"), "P"));
+        let sections = vec![Section::new("a", "A"), Section::new("b", "B")];
+        let mut register = registering(pages.collect(), Vec::new(), Vec::new(), Vec::new());
+        if let FromPlugin::Register { sections: of, .. } = &mut register {
+            *of = sections;
+        }
+        keel.plugin_message("x", register, cx);
+        assert_eq!(keel.plugins["x"].pages.len(), MAX_LISTED);
+        let mut content = Content::default();
+        for section in ["a", "b"] {
+            let entries = (0..MAX_LISTED * 3 / 5)
+                .map(|i| Entry::new(format!("{section}{i}"), "E"))
+                .collect();
+            let filled = SectionContent {
+                entries,
+                ..SectionContent::default()
+            };
+            content.sections.insert(section.into(), filled);
+        }
+        let sent = listen(keel);
+        keel.plugin_message("x", FromPlugin::Update(content), cx);
+        assert_eq!(listed(keel).len(), MAX_LISTED);
+        assert_eq!(refused(&sent), ["update"]);
+    });
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
+async fn shows_the_last_progress_that_came_too_soon(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "late").await;
+    view.update(cx, |keel, cx| {
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        keel.plugin_message("x", register, cx);
+        listen(keel);
+        for progress in [0., 0.5, 1.] {
+            let task = PluginTask::new("t", "T").progress(progress);
+            keel.plugin_message("x", FromPlugin::Task(task), cx);
+        }
+    });
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    view.read_with(cx, |keel, _| {
+        assert_eq!(keel.plugin_tasks()[0].2.progress, Some(1.));
+    });
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
+async fn removing_waits_for_the_keychain_and_keeps_the_plugin_stopped(cx: &mut TestAppContext) {
+    let root = std::env::temp_dir().join(format!("keel plugin going {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let (window, view) = open(cx, root.join("config.toml")).await;
+    wait(cx, &view, |keel| keel.setup.is_some());
+    let vault = Arc::new(MemoryVault::default());
+    view.update(cx, |keel, cx| {
+        keel.setup.as_mut().unwrap().secrets = Arc::new(Secrets::new(vault.clone()));
+        keel.config.plugins.push(PluginEntry {
+            id: "x".into(),
+            program: root.join("x"),
+            enabled: false,
+            secrets: vec!["old".into()],
+            source: None,
+        });
+        keel.plugins.insert("x".into(), super::Loaded::default());
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        keel.plugin_message("x", register, cx);
+        listen(keel);
+    });
+    let remove = |cx: &mut TestAppContext,
+                  then: &dyn Fn(&mut Keel, &mut gpui_kit::Context<Keel>)| {
+        cx.update_window(window, |_, window, cx| {
+            view.update(cx, |keel, cx| {
+                keel.remove_plugin("x", window, cx);
+                then(keel, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    // Before the environment is read there is no keychain to delete from.
+    let setup = view.update(cx, |keel, _| keel.setup.take());
+    remove(cx, &|_, _| {});
+    view.update(cx, |keel, _| {
+        assert_eq!(keel.config.plugins.len(), 1);
+        keel.setup = setup;
+    });
+    view.update(cx, |keel, cx| {
+        keel.plugins.insert("x".into(), super::Loaded::default());
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        keel.plugin_message("x", register, cx);
+        listen(keel);
+        ask(keel, 1, SecretOp::Set, "token", cx);
+    });
+    remove(cx, &|keel, cx| {
+        keel.start_plugin("x", cx);
+        assert!(!keel.plugins.contains_key("x"), "it is being removed");
+    });
+    view.read_with(cx, |keel, _| assert!(keel.config.plugins.is_empty()));
+    assert!(vault.entries.lock().unwrap().is_empty());
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
+async fn writes_no_secret_whose_name_cannot_be_saved(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "unsaved").await;
+    wait(cx, &view, |keel| keel.setup.is_some());
+    let vault = Arc::new(MemoryVault::default());
+    let sent = view.update(cx, |keel, cx| {
+        keel.setup.as_mut().unwrap().secrets = Arc::new(Secrets::new(vault.clone()));
+        keel.config.plugins.push(PluginEntry {
+            id: "x".into(),
+            program: root.join("x"),
+            enabled: false,
+            secrets: Vec::new(),
+            source: None,
+        });
+        // A folder cannot be written as a file.
+        keel.config_path = Some(root.clone());
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        keel.plugins.get_mut("x").unwrap().name = "X".into();
+        keel.plugin_message("x", register, cx);
+        let sent = listen(keel);
+        ask(keel, 1, SecretOp::Set, "token", cx);
+        ask(keel, 2, SecretOp::Set, "token", cx);
+        sent
+    });
+    cx.run_until_parked();
+    assert_eq!(answers(&sent), [(1, None, true), (2, None, true)]);
     assert!(vault.entries.lock().unwrap().is_empty());
     remove_when_idle(cx, &root);
 }
