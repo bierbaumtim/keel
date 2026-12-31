@@ -652,6 +652,15 @@ impl Keel {
                 }
             }
             FromPlugin::CloseDialog => loaded.dialog = None,
+            // Ids are each surface's own; the ones that do not hold it ignore it.
+            FromPlugin::SetValue { node, value } => {
+                let dialog = loaded.dialog.as_ref().map(|dialog| &dialog.surface);
+                for (surface, _) in loaded.surfaces.values().chain(dialog) {
+                    surface.update(cx, |surface, cx| {
+                        surface.set_value(node.clone(), value.clone(), cx)
+                    });
+                }
+            }
             FromPlugin::Save { data } => {
                 // Only the newest is written, when the pause is over.
                 loaded.pending_save = Some(data);

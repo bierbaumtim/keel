@@ -2,7 +2,6 @@
 //! only as data.
 
 use std::any::Any;
-use std::collections::VecDeque;
 
 use gpui_kit::base::input::InputBaseState;
 use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
@@ -48,17 +47,16 @@ use std::rc::Rc;
 pub(super) struct Held {
     /// What it was built from; another value builds it anew.
     key: Value,
-    /// What the plugin sent last as its value.
-    pub(super) given: Option<Value>,
+    /// The items the plugin sent last.
+    given: Option<Value>,
+    /// It has got the value it starts with.
+    started: bool,
     pub(super) state: Box<dyn Any>,
 }
 
 /// A text field of any kind: what it says about itself.
 pub(super) struct Field<M: InputModeKind> {
     pub(super) state: Entity<InputBaseState<M>>,
-    /// Typed and reported, and not yet sent back: a late echo of it must not
-    /// replace what has been typed since.
-    sent: VecDeque<String>,
     _changes: Subscription,
 }
 
@@ -142,6 +140,7 @@ impl Surface {
             let held = Held {
                 key,
                 given: None,
+                started: false,
                 state: Box::new(make(window, cx)),
             };
             self.held.insert(node.id.clone(), held);
@@ -150,7 +149,16 @@ impl Surface {
         held.state.downcast_mut().expect("just checked")
     }
 
-    /// The value the plugin sends now, if it is not the one it sent before.
+    /// What to put into the element: the value it starts with, or one the plugin
+    /// has set since.
+    fn value_for(&mut self, node: &Node, name: &str) -> Option<Value> {
+        let set = self.pending.remove(&node.id);
+        let held = self.held.get_mut(&node.id)?;
+        let new = !std::mem::replace(&mut held.started, true);
+        set.or_else(|| new.then(|| node.props.get(name).cloned()).flatten())
+    }
+
+    /// The items the plugin sends now, if they are not the ones it sent before.
     fn changed(&mut self, node: &Node, name: &str) -> Option<Value> {
         let value = node.props.get(name)?;
         let held = self.held.get_mut(&node.id)?;
@@ -185,49 +193,31 @@ impl Surface {
             let changes = cx.subscribe_in(
                 &state,
                 window,
-                move |this, state, event: &InputEvent, _, cx| {
+                move |_, state, event: &InputEvent, _, cx| {
                     if matches!(event, InputEvent::Change) {
                         let value = state.read(cx).value().to_string();
-                        this.typed::<M>(&id, value, cx);
+                        emit(cx, &id, "on_change", value.into());
                     }
                 },
             );
             Field {
                 state,
-                sent: VecDeque::new(),
                 _changes: changes,
             }
         });
         let shown = field.state.clone();
-        if let Some(value) = self.changed(node, "value")
+        if let Some(value) = self.value_for(node, "value")
             && let Some(value) = value.as_str().map(str::to_owned)
-            && let Some(field) = self.field_of::<M>(&node.id)
+            && shown.read(cx).value() != value.as_str()
         {
-            match field.sent.iter().position(|sent| *sent == value) {
-                Some(at) => drop(field.sent.drain(..=at)),
-                None => {
-                    field.sent.clear();
-                    let state = field.state.clone();
-                    state.update(cx, |state, cx| state.set_value(value, window, cx));
-                }
-            }
+            shown.update(cx, |state, cx| state.set_value(value, window, cx));
         }
         shown
     }
 
+    #[cfg(test)]
     pub(super) fn field_of<M: InputModeKind>(&mut self, id: &str) -> Option<&mut Field<M>> {
         self.held.get_mut(id)?.state.downcast_mut()
-    }
-
-    fn typed<M: InputModeKind>(&mut self, id: &str, value: String, cx: &mut Context<Self>) {
-        if let Some(field) = self.field_of::<M>(id) {
-            field.sent.push_back(value.clone());
-            // A plugin that sends nothing back must not grow this.
-            if field.sent.len() > 64 {
-                field.sent.pop_front();
-            }
-        }
-        emit(cx, id, "on_change", value.into());
     }
 
     fn line(
@@ -341,7 +331,10 @@ impl Surface {
                                         title
                                     },
                                     options,
-                                    selected: child.text("selected").map(str::to_owned),
+                                    selected: state
+                                        .read(cx)
+                                        .selected_value()
+                                        .map(|value| value.to_string()),
                                     pick,
                                 },
                                 move |_, _| {
@@ -424,7 +417,7 @@ impl Surface {
                     (state, changes)
                 });
                 let state = entry.0.clone();
-                if let Some(value) = self.changed(node, "value").and_then(|v| v.as_f64()) {
+                if let Some(value) = self.value_for(node, "value").and_then(|v| v.as_f64()) {
                     let value = (value as f32).clamp(low, high);
                     state.update(cx, |state, cx| state.set_value(value, window, cx));
                 }
@@ -444,7 +437,7 @@ impl Surface {
                     (state, changes)
                 });
                 let state = entry.0.clone();
-                if let Some(color) = self.changed(node, "value")
+                if let Some(color) = self.value_for(node, "value")
                     && let Some(color) = color.as_str().and_then(|c| Hsla::parse_hex(c).ok())
                 {
                     state.update(cx, |state, cx| state.set_value(color, window, cx));
@@ -468,7 +461,7 @@ impl Surface {
                     (state, changes)
                 });
                 let state = entry.0.clone();
-                if let Some(value) = self.changed(node, "value")
+                if let Some(value) = self.value_for(node, "value")
                     && let Some(day) = date(value.as_str())
                 {
                     state.update(cx, |state, cx| state.set_date(day, window, cx));
@@ -488,7 +481,7 @@ impl Surface {
                     (state, changes)
                 });
                 let state = entry.0.clone();
-                if let Some(value) = self.changed(node, "value")
+                if let Some(value) = self.value_for(node, "value")
                     && let Some(day) = date(value.as_str())
                 {
                     state.update(cx, |state, cx| state.set_date(day, window, cx));
@@ -506,7 +499,7 @@ impl Surface {
                     (state, changes)
                 });
                 let state = entry.0.clone();
-                if let Some(value) = self.changed(node, "value")
+                if let Some(value) = self.value_for(node, "value")
                     && let Some(time) = value.as_str().and_then(|t| t.parse().ok())
                 {
                     state.update(cx, |state, cx| state.set_time(time, window, cx));
@@ -560,7 +553,7 @@ impl Surface {
                     (state, changes)
                 });
                 let state = entry.0.clone();
-                if let Some(value) = self.changed(node, "value")
+                if let Some(value) = self.value_for(node, "value")
                     && let Some(value) = value.as_str().map(str::to_owned)
                     && state.read(cx).value().as_ref() != value
                 {
@@ -596,12 +589,14 @@ impl Surface {
                         (state, changes)
                     });
                 let state = entry.0.clone();
-                if self.changed(node, "selected").is_some() {
-                    let selected = strings(node, "selected");
+                if let Some(chosen) = self.value_for(node, "selected") {
+                    let chosen = chosen.as_array().cloned().unwrap_or_default();
                     let rows: Vec<IndexPath> = options
                         .iter()
                         .enumerate()
-                        .filter(|(_, option)| selected.iter().any(|s| s == option.as_ref()))
+                        .filter(|(_, option)| {
+                            chosen.iter().any(|c| c.as_str() == Some(option.as_ref()))
+                        })
                         .map(|(row, _)| IndexPath::default().row(row))
                         .collect();
                     state.update(cx, |state, cx| {
@@ -640,6 +635,12 @@ impl Surface {
                     state.update(cx, |list, cx| {
                         list.delegate_mut().take(items);
                         cx.notify();
+                    });
+                }
+                if let Some(key) = self.pending.remove(&node.id) {
+                    state.update(cx, |list, cx| {
+                        let row = list.delegate().row(key.as_str());
+                        list.set_selected_index(row, window, cx);
                     });
                 }
                 let element = div()
@@ -952,6 +953,11 @@ impl Entries {
                 })
             })
             .collect();
+    }
+
+    fn row(&self, key: Option<&str>) -> Option<IndexPath> {
+        let row = (0..self.shown.len()).find(|&row| self.key(row).map(|k| &**k) == key);
+        row.map(|row| IndexPath::default().row(row))
     }
 
     fn key(&self, row: usize) -> Option<&SharedString> {

@@ -995,6 +995,7 @@ impl Plugin for Dotnets {
                 let root = PathBuf::from(self.root_input.trim());
                 if root.is_dir() {
                     self.root_input.clear();
+                    cx.set_value("root", "");
                     self.add_root(root, cx);
                 } else {
                     cx.notify(

@@ -407,6 +407,13 @@ pub enum FromPlugin {
         patches: Vec<Patch>,
     },
     CloseDialog,
+    /// Puts a value into the field, list or table with this id. The `value` or
+    /// `selected` of a tree only says what one starts with; this changes what
+    /// the user sees of one that is there already.
+    SetValue {
+        node: String,
+        value: Value,
+    },
     /// Replaces the plugin's stored data.
     Save {
         data: Value,

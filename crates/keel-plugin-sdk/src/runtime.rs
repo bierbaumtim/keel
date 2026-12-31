@@ -142,6 +142,8 @@ pub struct Context<M> {
     language: String,
     sender: Sender<Incoming<M>>,
     out: Vec<FromPlugin>,
+    /// Sent once the trees that hold these elements are.
+    values: Vec<FromPlugin>,
 }
 
 impl<M> Context<M> {
@@ -198,6 +200,16 @@ impl<M> Context<M> {
         self.out.push(FromPlugin::OpenRepo { path });
     }
 
+    /// Puts `value` into the field, list or table `node`: text for a text field
+    /// or select, a number for a slider, the keys for ticked rows. The `value`
+    /// in [`Plugin::view`] is only what an element starts with.
+    pub fn set_value(&mut self, node: impl Into<String>, value: impl Into<Value>) {
+        self.values.push(FromPlugin::SetValue {
+            node: node.into(),
+            value: value.into(),
+        });
+    }
+
     pub fn proxy(&self) -> Proxy<M> {
         Proxy(self.sender.clone())
     }
@@ -224,6 +236,7 @@ pub fn run_on<P: Plugin>(
             language: "en".into(),
             sender,
             out: Vec::new(),
+            values: Vec::new(),
         },
         ready: false,
         sent: Content::default(),
@@ -336,6 +349,9 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
             }
             self.draw_pages()?;
             self.draw_dialog(confirmed)?;
+            for message in std::mem::take(&mut self.context.values) {
+                self.send(&message)?;
+            }
         }
         Ok(())
     }
@@ -520,34 +536,58 @@ mod tests {
             self.name = data.as_str().unwrap_or_default().into();
         }
 
-        fn command(&mut self, command: &str, _cx: &mut Context<()>) {
+        fn command(&mut self, command: &str, cx: &mut Context<()>) {
+            if command == "clear" {
+                cx.set_value("name", "");
+            }
             self.name = command.into();
         }
 
         fn update(&mut self, _msg: (), _cx: &mut Context<()>) {}
 
         fn view(&self, _page: &str) -> Element<()> {
-            text("")
+            text(self.name.clone())
         }
+    }
+
+    fn said(script: &[Value]) -> Vec<Value> {
+        let input: String = script.iter().map(|line| format!("{line}\n")).collect();
+        let (output, writer) = io::pipe().unwrap();
+        run_on(Listed::default(), io::Cursor::new(input), writer).unwrap();
+        BufReader::new(output)
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect()
+    }
+
+    fn kinds(said: &[Value]) -> Vec<&str> {
+        said.iter().map(|m| m["type"].as_str().unwrap()).collect()
+    }
+
+    /// The element must be what the plugin means before its value is set.
+    #[test]
+    fn a_value_is_set_after_the_tree_that_holds_it() {
+        let said = said(&[
+            json!({"type": "hello", "protocol": "0.2", "language": "en"}),
+            json!({"type": "show", "page": "p"}),
+            json!({"type": "command", "command": "clear"}),
+        ]);
+        assert_eq!(kinds(&said), ["register", "view", "patch", "set_value"]);
+        assert_eq!(
+            (&said[3]["node"], &said[3]["value"]),
+            (&json!("name"), &json!(""))
+        );
     }
 
     #[test]
     fn registers_once_and_updates_what_changed() {
-        let script = [
+        let said = said(&[
             json!({"type": "hello", "protocol": "0.2", "language": "en"}),
             json!({"type": "ready", "data": "first"}),
             json!({"type": "command", "command": "second"}),
             json!({"type": "command", "command": "second"}),
-        ];
-        let input: String = script.iter().map(|line| format!("{line}\n")).collect();
-        let (output, writer) = io::pipe().unwrap();
-        run_on(Listed::default(), io::Cursor::new(input), writer).unwrap();
-        let said: Vec<Value> = BufReader::new(output)
-            .lines()
-            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
-            .collect();
-        let kinds: Vec<&str> = said.iter().map(|m| m["type"].as_str().unwrap()).collect();
-        assert_eq!(kinds, ["register", "update", "update"]);
+        ]);
+        assert_eq!(kinds(&said), ["register", "update", "update"]);
         assert!(!said[0].to_string().contains("\"entries\""), "{}", said[0]);
         assert_eq!(said[1]["sections"]["s"]["entries"][0]["title"], "first");
         assert_eq!(said[1]["sections"]["fixed"]["entries"][0]["title"], "same");

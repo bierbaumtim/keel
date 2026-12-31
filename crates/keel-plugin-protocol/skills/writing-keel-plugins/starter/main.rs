@@ -18,7 +18,7 @@ pub enum Msg {
 #[derive(Default)]
 pub struct Starter {
     names: Vec<String>,
-    /// What is typed; Keel reports it and draws what the view says.
+    /// What is typed; Keel reports each change.
     draft: String,
     letters: Option<usize>,
     /// Counts the changes of `names`, to recognise a result that came too late.
@@ -42,6 +42,7 @@ impl Starter {
         }
         self.names.push(name.to_owned());
         self.draft.clear();
+        cx.set_value("name", "");
         self.revision += 1;
         self.letters = None;
         cx.save(json!(self.names));
