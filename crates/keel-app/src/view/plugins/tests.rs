@@ -13,6 +13,7 @@
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};
 use keel_git::Git;
+use keel_plugin_protocol::Task as PluginTask;
 use keel_plugin_protocol::{
     Command, Content, DIALOG, Entry, Field, FieldKind, FromPlugin, Level, Node, Page, Patch,
     Section, SectionContent, ToPlugin, VERSION,
@@ -23,6 +24,7 @@ use super::demo;
 use super::menus::Choose;
 use super::surface::SurfaceEvent;
 use crate::config::{Config, PluginEntry, PluginSource, Tab};
+use crate::plugin::Output;
 use crate::view::tests::{isolation, remove_when_idle, wait};
 use crate::view::{Keel, Setup};
 
@@ -1097,6 +1099,35 @@ async fn asks_again_for_a_tree_whose_patch_does_not_fit(cx: &mut TestAppContext)
         let asked: Vec<_> = sent.try_iter().collect();
         assert_eq!(asked, [ToPlugin::Show { page: "p".into() }]);
         assert!(keel.plugins["x"].error.is_none());
+    });
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
+async fn keeps_the_tasks_of_a_plugin_while_it_runs(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "tasks").await;
+    view.update(cx, |keel, cx| {
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        keel.plugin_message("x", register, cx);
+        let sent = listen(keel);
+        let mut build = PluginTask::new("build", "Build");
+        keel.plugin_message("x", FromPlugin::Task(build.clone()), cx);
+        keel.cancel_task("x", "build", cx);
+        assert_eq!(sent.try_iter().count(), 0, "it cannot be cancelled");
+        build.cancellable = true;
+        keel.plugin_message("x", FromPlugin::TaskDone { id: "build".into() }, cx);
+        keel.plugin_message("x", FromPlugin::Task(build), cx);
+        keel.cancel_task("x", "build", cx);
+        let cancel = ToPlugin::CancelTask { id: "build".into() };
+        assert_eq!(sent.try_iter().collect::<Vec<_>>(), [cancel]);
+        for i in 0..10 {
+            let task = PluginTask::new(i.to_string(), "t");
+            keel.plugin_message("x", FromPlugin::Task(task), cx);
+        }
+        assert_eq!(refused(&sent), ["task"]);
+        assert_eq!(keel.plugin_tasks().len(), 10);
+        keel.plugin_output("x", Output::Exited(String::new()), cx);
+        assert!(keel.plugin_tasks().is_empty());
     });
     remove_when_idle(cx, &root);
 }

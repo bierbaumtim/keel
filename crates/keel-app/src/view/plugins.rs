@@ -7,6 +7,7 @@ mod contents;
 mod demo;
 pub(super) mod menus;
 mod surface;
+mod tasks;
 #[cfg(test)]
 mod tests;
 
@@ -24,13 +25,14 @@ use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use keel_plugin_protocol::{
     Command as PluginCommand, Content, DIALOG, Entry, Field, FieldKind, FromPlugin, Level, Node,
-    Page, Patch, Section, ToPlugin, TreeError, VERSION, compatible,
+    Page, Patch, Section, Task as PluginTask, ToPlugin, TreeError, VERSION, compatible,
 };
 use rust_i18n::t;
 use serde_json::{Map, Value};
 
 pub(super) use self::surface::lucide;
 use self::surface::{Surface, SurfaceEvent, dialog_button};
+use self::tasks::{OPEN_TASKS, Taken, Tasks};
 use super::Keel;
 use super::modal::{action, frame};
 use super::style::{Lucide, Tone, nothing, panel, waiting};
@@ -123,6 +125,7 @@ pub(super) struct Loaded {
     toasted: Option<(Instant, usize)>,
     /// The same for what it was told was refused.
     rejected: Option<(Instant, usize)>,
+    tasks: Tasks,
     /// When each of its surfaces was last asked for again.
     resynced: HashMap<String, Instant>,
     /// Shortcuts already reported as unusable, so that each is said once.
@@ -763,7 +766,15 @@ impl Keel {
                     }
                 }
             }
-            FromPlugin::Task(_) | FromPlugin::TaskDone { .. } => {}
+            FromPlugin::Task(task) => {
+                if loaded.tasks.put(task, Instant::now()) == Taken::Refused {
+                    let reason = format!("at most {OPEN_TASKS} at once");
+                    self.reject(id, "task", reason, cx);
+                }
+            }
+            FromPlugin::TaskDone { id: done } => {
+                loaded.tasks.done(&done);
+            }
             FromPlugin::CloseDialog { id: closed } => {
                 loaded.dialog.take_if(|dialog| dialog.id == closed);
             }
@@ -949,6 +960,31 @@ impl Keel {
             self.plugin_error(id, text);
             self.set_menus(cx);
             cx.notify();
+        }
+    }
+
+    /// What the running plugins work on: the plugin's id and name with each task.
+    pub(super) fn plugin_tasks(&self) -> Vec<(String, String, PluginTask)> {
+        let mut running: Vec<_> = self
+            .plugins
+            .iter()
+            .filter(|(_, loaded)| loaded.process.is_some())
+            .collect();
+        running.sort_by_key(|(id, _)| *id);
+        running
+            .into_iter()
+            .flat_map(|(id, loaded)| {
+                let name = self.plugin_name(id);
+                let tasks = loaded.tasks.list().iter();
+                tasks.map(move |task| (id.clone(), name.clone(), task.clone()))
+            })
+            .collect()
+    }
+
+    pub(super) fn cancel_task(&mut self, plugin: &str, id: &str, cx: &mut Context<Self>) {
+        let tasks = self.plugins.get(plugin).map(|loaded| loaded.tasks.list());
+        if tasks.is_some_and(|tasks| tasks.iter().any(|t| t.id == id && t.cancellable)) {
+            self.plugin_send(plugin, ToPlugin::CancelTask { id: id.into() }, cx);
         }
     }
 
