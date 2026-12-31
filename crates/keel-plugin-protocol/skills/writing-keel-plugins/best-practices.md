@@ -21,7 +21,8 @@
 - `cx.busy(count, paths, message)`: `count` of things that must be stopped in
   order, the folders they belong to (Keel warns before a pull or switch under
   them), and what runs, in the user's language. Send `busy(0, ..)` when done.
-  While busy, `closed` has 30 seconds, else 2.
+  While busy, `closed` has 30 seconds. Otherwise the plugin is killed at once
+  and `closed` may not run: whatever it must finish needs `busy`.
 
 ## Saved data
 
@@ -29,7 +30,9 @@
   first time. Keel writes at most once a second.
 - Read it tolerantly: skip what you cannot read, default what is missing. Users
   keep the data when they update, and can go back to an older tag.
-- The data belongs to the program's file name. Renaming the program loses it.
+- The data belongs to the entry in Keel. A program added by file is recognised
+  by its file name, one installed from git by address and package name: changing
+  these loses it.
 
 ## Pages, commands, settings
 
@@ -49,7 +52,8 @@
   `panel().flex_1().min_h_0()`, the root a `v_flex().size_full()`. On an
   overview side use `panel().flat(true)`, so that panels do not nest.
 - The page scrolls and gives no height of its own. A root with `size_full()`
-  fills it; without, the page is as tall as its content.
+  fills it; without, the page is as tall as its content. Put long `text` on such
+  a page: in a panel of fixed height it runs past the border.
 - A `table` needs a height, or a parent that has one. `list`, `tree` and
   `editor` start low: give them `.h(..)`, or a sized parent.
 - `h_flex` centres its children vertically; use `items_start()` for columns of
@@ -90,7 +94,8 @@
 | What | Limit |
 |---|---|
 | One message | 8 MiB |
-| Entries of a list or table | 10,000 |
+| Entries of a list or tree | 10,000 |
+| Lines of a log that are drawn | the last 1,000; all are sent again on each change |
 | `notify` | 5 toasts in 10 seconds, so not for progress |
 | `open_url` | `http` and `https` only, once a second |
 | `open_page` | pages of your own |
@@ -109,13 +114,15 @@
 `run_on(plugin, reader, writer)` runs the plugin over any pipes, so a test can be
 Keel: write `hello`, `ready`, `show` and `event` lines, and read until the
 message you expect. Use `std::io::pipe`, wait for messages and never sleep.
+A `list` or `tree` sends one key on select, a `table` the keys that are ticked.
 
 ```json
 {"type":"hello","protocol":"0.1","language":"en"}
 {"type":"ready","data":null}
 {"type":"show","page":"items"}
 {"type":"event","surface":"items","node":"add","name":"on_click","value":null}
-{"type":"event","surface":"items","node":"files","name":"on_select","value":"a-row-key"}
+{"type":"event","surface":"items","node":"files","name":"on_select","value":"an-entry-key"}
+{"type":"event","surface":"items","node":"list","name":"on_select","value":["a-row-key"]}
 {"type":"folder","id":"root","path":"/some/folder"}
 ```
 

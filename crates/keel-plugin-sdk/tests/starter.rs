@@ -1,6 +1,6 @@
 //! The starter plugin of the skill, run as Keel runs it, so that it cannot go stale.
 
-use std::io::{self, BufRead as _, BufReader, PipeReader, PipeWriter, Write as _};
+use std::io::{self, BufRead as _, BufReader, PipeReader, PipeWriter, Read as _, Write as _};
 use std::thread::{self, JoinHandle};
 
 use keel_plugin_sdk::{Value, json, run_on};
@@ -13,12 +13,18 @@ struct Keel {
     input: PipeWriter,
     output: BufReader<PipeReader>,
     plugin: JoinHandle<io::Result<()>>,
+    /// The last `register` read, also while looking for something else.
+    registered: Value,
 }
 
 #[allow(clippy::unwrap_used, reason = "helpers of the tests below")]
 #[allow(clippy::indexing_slicing, reason = "a missing key of JSON is Null")]
 impl Keel {
     fn start(data: Value) -> Self {
+        Self::start_in("en", data)
+    }
+
+    fn start_in(language: &str, data: Value) -> Self {
         let (from_keel, input) = io::pipe().unwrap();
         let (output, to_keel) = io::pipe().unwrap();
         let plugin = thread::spawn(move || {
@@ -32,8 +38,9 @@ impl Keel {
             input,
             output: BufReader::new(output),
             plugin,
+            registered: Value::Null,
         };
-        keel.send(json!({"type": "hello", "protocol": "0.1", "language": "en"}));
+        keel.send(json!({"type": "hello", "protocol": "0.1", "language": language}));
         let register = keel.next("register");
         assert_eq!(register["name"], "Starter");
         assert_eq!(register["pages"][0]["id"], "items");
@@ -59,14 +66,19 @@ impl Keel {
             let read = self.output.read_line(&mut line).unwrap();
             assert_ne!(read, 0, "the plugin ended before sending {kind}");
             let message: Value = serde_json::from_str(&line).unwrap();
+            if message["type"] == "register" {
+                self.registered = message.clone();
+            }
             if message["type"] == kind {
                 return message;
             }
         }
     }
 
-    fn quit(self) {
+    fn quit(mut self) {
         drop(self.input);
+        // What is left unread must not fill the pipe the plugin writes to.
+        self.output.read_to_end(&mut Vec::new()).unwrap();
         self.plugin.join().unwrap().unwrap();
     }
 }
@@ -101,5 +113,32 @@ fn runs_the_work_once_at_a_time() {
 
     assert_eq!(keel.next("busy")["count"], 1);
     assert_eq!(keel.next("busy")["count"], 0);
+    keel.quit();
+}
+
+#[test]
+fn shows_no_count_of_names_that_changed_since() {
+    let mut keel = Keel::start(json!(["one", "two"]));
+    keel.next("view");
+    keel.event("count", "on_click", Value::Null);
+    keel.event("name", "on_change", json!("three"));
+    keel.event("add", "on_click", Value::Null);
+    while keel.next("busy")["count"] != 0 {}
+
+    keel.send(json!({"type": "show", "page": "items"}));
+    let view = keel.next("view").to_string();
+    assert!(
+        !view.contains("6 letters") && !view.contains("11 letters"),
+        "{view}"
+    );
+    keel.quit();
+}
+
+#[test]
+fn speaks_the_language_of_keel() {
+    let mut keel = Keel::start_in("de", json!([]));
+    keel.event("count", "on_click", Value::Null);
+    assert_eq!(keel.next("busy")["message"], "Buchstaben werden gezählt");
+    assert_eq!(keel.registered["pages"][0]["title"], "Namen");
     keel.quit();
 }

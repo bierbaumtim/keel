@@ -12,7 +12,7 @@ pub enum Msg {
     Name(String),
     Add,
     Count,
-    Counted(usize),
+    Counted { revision: u64, letters: usize },
 }
 
 #[derive(Default)]
@@ -21,11 +21,19 @@ pub struct Starter {
     /// What is typed; Keel reports it and draws what the view says.
     draft: String,
     letters: Option<usize>,
+    /// Counts the changes of `names`, to recognise a result that came too late.
+    revision: u64,
+    /// Whether Keel is shown in German; `view` has no context to ask.
+    german: bool,
     worker: Option<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
 }
 
 impl Starter {
+    fn tr(&self, english: &'static str, german: &'static str) -> &'static str {
+        if self.german { german } else { english }
+    }
+
     fn add(&mut self, cx: &mut Context<Msg>) {
         let name = self.draft.trim();
         // A name is also the key of its table row, so it is there once.
@@ -34,6 +42,8 @@ impl Starter {
         }
         self.names.push(name.to_owned());
         self.draft.clear();
+        self.revision += 1;
+        self.letters = None;
         cx.save(json!(self.names));
     }
 
@@ -43,15 +53,17 @@ impl Starter {
             return;
         }
         let (names, stop, proxy) = (self.names.clone(), self.stop.clone(), cx.proxy());
+        let revision = self.revision;
         self.worker = Some(thread::spawn(move || {
             let letters = names
                 .iter()
                 .take_while(|_| !stop.load(Ordering::Relaxed))
                 .map(|name| name.chars().count())
                 .sum();
-            proxy.send(Msg::Counted(letters));
+            proxy.send(Msg::Counted { revision, letters });
         }));
-        cx.busy(1, Vec::new(), Some("Counting letters".into()));
+        let message = self.tr("Counting letters", "Buchstaben werden gezählt");
+        cx.busy(1, Vec::new(), Some(message.into()));
     }
 }
 
@@ -63,11 +75,12 @@ impl Plugin for Starter {
     }
 
     fn pages(&self) -> Vec<Item> {
-        vec![Item::new("items", "Names")]
+        vec![Item::new("items", self.tr("Names", "Namen"))]
     }
 
     /// The data may be from an older version or damaged: keep what can be read.
-    fn load(&mut self, data: Value, _cx: &mut Context<Msg>) {
+    fn load(&mut self, data: Value, cx: &mut Context<Msg>) {
+        self.german = cx.language().starts_with("de");
         self.names = data
             .as_array()
             .into_iter()
@@ -81,8 +94,8 @@ impl Plugin for Starter {
             Msg::Name(name) => self.draft = name,
             Msg::Add => self.add(cx),
             Msg::Count => self.count(cx),
-            Msg::Counted(letters) => {
-                self.letters = Some(letters);
+            Msg::Counted { revision, letters } => {
+                self.letters = (revision == self.revision).then_some(letters);
                 self.worker = None;
                 cx.busy(0, Vec::new(), None);
             }
@@ -94,25 +107,32 @@ impl Plugin for Starter {
             .names
             .iter()
             .map(|name| (name.clone(), vec![name.clone()]));
-        v_flex()
-            .size_full()
+        let actions = action_bar("actions")
+            .child(
+                icon_button("add", "plus", self.tr("Add the name", "Namen hinzufügen"))
+                    .text(self.tr("Add", "Hinzufügen"))
+                    .primary()
+                    .on_click(Msg::Add),
+            )
+            .child(
+                icon_button(
+                    "count",
+                    "calculator",
+                    self.tr("Count letters", "Buchstaben zählen"),
+                )
+                .text(self.tr("Count", "Zählen"))
+                .disabled(self.worker.is_some())
+                .on_click(Msg::Count),
+            );
+        let content = panel()
+            .flex_1()
+            .min_h_0()
             .gap(px(8.))
             .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(
-                        input("name")
-                            .placeholder("Name")
-                            .value(self.draft.clone())
-                            .on_change(Msg::Name),
-                    )
-                    .child(button("add").label("Add").primary().on_click(Msg::Add))
-                    .child(
-                        button("count")
-                            .label("Count letters")
-                            .disabled(self.worker.is_some())
-                            .on_click(Msg::Count),
-                    ),
+                input("name")
+                    .placeholder("Name")
+                    .value(self.draft.clone())
+                    .on_change(Msg::Name),
             )
             .child(
                 div()
@@ -122,8 +142,13 @@ impl Plugin for Starter {
             )
             .children(
                 self.letters
-                    .map(|letters| text(format!("{letters} letters"))),
-            )
+                    .map(|letters| text(format!("{letters} {}", self.tr("letters", "Buchstaben")))),
+            );
+        v_flex()
+            .size_full()
+            .gap(px(8.))
+            .child(panel().child(actions))
+            .child(content)
     }
 
     /// Keel is gone: stop the thread before the process ends.
