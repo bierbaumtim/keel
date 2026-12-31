@@ -54,6 +54,9 @@ pub(super) struct Section {
 /// An address a plugin opens, at most this often.
 const URL_EVERY: Duration = Duration::from_secs(1);
 
+/// A page or repository a plugin opens, at most this often.
+const OPEN_EVERY: Duration = Duration::from_secs(1);
+
 /// Text a plugin puts on the clipboard, at most.
 const MAX_COPY: usize = 8 * 1024 * 1024;
 
@@ -99,9 +102,24 @@ pub(super) struct Loaded {
     busy_message: Option<String>,
     /// When it last opened an address: they are not for flooding.
     opened_url: Option<Instant>,
+    /// The same for the tabs it opens: they take the window over.
+    opened_page: Option<Instant>,
+    /// A folder picker it asked for is open.
+    picking: bool,
 }
 
 impl Loaded {
+    fn may_open(&mut self) -> bool {
+        let now = Instant::now();
+        let may = self
+            .opened_page
+            .is_none_or(|last| now.duration_since(last) >= OPEN_EVERY);
+        if may {
+            self.opened_page = Some(now);
+        }
+        may
+    }
+
     pub(super) fn has_settings(&self) -> bool {
         self.process.is_some() && !self.settings.is_empty()
     }
@@ -619,7 +637,7 @@ impl Keel {
                 self.toasts.push(toast.title(name));
             }
             FromPlugin::OpenPage { page } => {
-                if loaded.pages.iter().any(|item| item.id == page) {
+                if loaded.pages.iter().any(|item| item.id == page) && loaded.may_open() {
                     self.plugin_opens.push(Tab::Plugin {
                         plugin: id.to_owned(),
                         page,
@@ -656,6 +674,9 @@ impl Keel {
                 }
             }
             FromPlugin::PickFolder { id: pick } => {
+                if std::mem::replace(&mut loaded.picking, true) {
+                    return;
+                }
                 let paths = cx.prompt_for_paths(PathPromptOptions {
                     files: false,
                     directories: true,
@@ -664,10 +685,14 @@ impl Keel {
                 });
                 let plugin = id.to_owned();
                 cx.spawn(async move |this, cx| {
-                    let Ok(Ok(Some(paths))) = paths.await else {
-                        return Ok(());
-                    };
+                    let chosen = paths.await;
                     this.update(cx, |this, cx| {
+                        if let Some(loaded) = this.plugins.get_mut(&plugin) {
+                            loaded.picking = false;
+                        }
+                        let Ok(Ok(Some(paths))) = chosen else {
+                            return;
+                        };
                         for path in paths {
                             let path = path.to_string_lossy().into_owned();
                             let message = ToPlugin::Folder {
@@ -682,7 +707,7 @@ impl Keel {
             }
             FromPlugin::OpenRepo { path } => {
                 let path = PathBuf::from(path);
-                if self.rows.iter().any(|row| row.entry.path == path) {
+                if self.rows.iter().any(|row| row.entry.path == path) && loaded.may_open() {
                     self.plugin_opens.push(Tab::Repo(path));
                 }
             }

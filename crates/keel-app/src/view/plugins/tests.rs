@@ -857,6 +857,47 @@ async fn limits_what_a_plugin_can_flood_or_take(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn does_not_stack_pickers_or_openings(cx: &mut TestAppContext) {
+    use keel_plugin_protocol::{FromPlugin, Item, VERSION};
+
+    let root = std::env::temp_dir().join(format!("keel plugin open {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let (_, view) = open(cx, root.join("config.toml")).await;
+    let pick = || FromPlugin::PickFolder { id: "root".into() };
+    view.update(cx, |keel, cx| {
+        keel.plugins.insert("x".into(), super::Loaded::default());
+        let register = FromPlugin::Register {
+            protocol: VERSION.into(),
+            name: "X".into(),
+            commands: Vec::new(),
+            pages: vec![Item::new("p", "P")],
+            overview: Vec::new(),
+            settings: Vec::new(),
+        };
+        keel.plugin_message("x", register, cx);
+        keel.plugin_opens.clear();
+        for _ in 0..2 {
+            let page = FromPlugin::OpenPage { page: "p".into() };
+            keel.plugin_message("x", page, cx);
+        }
+        assert_eq!(keel.plugin_opens.len(), 1);
+        keel.plugin_message("x", pick(), cx);
+        keel.plugin_message("x", pick(), cx);
+    });
+    cx.run_until_parked();
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_paths(), "a second picker waited");
+    view.update(cx, |keel, cx| keel.plugin_message("x", pick(), cx));
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_paths(), "cancelling must free the picker");
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
 async fn an_overview_side_is_chosen_by_plugin_and_falls_back_to_git(cx: &mut TestAppContext) {
     use crate::config::OverviewSide;
     use keel_plugin_protocol::{FromPlugin, Item, VERSION};
