@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use keel_plugin_protocol::{FromPlugin, MAX_LINE, ToPlugin};
 use serde_json::Value;
@@ -34,13 +34,19 @@ const COMPLAINTS: usize = 20;
 /// Lines in a row that may be unreadable before the plugin is given up.
 const UNREADABLE: usize = 1000;
 
+/// Bytes of lines read and not yet handled. A plugin that says more waits.
+const QUEUED: usize = 32 * 1024 * 1024;
+
+/// How long messages are handled before others get their turn.
+pub const SLICE: Duration = Duration::from_millis(8);
+
 #[derive(Debug)]
 #[allow(
     clippy::large_enum_variant,
     reason = "few at a time, and moved at once"
 )]
 pub enum Output {
-    Message(FromPlugin),
+    Message(FromPlugin, Permit),
     /// The first of a run of lines that are no message.
     Unreadable,
     /// So many of them that it is not listened to any more.
@@ -110,7 +116,9 @@ impl Process {
         // Bounded: a plugin that floods waits for the UI.
         let (sender, receiver) = async_channel::bounded(64);
         thread::spawn(move || {
-            let going = read_outputs(BufReader::new(stdout), |output| {
+            let budget = Budget::new(QUEUED);
+            let room = |bytes| budget.take(bytes, || sender.is_closed());
+            let going = read_outputs(BufReader::new(stdout), room, |output| {
                 sender.send_blocking(output).is_ok()
             });
             if !going {
@@ -164,6 +172,81 @@ impl Process {
     }
 }
 
+/// How many bytes of messages may wait.
+pub struct Budget {
+    limit: usize,
+    used: Mutex<usize>,
+    freed: Condvar,
+}
+
+impl Budget {
+    fn new(limit: usize) -> Arc<Self> {
+        Arc::new(Self {
+            limit,
+            used: Mutex::new(0),
+            freed: Condvar::new(),
+        })
+    }
+
+    /// Waits for room; `None` once `gone` says nobody will make any.
+    fn take(self: &Arc<Self>, bytes: usize, gone: impl Fn() -> bool) -> Option<Permit> {
+        // More than all of it would never fit.
+        let bytes = bytes.min(self.limit);
+        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
+        while *used + bytes > self.limit {
+            if gone() {
+                return None;
+            }
+            used = self
+                .freed
+                .wait_timeout(used, Duration::from_millis(100))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        *used += bytes;
+        Some(Permit(Some((self.clone(), bytes))))
+    }
+}
+
+/// Room in a [`Budget`], given back when dropped.
+#[derive(Default)]
+pub struct Permit(Option<(Arc<Budget>, usize)>);
+
+impl std::fmt::Debug for Permit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Permit")
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        if let Some((budget, bytes)) = self.0.take() {
+            *budget.used.lock().unwrap_or_else(PoisonError::into_inner) -= bytes;
+            budget.freed.notify_all();
+        }
+    }
+}
+
+/// Handles outputs until `handle` says stop. Outputs that are waiting are taken
+/// without yielding, so after `slice` of them it pauses for the window to draw.
+pub async fn drain<P: Future<Output = ()>>(
+    outputs: async_channel::Receiver<Output>,
+    slice: Duration,
+    mut handle: impl FnMut(Output) -> bool,
+    pause: impl Fn() -> P,
+) {
+    let mut since = Instant::now();
+    while let Ok(output) = outputs.recv().await {
+        if !handle(output) {
+            break;
+        }
+        if since.elapsed() >= slice {
+            pause().await;
+            since = Instant::now();
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum Line {
     Complete,
@@ -204,7 +287,11 @@ fn next_line(reader: &mut impl BufRead, line: &mut Vec<u8>, limit: usize) -> io:
 
 /// Hands what the plugin says to `emit` until its output ends. `false` if there
 /// is nothing left to do: nobody listens, or it was given up.
-fn read_outputs(mut reader: impl BufRead, mut emit: impl FnMut(Output) -> bool) -> bool {
+fn read_outputs(
+    mut reader: impl BufRead,
+    room: impl Fn(usize) -> Option<Permit>,
+    mut emit: impl FnMut(Output) -> bool,
+) -> bool {
     let mut line = Vec::new();
     let mut unreadable = 0;
     loop {
@@ -216,7 +303,10 @@ fn read_outputs(mut reader: impl BufRead, mut emit: impl FnMut(Output) -> bool) 
         let output = match message {
             Some(message) => {
                 unreadable = 0;
-                Output::Message(message)
+                let Some(permit) = room(line.len()) else {
+                    return false;
+                };
+                Output::Message(message, permit)
             }
             None => {
                 unreadable += 1;
@@ -239,8 +329,8 @@ fn read_outputs(mut reader: impl BufRead, mut emit: impl FnMut(Output) -> bool) 
 fn end(mut child: Child, input: Option<SyncSender<ToPlugin>>, busy: bool) {
     drop(input);
     let limit = if busy { BUSY_GRACE } else { Duration::ZERO };
-    let deadline = std::time::Instant::now() + limit;
-    while matches!(child.try_wait(), Ok(None)) && std::time::Instant::now() < deadline {
+    let deadline = Instant::now() + limit;
+    while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(20));
     }
     let _ = keel_process::stop(&mut child, GRACE);
@@ -431,6 +521,7 @@ pub fn save_data(config: &Path, id: &str, data: &Value) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::future::Future as _;
 
     /// A plugin that never reads is noticed, and nothing waits for it.
     #[cfg(unix)]
@@ -468,7 +559,8 @@ mod tests {
         input.extend(b"x\n".repeat(UNREADABLE + 1));
         input.extend(b"{\"type\":\"close_dialog\"}\n");
         let mut outputs = Vec::new();
-        let going = read_outputs(io::Cursor::new(input), |output| {
+        let room = |_| Some(Permit::default());
+        let going = read_outputs(io::Cursor::new(input), room, |output| {
             outputs.push(output);
             true
         });
@@ -478,13 +570,53 @@ mod tests {
                 outputs.as_slice(),
                 [
                     Output::Unreadable,
-                    Output::Message(FromPlugin::CloseDialog),
+                    Output::Message(FromPlugin::CloseDialog, _),
                     Output::Unreadable,
                     Output::Broken,
                 ]
             ),
             "{outputs:?}"
         );
+    }
+
+    #[test]
+    fn waits_for_room_and_ends_when_nobody_is_left() {
+        let budget = Budget::new(10);
+        let first = budget.take(8, || false).unwrap();
+        let waiting = thread::spawn({
+            let budget = budget.clone();
+            move || budget.take(8, || false).is_some()
+        });
+        thread::sleep(Duration::from_millis(50));
+        assert!(!waiting.is_finished());
+        drop(first);
+        assert!(waiting.join().unwrap());
+        let _held = budget.take(10, || false).unwrap();
+        assert!(budget.take(1, || true).is_none());
+        // One line over the whole budget must not wait for ever.
+        assert!(Budget::new(1).take(2, || false).is_some());
+    }
+
+    #[test]
+    fn pauses_while_messages_keep_waiting() {
+        let (sender, outputs) = async_channel::unbounded();
+        for _ in 0..100 {
+            sender.try_send(Output::Unreadable).unwrap();
+        }
+        sender.close();
+        let pauses = std::cell::Cell::new(0);
+        let handle = |_| {
+            thread::sleep(Duration::from_millis(1));
+            true
+        };
+        let pause = || {
+            pauses.set(pauses.get() + 1);
+            std::future::ready(())
+        };
+        let drained = std::pin::pin!(drain(outputs, SLICE, handle, pause))
+            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+        assert!(drained.is_ready());
+        assert!(pauses.get() >= 10, "{}", pauses.get());
     }
 
     #[test]

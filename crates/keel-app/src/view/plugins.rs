@@ -171,12 +171,13 @@ impl Keel {
                 loaded.process = Some(process);
                 let id = id.to_owned();
                 loaded.reading = Some(cx.spawn(async move |this, cx| {
-                    while let Ok(output) = outputs.recv().await {
-                        let taken = this.update(cx, |this, cx| this.plugin_output(&id, output, cx));
-                        if taken.is_err() {
-                            break;
-                        }
-                    }
+                    let timer = cx.background_executor().clone();
+                    let handle = |output| {
+                        this.update(cx, |this, cx| this.plugin_output(&id, output, cx))
+                            .is_ok()
+                    };
+                    let pause = || timer.timer(Duration::from_millis(1));
+                    plugin::drain(outputs, plugin::SLICE, handle, pause).await;
                 }));
             }
         }
@@ -465,7 +466,7 @@ impl Keel {
                 self.plugin_error(id, text);
                 self.set_menus(cx);
             }
-            Output::Message(message) => {
+            Output::Message(message, _permit) => {
                 // One bad line does not stay on a plugin that goes on working.
                 if loaded.error.as_deref() == Some(&*t!("plugin_unreadable")) {
                     loaded.error = None;
