@@ -444,6 +444,14 @@ impl Keel {
             Output::Unreadable => {
                 loaded.error = Some(t!("plugin_unreadable").into());
             }
+            Output::Broken => {
+                loaded.process = None;
+                loaded.reading = None;
+                let text: String = t!("plugin_broken").into();
+                loaded.error = Some(text.clone());
+                self.plugin_error(id, text);
+                self.set_menus(cx);
+            }
             Output::Exited(complaints) => {
                 self.flush_save(id);
                 let Some(loaded) = self.plugins.get_mut(id) else {

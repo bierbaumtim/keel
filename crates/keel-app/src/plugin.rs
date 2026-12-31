@@ -31,6 +31,9 @@ const QUEUE: usize = 1024;
 /// Lines of stderr kept to explain why a plugin ended.
 const COMPLAINTS: usize = 20;
 
+/// Lines in a row that may be unreadable before the plugin is given up.
+const UNREADABLE: usize = 1000;
+
 #[derive(Debug)]
 #[allow(
     clippy::large_enum_variant,
@@ -38,8 +41,10 @@ const COMPLAINTS: usize = 20;
 )]
 pub enum Output {
     Message(FromPlugin),
-    /// A line that is no message.
+    /// The first of a run of lines that are no message.
     Unreadable,
+    /// So many of them that it is not listened to any more.
+    Broken,
     /// It ended; with what it wrote to stderr last.
     Exited(String),
 }
@@ -105,22 +110,11 @@ impl Process {
         // Bounded: a plugin that floods waits for the UI.
         let (sender, receiver) = async_channel::bounded(64);
         thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = Vec::new();
-            loop {
-                line.clear();
-                let read = reader
-                    .by_ref()
-                    .take(MAX_LINE as u64)
-                    .read_until(b'\n', &mut line);
-                if !matches!(read, Ok(n) if n > 0) {
-                    break;
-                }
-                let output =
-                    serde_json::from_slice(&line).map_or(Output::Unreadable, Output::Message);
-                if sender.send_blocking(output).is_err() {
-                    return;
-                }
+            let going = read_outputs(BufReader::new(stdout), |output| {
+                sender.send_blocking(output).is_ok()
+            });
+            if !going {
+                return;
             }
             let _ = errors.join();
             let complaints = complaints
@@ -166,6 +160,76 @@ impl Process {
     pub fn stop_now(&mut self) {
         if let Some(child) = self.child.take() {
             end(child, self.input.take(), self.busy);
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Line {
+    Complete,
+    /// Longer than allowed, and read away.
+    TooLong,
+    End,
+}
+
+/// Reads up to the next newline into `line`. A longer line is read away, so that
+/// its rest is not taken for a message of its own.
+fn next_line(reader: &mut impl BufRead, line: &mut Vec<u8>, limit: usize) -> io::Result<Line> {
+    line.clear();
+    let mut found = Line::End;
+    loop {
+        let buffer = match reader.fill_buf() {
+            Ok(buffer) => buffer,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        let newline = buffer.iter().position(|byte| *byte == b'\n');
+        let used = newline.map_or(buffer.len(), |at| at + 1);
+        if used == 0 {
+            return Ok(found);
+        }
+        if found != Line::TooLong && line.len() + used <= limit {
+            line.extend_from_slice(buffer.get(..used).unwrap_or(buffer));
+            found = Line::Complete;
+        } else {
+            line.clear();
+            found = Line::TooLong;
+        }
+        reader.consume(used);
+        if newline.is_some() {
+            return Ok(found);
+        }
+    }
+}
+
+/// Hands what the plugin says to `emit` until its output ends. `false` if there
+/// is nothing left to do: nobody listens, or it was given up.
+fn read_outputs(mut reader: impl BufRead, mut emit: impl FnMut(Output) -> bool) -> bool {
+    let mut line = Vec::new();
+    let mut unreadable = 0;
+    loop {
+        let message = match next_line(&mut reader, &mut line, MAX_LINE) {
+            Ok(Line::Complete) => serde_json::from_slice(&line).ok(),
+            Ok(Line::TooLong) => None,
+            Ok(Line::End) | Err(_) => return true,
+        };
+        let output = match message {
+            Some(message) => {
+                unreadable = 0;
+                Output::Message(message)
+            }
+            None => {
+                unreadable += 1;
+                match unreadable {
+                    1 => Output::Unreadable,
+                    UNREADABLE => Output::Broken,
+                    _ => continue,
+                }
+            }
+        };
+        let broken = matches!(output, Output::Broken);
+        if !emit(output) || broken {
+            return false;
         }
     }
 }
@@ -383,6 +447,44 @@ mod tests {
         }
         assert!(process.is_stuck());
         process.stop_now();
+    }
+
+    #[test]
+    fn reads_away_a_line_that_is_too_long() {
+        let mut reader = io::Cursor::new(b"123456789\nok\nhalf".to_vec());
+        let mut line = Vec::new();
+        let mut next = |line: &mut Vec<u8>| next_line(&mut reader, line, 4).unwrap();
+        assert_eq!(next(&mut line), Line::TooLong);
+        assert_eq!(next(&mut line), Line::Complete);
+        assert_eq!(line, b"ok\n");
+        assert_eq!(next(&mut line), Line::Complete);
+        assert_eq!(line, b"half");
+        assert_eq!(next(&mut line), Line::End);
+    }
+
+    #[test]
+    fn says_once_that_lines_are_unreadable_and_gives_up() {
+        let mut input = b"a\n\xff\nb\nc\nd\n{\"type\":\"close_dialog\"}\n".to_vec();
+        input.extend(b"x\n".repeat(UNREADABLE + 1));
+        input.extend(b"{\"type\":\"close_dialog\"}\n");
+        let mut outputs = Vec::new();
+        let going = read_outputs(io::Cursor::new(input), |output| {
+            outputs.push(output);
+            true
+        });
+        assert!(!going);
+        assert!(
+            matches!(
+                outputs.as_slice(),
+                [
+                    Output::Unreadable,
+                    Output::Message(FromPlugin::CloseDialog),
+                    Output::Unreadable,
+                    Output::Broken,
+                ]
+            ),
+            "{outputs:?}"
+        );
     }
 
     #[test]
