@@ -43,7 +43,9 @@ What exists is decided by the SDK at your tag, not by this skill. Find it with
 `cargo metadata --format-version 1` (the `manifest_path` of `keel-plugin-sdk`):
 
 - `src/runtime.rs`: the `Plugin` trait and what `Context` can ask of Keel
-- `src/element.rs`, `src/element/adapters.rs`: every element and its builder
+- `src/element.rs`, `src/element/adapters.rs`: the elements written by hand
+- `../keel-plugin-protocol/src/components.rs`: the generated ones, such as
+  `button` and `checkbox`, with their properties
 - `examples/demo.rs`: one of each element
 - `../../docs/PLUGINS.md`: the design of the system (German)
 
@@ -60,6 +62,19 @@ Do not guess a builder method; look it up there.
 | What you start, you stop in `closed()`; while it runs say so with `cx.busy` | Without `busy`, Keel kills the plugin after 2 seconds and child processes stay behind |
 | No credentials in `cx.save`; use the system's keychain or existing logins | They are written to a plain file |
 | The package builds exactly one program; commit `Cargo.lock` | Keel's install from git fails, or builds with other versions |
+
+| To show or ask | Use |
+|---|---|
+| Text, also a long one to read | `text`; the page scrolls |
+| Output that grows | `log`, `colored_log`: follows the end |
+| Rows with columns | `table` |
+| Entries to pick from, hierarchy | `list`, `tree` |
+| One line, several lines, code to edit | `input`, `textarea`, `editor` (cannot be read-only) |
+| A choice | `select`, `combobox`, `checkbox`, `radio_group` |
+| Actions | `button`, `action_bar` with `icon_button` |
+| A patch | `diff` |
+| Waiting | `spinner` |
+| A folder of the user | `cx.pick_folder(id)`, then `Plugin::folder` |
 
 Read [best-practices.md](best-practices.md) before designing the pages, and
 before adding dialogs, settings, background work or a release.

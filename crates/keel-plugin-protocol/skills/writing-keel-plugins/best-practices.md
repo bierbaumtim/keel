@@ -48,7 +48,12 @@
 - A page: an `action_bar` in a `panel()`, the content in a second
   `panel().flex_1().min_h_0()`, the root a `v_flex().size_full()`. On an
   overview side use `panel().flat(true)`, so that panels do not nest.
-- A `table` needs a height, or a parent that has one.
+- The page scrolls and gives no height of its own. A root with `size_full()`
+  fills it; without, the page is as tall as its content.
+- A `table` needs a height, or a parent that has one. `list`, `tree` and
+  `editor` start low: give them `.h(..)`, or a sized parent.
+- `h_flex` centres its children vertically; use `items_start()` for columns of
+  different heights.
 - Prefer the elements' variants (`primary`, `danger`) to colors of your own:
   `rgb` values do not follow the switch between light and dark.
 - There is no canvas and no code at draw time. A code editor or a commit graph
@@ -64,6 +69,13 @@
   the state to close it. Keel shows a spinner until you answer.
 - On cancel the dialog is closed already; just drop the state.
 - `.masked()` for passwords, and never log or save them.
+
+## Folders
+
+- `cx.pick_folder(id)` lets the user choose one or more folders; `folder` is
+  called once for each. Nothing is called when they cancel, so do not show a
+  waiting state.
+- Reading a folder can be slow: do it on a thread.
 
 ## Language
 
@@ -103,6 +115,8 @@ message you expect. Use `std::io::pipe`, wait for messages and never sleep.
 {"type":"ready","data":null}
 {"type":"show","page":"items"}
 {"type":"event","surface":"items","node":"add","name":"on_click","value":null}
+{"type":"event","surface":"items","node":"files","name":"on_select","value":"a-row-key"}
+{"type":"folder","id":"root","path":"/some/folder"}
 ```
 
 Close the writer to end the plugin; `run_on` then returns.
