@@ -352,6 +352,9 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                 Incoming::Keel(ToPlugin::Show { page }) => {
                     self.pages.insert(page, None);
                 }
+                Incoming::Keel(ToPlugin::Hide { page }) => {
+                    self.pages.remove(&page);
+                }
                 Incoming::Keel(ToPlugin::Event {
                     surface,
                     node,
@@ -818,6 +821,21 @@ mod tests {
             .collect();
         // "a" and "b", then the first of the rest eight times.
         assert_eq!(labels, ["k", "l"]);
+    }
+
+    #[test]
+    fn a_hidden_page_is_not_drawn_until_it_is_shown_again() {
+        let command = |name: &str| json!({"type": "command", "command": name});
+        let show = json!({"type": "show", "page": "p"});
+        let said = said(&[
+            json!({"type": "hello", "protocol": "0.2", "language": "en"}),
+            show.clone(),
+            json!({"type": "hide", "page": "p"}),
+            command("a"),
+            show,
+        ]);
+        assert_eq!(kinds(&said), ["register", "view", "view"]);
+        assert_eq!(said[2]["tree"]["props"]["text"], "a");
     }
 
     #[test]

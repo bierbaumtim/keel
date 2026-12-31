@@ -42,6 +42,8 @@ pub enum ToPlugin {
     Command { command: String },
     /// A page of it is shown for the first time.
     Show { page: String },
+    /// Its tab was closed: it need not be drawn until the next `show`.
+    Hide { page: String },
     Event {
         surface: String,
         /// The id of the element; empty for `ok` and `cancel` of a dialog.

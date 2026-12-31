@@ -842,6 +842,14 @@ impl Keel {
         }
     }
 
+    /// The tab of a page was closed: the plugin stops drawing it.
+    pub(super) fn hide_plugin_page(&mut self, id: &str, page: &str, cx: &mut Context<Self>) {
+        let loaded = self.plugins.get_mut(id);
+        if loaded.is_some_and(|loaded| loaded.surfaces.remove(page).is_some()) {
+            self.plugin_send(id, ToPlugin::Hide { page: page.into() }, cx);
+        }
+    }
+
     /// The content of a plugin's tab.
     pub(super) fn plugin_page(
         &mut self,

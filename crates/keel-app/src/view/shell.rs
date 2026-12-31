@@ -116,9 +116,10 @@ impl Keel {
             cx.notify();
             return;
         }
-        let closed = self.tabs.remove(index);
-        if let Tab::Repo(path) = closed {
-            self.repo_tabs.remove(&path);
+        match self.tabs.remove(index) {
+            Tab::Repo(path) => drop(self.repo_tabs.remove(&path)),
+            Tab::Plugin { plugin, page } => self.hide_plugin_page(&plugin, &page, cx),
+            _ => {}
         }
         if self.active > index || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);

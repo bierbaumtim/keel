@@ -964,6 +964,33 @@ async fn only_the_answer_ends_the_wait_for_ok(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn forgets_the_surface_of_a_closed_page(cx: &mut TestAppContext) {
+    let root = std::env::temp_dir().join(format!("keel plugin hide {}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let (window, view) = open(cx, root.join("config.toml")).await;
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |keel, cx| {
+            keel.plugins.insert("x".into(), super::Loaded::default());
+            for page in ["p", "side"] {
+                let surface = Keel::new_surface("x", page, cx);
+                let loaded = keel.plugins.get_mut("x").unwrap();
+                loaded.surfaces.insert(page.into(), surface);
+            }
+            keel.tabs.push(Tab::Plugin {
+                plugin: "x".into(),
+                page: "p".into(),
+            });
+            keel.close_tab(keel.tabs.len() - 1, window, cx);
+            let left: Vec<_> = keel.plugins["x"].surfaces.keys().collect();
+            assert_eq!(left, ["side"]);
+        })
+    })
+    .unwrap();
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
 async fn refuses_a_0_1_plugin(cx: &mut TestAppContext) {
     let (root, view) = fed(cx, "old").await;
     view.update(cx, |keel, cx| {
