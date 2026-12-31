@@ -336,7 +336,7 @@ impl Plugin for Demo {
                     .on_change(Msg::Color),
             )
             .child(text(draft.error.clone()).text_color(rgb(0xd03030)));
-        Some(Dialog::new("New note", Msg::Cancel, body).ok("Save", Msg::Save))
+        Some(Dialog::new("note", "New note", Msg::Cancel, body).ok("Save", Msg::Save))
     }
 }
 

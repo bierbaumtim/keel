@@ -916,6 +916,53 @@ async fn rejects_what_was_not_registered(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn only_the_answer_ends_the_wait_for_ok(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "answer").await;
+    view.update(cx, |keel, cx| {
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        keel.plugin_message("x", register, cx);
+        let shown = |busy| FromPlugin::View {
+            surface: DIALOG.into(),
+            title: "T".into(),
+            ok: Some("OK".into()),
+            dialog: "a".into(),
+            busy,
+            tree: Node {
+                id: "~".into(),
+                kind: "div".into(),
+                ..Node::default()
+            },
+        };
+        let waits = |keel: &Keel| {
+            let dialog = keel.plugins["x"].dialog.as_ref().unwrap();
+            dialog.waiting || dialog.busy
+        };
+        keel.plugin_message("x", shown(false), cx);
+        keel.confirm_plugin_dialog("x", cx);
+        let notify = FromPlugin::Notify {
+            level: Level::Info,
+            text: "working".into(),
+        };
+        keel.plugin_message("x", notify, cx);
+        assert!(waits(keel));
+        let other = FromPlugin::DialogAnswered { id: "b".into() };
+        keel.plugin_message("x", other, cx);
+        assert!(waits(keel));
+        let answered = || FromPlugin::DialogAnswered { id: "a".into() };
+        keel.plugin_message("x", answered(), cx);
+        assert!(!waits(keel));
+        keel.plugin_message("x", shown(true), cx);
+        keel.plugin_message("x", answered(), cx);
+        assert!(waits(keel), "it says it is busy");
+        keel.plugin_message("x", FromPlugin::CloseDialog { id: "b".into() }, cx);
+        assert!(keel.plugins["x"].dialog.is_some());
+        keel.plugin_message("x", FromPlugin::CloseDialog { id: "a".into() }, cx);
+        assert!(keel.plugins["x"].dialog.is_none());
+    });
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
 async fn refuses_a_0_1_plugin(cx: &mut TestAppContext) {
     let (root, view) = fed(cx, "old").await;
     view.update(cx, |keel, cx| {

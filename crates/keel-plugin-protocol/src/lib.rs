@@ -49,6 +49,9 @@ pub enum ToPlugin {
         name: String,
         #[serde(default)]
         value: Value,
+        /// The id of the dialog, for events of one.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        dialog: String,
     },
     /// A folder chosen after `pick_folder`.
     Folder { id: String, path: String },
@@ -399,6 +402,12 @@ pub enum FromPlugin {
         /// The label of a dialog's confirming button; none shows no button.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ok: Option<String>,
+        /// The id of a dialog; another id is another dialog.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        dialog: String,
+        /// The confirming button of a dialog shows that the plugin works.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        busy: bool,
         tree: Node,
     },
     /// Changes to the tree last sent.
@@ -406,7 +415,14 @@ pub enum FromPlugin {
         surface: String,
         patches: Vec<Patch>,
     },
-    CloseDialog,
+    CloseDialog {
+        #[serde(default)]
+        id: String,
+    },
+    /// The plugin has dealt with OK and keeps the dialog.
+    DialogAnswered {
+        id: String,
+    },
     /// Puts a value into the field, list or table with this id. The `value` or
     /// `selected` of a tree only says what one starts with; this changes what
     /// the user sees of one that is there already.
@@ -753,6 +769,8 @@ mod tests {
             surface: "s".into(),
             title: String::new(),
             ok: None,
+            dialog: String::new(),
+            busy: false,
             tree: chain(0, MAX_DEPTH),
         };
         let patch = FromPlugin::Patch {

@@ -1259,8 +1259,13 @@ impl Dotnets {
                     )
                     .child(text(error.clone()).text_color(rgb(0xd03030)));
                 Some(
-                    Dialog::new(self.tr("New group", "Neue Gruppe"), Msg::Close, body)
-                        .ok(self.tr("Create", "Anlegen"), Msg::GroupSave),
+                    Dialog::new(
+                        "group",
+                        self.tr("New group", "Neue Gruppe"),
+                        Msg::Close,
+                        body,
+                    )
+                    .ok(self.tr("Create", "Anlegen"), Msg::GroupSave),
                 )
             }
         }

@@ -73,7 +73,10 @@ const TOAST_SPAN: Duration = Duration::from_secs(10);
 type Shown = (Entity<Surface>, Subscription);
 
 struct PluginDialog {
+    id: String,
     title: String,
+    /// The plugin says that it works.
+    busy: bool,
     ok: Option<String>,
     surface: Shown,
     /// OK was pressed and the plugin has not answered.
@@ -532,10 +535,6 @@ impl Keel {
                 if loaded.error.as_deref() == Some(&*t!("plugin_unreadable")) {
                     loaded.error = None;
                 }
-                // Anything it says answers the OK button.
-                if let Some(dialog) = &mut loaded.dialog {
-                    dialog.waiting = false;
-                }
                 self.plugin_message(id, message, cx);
             }
         }
@@ -616,21 +615,27 @@ impl Keel {
                 surface,
                 title,
                 ok,
+                dialog,
+                busy,
                 tree,
             } => {
                 if surface == DIALOG {
-                    let shown = match loaded.dialog.take() {
-                        Some(dialog) => dialog.surface,
-                        None => Self::new_surface(id, DIALOG, cx),
+                    // Another dialog starts with nothing typed into it.
+                    let before = loaded.dialog.take();
+                    let (shown, waiting) = match before {
+                        Some(before) if before.id == dialog => (before.surface, before.waiting),
+                        _ => (Self::new_surface(id, DIALOG, cx), false),
                     };
                     // A tree it refuses, it says so itself.
                     let _ = shown.0.update(cx, |surface, cx| surface.set_tree(tree, cx));
                     if let Some(loaded) = self.plugins.get_mut(id) {
                         loaded.dialog = Some(PluginDialog {
+                            id: dialog,
                             title,
                             ok,
+                            busy,
                             surface: shown,
-                            waiting: false,
+                            waiting,
                         });
                     }
                 } else if let Some((shown, _)) = loaded.surfaces.get(&surface) {
@@ -651,7 +656,16 @@ impl Keel {
                     loaded.error = Some(t!("plugin_bad_patch").into());
                 }
             }
-            FromPlugin::CloseDialog => loaded.dialog = None,
+            FromPlugin::CloseDialog { id: closed } => {
+                loaded.dialog.take_if(|dialog| dialog.id == closed);
+            }
+            FromPlugin::DialogAnswered { id: answered } => {
+                if let Some(dialog) = &mut loaded.dialog
+                    && dialog.id == answered
+                {
+                    dialog.waiting = false;
+                }
+            }
             // Ids are each surface's own; the ones that do not hold it ignore it.
             FromPlugin::SetValue { node, value } => {
                 let dialog = loaded.dialog.as_ref().map(|dialog| &dialog.surface);
@@ -773,6 +787,11 @@ impl Keel {
         let surface = cx.new(|_| Surface::new(id.to_owned()));
         let (id, name) = (id.to_owned(), name.to_owned());
         let events = cx.subscribe(&surface, move |this, _, event: &SurfaceEvent, cx| {
+            let dialog = if name == DIALOG {
+                this.dialog_id(&id)
+            } else {
+                String::new()
+            };
             this.plugin_send(
                 &id,
                 ToPlugin::Event {
@@ -780,6 +799,7 @@ impl Keel {
                     node: event.node.clone(),
                     name: event.name.into(),
                     value: event.value.clone(),
+                    dialog,
                 },
                 cx,
             );
@@ -986,7 +1006,8 @@ impl Keel {
         let Some(shown) = self.plugins.get(id).and_then(|l| l.dialog.as_ref()) else {
             return dialog;
         };
-        let (title, ok, waiting) = (shown.title.clone(), shown.ok.clone(), shown.waiting);
+        let (title, ok) = (shown.title.clone(), shown.ok.clone());
+        let waiting = shown.waiting || shown.busy;
         let body = shown.surface.0.clone();
         let cancel = {
             let id = id.to_owned();
@@ -1018,10 +1039,11 @@ impl Keel {
 
     /// Closed here at once, so that a plugin that hangs cannot hold it open.
     fn cancel_plugin_dialog(&mut self, id: &str, cx: &mut Context<Self>) {
+        let dialog = self.dialog_id(id);
         if let Some(loaded) = self.plugins.get_mut(id) {
             loaded.dialog = None;
         }
-        self.plugin_send(id, dialog_event("cancel"), cx);
+        self.plugin_send(id, dialog_event("cancel", dialog), cx);
         cx.notify();
     }
 
@@ -1029,8 +1051,14 @@ impl Keel {
         if let Some(dialog) = self.plugins.get_mut(id).and_then(|l| l.dialog.as_mut()) {
             dialog.waiting = true;
         }
-        self.plugin_send(id, dialog_event("ok"), cx);
+        let shown = self.dialog_id(id);
+        self.plugin_send(id, dialog_event("ok", shown), cx);
         cx.notify();
+    }
+
+    fn dialog_id(&self, plugin: &str) -> String {
+        let dialog = self.plugins.get(plugin).and_then(|l| l.dialog.as_ref());
+        dialog.map_or_else(String::new, |dialog| dialog.id.clone())
     }
 
     fn add_plugins(&mut self, programs: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -1235,11 +1263,12 @@ impl Keel {
     }
 }
 
-fn dialog_event(name: &str) -> ToPlugin {
+fn dialog_event(name: &str, dialog: String) -> ToPlugin {
     ToPlugin::Event {
         surface: DIALOG.into(),
         node: String::new(),
         name: name.into(),
         value: Value::Null,
+        dialog,
     }
 }

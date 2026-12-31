@@ -570,7 +570,7 @@ mod tests {
                 outputs.as_slice(),
                 [
                     Output::Unreadable,
-                    Output::Message(FromPlugin::CloseDialog, _),
+                    Output::Message(FromPlugin::CloseDialog { .. }, _),
                     Output::Unreadable,
                     Output::Broken,
                 ]

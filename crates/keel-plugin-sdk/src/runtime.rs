@@ -96,21 +96,37 @@ pub trait Plugin {
 
 /// A dialog over Keel's window.
 pub struct Dialog<M> {
+    id: String,
     title: String,
+    busy: bool,
     ok: Option<(String, M)>,
     cancel: M,
     body: Element<M>,
 }
 
 impl<M: 'static> Dialog<M> {
-    /// `cancel` comes when the user dismisses it; it is closed already then.
-    pub fn new(title: impl Into<String>, cancel: M, body: impl IntoElement<M>) -> Self {
+    /// `id` tells one dialog from another. `cancel` comes when the user
+    /// dismisses it; it is closed already then.
+    pub fn new(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        cancel: M,
+        body: impl IntoElement<M>,
+    ) -> Self {
         Self {
+            id: id.into(),
+            busy: false,
             title: title.into(),
             ok: None,
             cancel,
             body: body.into_element(),
         }
+    }
+
+    /// Shows on the confirming button that the plugin works.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
     }
 
     /// The confirming button. The dialog stays until [`Plugin::dialog`]
@@ -242,7 +258,7 @@ pub fn run_on<P: Plugin>(
         sent: Content::default(),
         pages: BTreeMap::new(),
         dialog: None,
-        dismissed: false,
+        dismissed: None,
         handlers: BTreeMap::new(),
     }
     .serve(receiver)
@@ -270,8 +286,10 @@ fn read<M>(mut reader: impl BufRead, sender: Sender<Incoming<M>>) {
 }
 
 struct Sent {
+    id: String,
     title: String,
     ok: Option<String>,
+    busy: bool,
     tree: Node,
 }
 
@@ -286,8 +304,8 @@ struct Runtime<P: Plugin, W> {
     /// The pages shown, with the tree Keel has.
     pages: BTreeMap<String, Option<Node>>,
     dialog: Option<Sent>,
-    /// The user closed the dialog and the plugin still returns one.
-    dismissed: bool,
+    /// The dialog the user closed and the plugin still returns.
+    dismissed: Option<String>,
     /// By surface.
     handlers: BTreeMap<String, Handlers<P::Msg>>,
 }
@@ -295,7 +313,7 @@ struct Runtime<P: Plugin, W> {
 impl<P: Plugin, W: Write> Runtime<P, W> {
     fn serve(mut self, receiver: Receiver<Incoming<P::Msg>>) -> io::Result<()> {
         for incoming in receiver {
-            let mut confirmed = false;
+            let mut confirmed = None;
             match incoming {
                 Incoming::Closed => {
                     self.plugin.closed();
@@ -333,9 +351,12 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                     node,
                     name,
                     value,
+                    dialog,
                 }) => {
-                    confirmed = surface == DIALOG && node.is_empty() && name == "ok";
-                    if let Some(msg) = self.message(&surface, node, &name, value) {
+                    if surface == DIALOG && node.is_empty() && name == "ok" {
+                        confirmed = Some(dialog.clone());
+                    }
+                    if let Some(msg) = self.message(&surface, &dialog, node, &name, value) {
                         self.plugin.update(msg, &mut self.context);
                     }
                 }
@@ -348,7 +369,10 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                 self.update_content()?;
             }
             self.draw_pages()?;
-            self.draw_dialog(confirmed)?;
+            self.draw_dialog()?;
+            if let Some(id) = confirmed {
+                self.send(&FromPlugin::DialogAnswered { id })?;
+            }
             for message in std::mem::take(&mut self.context.values) {
                 self.send(&message)?;
             }
@@ -356,7 +380,18 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
         Ok(())
     }
 
-    fn message(&mut self, surface: &str, node: String, name: &str, value: Value) -> Option<P::Msg> {
+    fn message(
+        &mut self,
+        surface: &str,
+        of: &str,
+        node: String,
+        name: &str,
+        value: Value,
+    ) -> Option<P::Msg> {
+        // What was done in a dialog is not for the one that has taken its place.
+        if surface == DIALOG && self.dialog.as_ref().is_none_or(|sent| sent.id != of) {
+            return None;
+        }
         if surface == DIALOG && node.is_empty() {
             let dialog = self.plugin.dialog()?;
             return match name {
@@ -364,7 +399,7 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                 "cancel" => {
                     // Keel closed it already.
                     self.dialog = None;
-                    self.dismissed = true;
+                    self.dismissed = Some(dialog.id);
                     Some(dialog.cancel)
                 }
                 _ => None,
@@ -421,6 +456,8 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                     surface: page.clone(),
                     title: String::new(),
                     ok: None,
+                    dialog: String::new(),
+                    busy: false,
                     tree: tree.clone(),
                 }),
                 Some(old) => {
@@ -439,24 +476,28 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
         Ok(())
     }
 
-    /// `confirmed`: Keel waits for an answer to its OK button.
-    fn draw_dialog(&mut self, confirmed: bool) -> io::Result<()> {
-        let Some(dialog) = self.plugin.dialog() else {
-            self.dismissed = false;
-            if self.dialog.take().is_some() {
-                self.send(&FromPlugin::CloseDialog)?;
+    fn draw_dialog(&mut self) -> io::Result<()> {
+        let dialog = self.plugin.dialog();
+        if dialog.is_none() {
+            self.dismissed = None;
+        }
+        let Some(dialog) = dialog.filter(|d| self.dismissed.as_ref() != Some(&d.id)) else {
+            if let Some(Sent { id, .. }) = self.dialog.take() {
+                self.send(&FromPlugin::CloseDialog { id })?;
             }
             return Ok(());
         };
-        if self.dismissed {
-            return Ok(());
-        }
         let mut handlers = Handlers::new();
         let tree = dialog.body.render("~", &mut handlers);
         self.handlers.insert(DIALOG.into(), handlers);
         let ok = dialog.ok.map(|(label, _)| label);
         let message = match &self.dialog {
-            Some(old) if !confirmed && old.title == dialog.title && old.ok == ok => {
+            Some(old)
+                if old.id == dialog.id
+                    && old.title == dialog.title
+                    && old.ok == ok
+                    && old.busy == dialog.busy =>
+            {
                 let patches = protocol::diff(&old.tree, &tree);
                 (!patches.is_empty()).then(|| FromPlugin::Patch {
                     surface: DIALOG.into(),
@@ -467,13 +508,17 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                 surface: DIALOG.into(),
                 title: dialog.title.clone(),
                 ok: ok.clone(),
+                dialog: dialog.id.clone(),
+                busy: dialog.busy,
                 tree: tree.clone(),
             }),
         };
         if let Some(message) = message {
             self.send(&message)?;
             self.dialog = Some(Sent {
+                id: dialog.id,
                 title: dialog.title,
+                busy: dialog.busy,
                 ok,
                 tree,
             });
@@ -576,6 +621,82 @@ mod tests {
         assert_eq!(
             (&said[3]["node"], &said[3]["value"]),
             (&json!("name"), &json!(""))
+        );
+    }
+
+    /// Its dialog is the one the last command named.
+    #[derive(Default)]
+    struct Asking {
+        dialog: String,
+    }
+
+    impl Plugin for Asking {
+        type Msg = ();
+
+        fn name(&self) -> String {
+            "Asking".into()
+        }
+
+        fn command(&mut self, command: &str, _cx: &mut Context<()>) {
+            self.dialog = command.into();
+        }
+
+        fn update(&mut self, _msg: (), _cx: &mut Context<()>) {}
+
+        fn view(&self, _page: &str) -> Element<()> {
+            text("")
+        }
+
+        fn dialog(&self) -> Option<Dialog<()>> {
+            let id = &self.dialog;
+            (id != "none").then(|| Dialog::new(id.clone(), "Title", (), text("")).ok("OK", ()))
+        }
+    }
+
+    #[test]
+    fn a_dismissed_dialog_stays_away_until_it_is_no_longer_wanted() {
+        let command = |id: &str| json!({"type": "command", "command": id});
+        let answer = |name: &str, dialog: &str| {
+            json!({"type": "event", "surface": "dialog", "node": "", "name": name,
+                "dialog": dialog})
+        };
+        let script = [
+            json!({"type": "hello", "protocol": "0.2", "language": "en"}),
+            command("a"),
+            answer("cancel", "a"),
+            command("b"),
+            answer("ok", "b"),
+            command("a"),
+            command("a"),
+            command("none"),
+            command("a"),
+        ];
+        let input: String = script.iter().map(|line| format!("{line}\n")).collect();
+        let (output, writer) = io::pipe().unwrap();
+        run_on(Asking::default(), io::Cursor::new(input), writer).unwrap();
+        let said: Vec<(String, String)> = BufReader::new(output)
+            .lines()
+            .skip(1)
+            .map(|line| {
+                let m: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                let id = m.get("dialog").or(m.get("id")).unwrap();
+                (
+                    m["type"].as_str().unwrap().into(),
+                    id.as_str().unwrap().into(),
+                )
+            })
+            .collect();
+        let said: Vec<(&str, &str)> = said.iter().map(|(k, id)| (&**k, &**id)).collect();
+        assert_eq!(
+            said,
+            [
+                ("view", "a"),
+                ("view", "b"),
+                ("dialog_answered", "b"),
+                // The dismissed one is wanted again: the other one goes.
+                ("close_dialog", "b"),
+                ("view", "a"),
+            ]
         );
     }
 
