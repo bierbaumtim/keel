@@ -1898,8 +1898,10 @@ async fn a_folded_section_takes_no_room_in_the_sidebar(cx: &mut TestAppContext) 
             (section.to_owned(), SectionContent { entries, collapsed })
         };
         for (folded, drawn) in [(true, [25, 2]), (false, [25, 0])] {
-            let mut update = Content::default();
-            update.sections = [content("s", 30, folded), content("t", 2, false)].into();
+            let update = Content {
+                sections: [content("s", 30, folded), content("t", 2, false)].into(),
+                ..Content::default()
+            };
             keel.plugin_message("x", FromPlugin::Update(update), cx);
             // Past the pause between two updates.
             keel.show_content("x", cx);
