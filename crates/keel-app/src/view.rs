@@ -127,6 +127,11 @@ pub struct Keel {
     setup: Option<Setup>,
     /// The plugins whose secrets are being deleted.
     forgetting: HashSet<String>,
+    /// For each plugin the last of its requests to the keychain, each answered
+    /// after the one before.
+    answering: HashMap<String, gpui_kit::Task<()>>,
+    /// The secrets on their way into the keychain: plugin and key.
+    writing: Vec<(String, String)>,
     config: Config,
     /// `None` if the file must not be written, e.g. because it could not be read.
     config_path: Option<PathBuf>,
@@ -358,6 +363,8 @@ impl Keel {
         let mut this = Self {
             setup: None,
             forgetting: HashSet::new(),
+            answering: HashMap::new(),
+            writing: Vec::new(),
             rows: config.repos.iter().cloned().map(Row::new).collect(),
             config,
             config_path,

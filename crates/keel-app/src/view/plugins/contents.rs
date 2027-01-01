@@ -1,6 +1,6 @@
 //! What a plugin registered, filled with what its updates brought.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use gpui_kit::App;
 use keel_plugin_protocol::{Command, Content, Tone as Mark};
@@ -11,6 +11,9 @@ use crate::view::style::Tone;
 /// More of one kind than this is cut off: each is drawn, and looked up among
 /// the others, on the thread of the window.
 pub(super) const MAX_LISTED: usize = 1000;
+
+/// How many ids taken twice are reported at once.
+const MAX_CLASHES: usize = 8;
 
 /// Whether something had to be cut off.
 pub(super) fn cut<T>(list: &mut Vec<T>) -> bool {
@@ -48,6 +51,8 @@ pub(super) struct Applied {
     pub undeclared: Vec<String>,
     /// Entries of the sidebar were cut off.
     pub cut: bool,
+    /// Ids of entries left out: each is that of another page.
+    pub clashing: Vec<String>,
 }
 
 impl Loaded {
@@ -91,10 +96,26 @@ impl Loaded {
         let before = listed(self);
         let mut undeclared = Vec::new();
         let mut cut = false;
+        let mut clashing = Vec::new();
         for (id, mut section) in content.sections {
             if self.sections.iter().any(|declared| declared.id == id) {
                 // A fixed page or side keeps its id to itself.
-                section.entries.retain(|entry| !self.is_fixed(&entry.id));
+                let mut taken: HashSet<String> = self
+                    .content
+                    .sections
+                    .iter()
+                    .filter(|(other, _)| **other != id)
+                    .flat_map(|(_, content)| &content.entries)
+                    .map(|entry| entry.id.clone())
+                    .collect();
+                section.entries.retain(|entry| {
+                    let free = !self.is_fixed(&entry.id) && taken.insert(entry.id.clone());
+                    // One report of each, and no more than can be shown.
+                    if !free && clashing.len() < MAX_CLASHES && !clashing.contains(&entry.id) {
+                        clashing.push(entry.id.clone());
+                    }
+                    free
+                });
                 // All sections share the room for entries.
                 let others: usize = self
                     .content
@@ -134,6 +155,7 @@ impl Loaded {
             menus: menus || before != listed(self),
             undeclared,
             cut,
+            clashing,
         }
     }
 

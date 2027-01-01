@@ -84,9 +84,16 @@
 - On cancel the dialog is closed already; just drop the state.
 - `.masked()` for passwords, and never log or `save` them. To keep one use
   `cx.secret_set(key, value, Msg::..)`: it goes into the system's keychain,
-  apart from other plugins, and `secret_get` reads it back. Each calls your
+  apart from other plugins, and `secret_get` reads it back, `secret_get_many`
+  several with one request. Each calls your
   message once with the result. A key is up to 128 letters, digits, `-`, `_` or
   `.`, a value up to 2560 bytes of UTF-16, a plugin keeps up to 100.
+
+## Sidebar
+
+- The sidebar draws 25 pages of a plugin: fixed pages first, then entries. Keep
+  the list short; show everything on a page or overview side of the plugin and
+  open the others from it with `cx.open_page`.
 
 ## Folders
 

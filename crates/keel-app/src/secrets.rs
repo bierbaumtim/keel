@@ -2,6 +2,7 @@
 //! below a random id it keeps for each plugin, so that a plugin cannot name
 //! another one's. This does not protect them from other programs of the user.
 
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use uuid::Uuid;
@@ -68,14 +69,47 @@ impl Vault for SystemVault {
 /// Keeps the secrets of each plugin apart in a [`Vault`].
 pub struct Secrets {
     vault: Arc<dyn Vault>,
+    /// What waits for the keychain, in the order it was asked for.
+    queue: Mutex<VecDeque<Job>>,
+    /// Held by whoever works the queue off.
+    working: Mutex<()>,
     /// So that two first requests of a plugin make one id.
     lock: Mutex<()>,
 }
 
 impl Secrets {
     pub fn new(vault: Arc<dyn Vault>) -> Self {
-        let lock = Mutex::default();
-        Self { vault, lock }
+        Self {
+            vault,
+            queue: Mutex::default(),
+            working: Mutex::default(),
+            lock: Mutex::default(),
+        }
+    }
+
+    /// Lines up `work`; its result comes once [`Self::run_queued`] has run it.
+    pub fn queue<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Self) -> T + Send + 'static,
+    ) -> async_channel::Receiver<T> {
+        let (done, result) = async_channel::bounded(1);
+        let job: Job = Box::new(move |secrets| {
+            // Nobody may be waiting for it any more.
+            let _ = done.try_send(work(secrets));
+        });
+        lock(&self.queue).push_back(job);
+        result
+    }
+
+    /// Works off the queue, also waiting for who is at it: when it returns,
+    /// all that was lined up before is done.
+    pub fn run_queued(&self) {
+        let _working = lock(&self.working);
+        loop {
+            let next = lock(&self.queue).pop_front();
+            let Some(job) = next else { break };
+            job(self);
+        }
     }
 
     pub fn get(&self, plugin: &str, key: &str) -> Result<Option<String>, String> {
@@ -85,6 +119,25 @@ impl Secrets {
             Some(id) => self.vault.get(&account(&id, key)),
             None => Ok(None),
         }
+    }
+
+    /// Those of `keys` that are stored.
+    pub fn get_many(
+        &self,
+        plugin: &str,
+        keys: &[String],
+    ) -> Result<BTreeMap<String, String>, String> {
+        keys.iter().try_for_each(|key| check_key(key))?;
+        let _guard = self.guard();
+        let mut found = BTreeMap::new();
+        if let Some(id) = self.vault.get(&owner(plugin))? {
+            for key in keys {
+                if let Some(value) = self.vault.get(&account(&id, key))? {
+                    found.insert(key.clone(), value);
+                }
+            }
+        }
+        Ok(found)
     }
 
     pub fn set(&self, plugin: &str, key: &str, value: &str) -> Result<(), String> {
@@ -124,16 +177,31 @@ impl Secrets {
     }
 
     fn guard(&self) -> MutexGuard<'_, ()> {
-        self.lock.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.lock)
     }
+}
+
+type Job = Box<dyn FnOnce(&Secrets) + Send>;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn owner(plugin: &str) -> String {
     format!("plugin:{plugin}")
 }
 
+/// Windows ignores case in these names, so a capital is written as `~` and its
+/// small letter; no key holds a `~`.
 fn account(id: &str, key: &str) -> String {
-    format!("{id}/{key}")
+    let mut account = format!("{id}/");
+    for c in key.chars() {
+        if c.is_ascii_uppercase() {
+            account.push('~');
+        }
+        account.push(c.to_ascii_lowercase());
+    }
+    account
 }
 
 /// Whether a secret may be stored under `key`.
@@ -265,5 +333,26 @@ mod tests {
         SystemVault.delete(&account).unwrap();
         SystemVault.delete(&account).unwrap();
         assert_eq!(SystemVault.get(&account).unwrap(), None);
+        let secrets = Secrets::new(Arc::new(SystemVault));
+        secrets.set(&account, "Token", "upper").unwrap();
+        secrets.set(&account, "token", "lower").unwrap();
+        let read = secrets.get(&account, "Token");
+        secrets
+            .forget(&account, &["Token".into(), "token".into()])
+            .unwrap();
+        assert_eq!(read.unwrap().as_deref(), Some("upper"));
+    }
+
+    #[test]
+    fn keys_that_differ_only_in_case_stay_apart_everywhere() {
+        let (vault, secrets) = secrets();
+        secrets.set("p", "Token", "upper").unwrap();
+        secrets.set("p", "token", "lower").unwrap();
+        // Windows does not tell names of credentials apart by their case.
+        let names: Vec<String> = vault.entries.lock().unwrap().keys().cloned().collect();
+        let folded: std::collections::BTreeSet<_> =
+            names.iter().map(|name| name.to_lowercase()).collect();
+        assert_eq!(folded.len(), names.len(), "{names:?}");
+        assert_eq!(secrets.get("p", "Token").unwrap().as_deref(), Some("upper"));
     }
 }

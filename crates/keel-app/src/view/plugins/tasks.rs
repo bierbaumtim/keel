@@ -104,10 +104,16 @@ impl Keel {
                 let rows = tasks
                     .iter()
                     .map(|(plugin, name, task)| row(plugin, name, task, keel.clone(), cx));
-                v_flex()
+                let list = v_flex()
+                    .id("task-list")
                     .w(px(360.))
+                    .max_h(px(400.))
+                    .overflow_y_scroll()
                     .gap_1()
-                    .children(rows.collect::<Vec<_>>())
+                    .children(rows.collect::<Vec<_>>());
+                #[cfg(test)]
+                let list = list.test_support();
+                list
             });
         Some(popover)
     }

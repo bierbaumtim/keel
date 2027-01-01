@@ -149,6 +149,18 @@ impl Surface {
         held.state.downcast_mut().expect("just checked")
     }
 
+    /// Takes what an element holds into the one built in its place, e.g. for
+    /// another placeholder, unless the plugin has set something since.
+    fn carry_over<T: 'static>(&mut self, node: &Node, key: &Value, read: impl FnOnce(&T) -> Value) {
+        let replaced = self.held.get(&node.id).filter(|held| held.key != *key);
+        if let Some(old) = replaced.and_then(|held| held.state.downcast_ref::<T>())
+            && !self.pending.contains_key(&node.id)
+        {
+            let value = read(old);
+            self.pending.insert(node.id.clone(), value);
+        }
+    }
+
     /// What to put into the element: the value it starts with, or one the plugin
     /// has set since.
     fn value_for(&mut self, node: &Node, name: &str) -> Option<Value> {
@@ -187,6 +199,9 @@ impl Surface {
             node.props.get("max"),
             node.props.get("step"),
         ]);
+        self.carry_over(node, &key, |field: &Field<M>| {
+            field.state.read(cx).value().to_string().into()
+        });
         let id = node.id.clone();
         let field = self.held(node, key, window, cx, |window, cx| {
             let state = cx.new(|cx| build(window, cx));
@@ -569,6 +584,10 @@ impl Surface {
                 let owner = node.id.clone();
                 let key = json!([node.props.get("options")]);
                 let items = options.clone();
+                self.carry_over(node, &key, |(state, _): &Entry<ComboboxState<Choices>>| {
+                    let chosen = state.read(cx).selected_values();
+                    json!(chosen.iter().map(ToString::to_string).collect::<Vec<_>>())
+                });
                 let entry: &mut Entry<ComboboxState<Choices>> =
                     self.held(node, key, window, cx, |window, cx| {
                         let state = cx.new(|cx| {

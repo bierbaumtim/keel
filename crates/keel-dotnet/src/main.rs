@@ -132,6 +132,8 @@ enum Msg {
     Restart,
     /// An entry of a row's menu, and the row.
     Menu(String, String),
+    /// The page of a server or group, which the sidebar may not have room for.
+    Open(String),
     /// Start, stop or restart the servers of a group.
     Group(String, Act),
     DeleteGroup(String),
@@ -1010,9 +1012,11 @@ impl Plugin for Dotnets {
             Msg::Start => self.act(self.targets(None), Act::Start, cx),
             Msg::Stop => self.act(self.targets(None), Act::Stop, cx),
             Msg::Restart => self.act(self.targets(None), Act::Restart, cx),
+            Msg::Open(page) => cx.open_page(page),
             Msg::Menu(entry, row) => match entry.as_str() {
                 "start" => self.act(self.targets(Some(row)), Act::Start, cx),
                 "stop" => self.act(self.targets(Some(row)), Act::Stop, cx),
+                "open" => cx.open_page(format!("s:{row}")),
                 "restart" => self.act(self.targets(Some(row)), Act::Restart, cx),
                 // Takes it out of the list; the files stay.
                 "remove" => {
@@ -1143,7 +1147,13 @@ impl Dotnets {
                 ],
             )
         });
+        let groups = self.data.groups.iter().map(|group| {
+            button(format!("open-group-{}", group.name))
+                .label(group.name.clone())
+                .on_click(Msg::Open(format!("g:{}", group.name)))
+        });
         let menu = [
+            MenuEntry::new("open", self.tr("Open", "Öffnen")),
             MenuEntry::new("start", self.tr("Start", "Starten")),
             MenuEntry::new("stop", self.tr("Stop", "Stoppen")),
             MenuEntry::new("restart", self.tr("Restart", "Neu starten")),
@@ -1226,11 +1236,13 @@ impl Dotnets {
                         .selectable()
                         .selected(self.selected.clone())
                         .on_select(Msg::Select)
-                        .menu(menu, Msg::Menu),
+                        .menu(menu, Msg::Menu)
+                        .on_open(|path| Msg::Open(format!("s:{path}"))),
                 ))
+                .child(h_flex().gap(px(8.)).flex_wrap().children(groups))
                 .child(text(self.tr(
-                    "Open a server or group from the sidebar. Drop a folder here to look for projects in it.",
-                    "Öffne einen Server oder eine Gruppe in der Seitenleiste. Ziehe einen Ordner hierher, um darin nach Projekten zu suchen.",
+                    "Double-click a server to open it. Drop a folder here to look for projects in it.",
+                    "Ein Doppelklick öffnet einen Server. Ziehe einen Ordner hierher, um darin nach Projekten zu suchen.",
                 ))),
             )
     }
@@ -1396,6 +1408,29 @@ mod tests {
         let saved = text.lines().rfind(|l| l.contains("\"save\"")).unwrap();
         let saved: Value = serde_json::from_str(saved).unwrap();
         assert_eq!(saved["data"]["folded_sections"], json!([".NET"]));
+    }
+
+    /// The sidebar has room for only some: the Servers page reaches the others.
+    #[test]
+    fn opens_a_server_from_its_row() {
+        let data = json!({"servers": [{"path": "/s/Api/Api.csproj", "root": "/s"}]});
+        let input = format!(
+            "{}\n{}\n{}\n{}\n",
+            json!({"type": "hello", "protocol": "0.2", "language": "en"}),
+            json!({"type": "ready", "data": data}),
+            json!({"type": "show", "page": "servers"}),
+            json!({"type": "event", "surface": "servers", "node": "servers",
+                "name": "on_open", "value": "/s/Api/Api.csproj"}),
+        );
+        let mut out = Vec::new();
+        run_on(
+            Dotnets::new(),
+            std::io::Cursor::new(input.into_bytes()),
+            &mut out,
+        )
+        .unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(said(&text, "open_page")["page"], "s:/s/Api/Api.csproj");
     }
 
     /// Settings are on Keel's settings page; a change comes as a message.

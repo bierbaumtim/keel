@@ -15,6 +15,7 @@ mod tests;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -32,6 +33,7 @@ use rust_i18n::t;
 use serde_json::{Map, Value};
 
 use self::contents::{MAX_LISTED, cut, cut_content};
+use self::secrets::Asked;
 pub(super) use self::surface::lucide;
 use self::surface::{Surface, SurfaceEvent, dialog_button};
 use self::tasks::{OPEN_TASKS, PROGRESS_EVERY, Taken, Tasks};
@@ -108,8 +110,8 @@ pub(super) struct Loaded {
     content: Content,
     /// The newest of what is not shown yet.
     held: Content,
-    /// The language has changed: it may say once more what it has.
-    may_register: bool,
+    /// The language has changed: how often it may say once more what it has.
+    may_register: u32,
     /// Runs while updates are being held back.
     showing: Option<Task<()>>,
     process: Option<Process>,
@@ -128,14 +130,16 @@ pub(super) struct Loaded {
     /// The same for what it was told was refused.
     rejected: Option<(Instant, usize)>,
     tasks: Tasks,
-    /// The last of its requests to the keychain, each after the one before.
-    keychain: Option<Task<()>>,
-    /// How many of them are not answered.
+    /// Tells this run from a later one.
+    run: Rc<()>,
+    /// How many of its requests to the keychain are not answered.
     asking: usize,
     /// When each of its surfaces was last asked for again.
     resynced: HashMap<String, Instant>,
     /// The surfaces that are asked for again in a moment.
     resyncing: HashMap<String, Task<()>>,
+    /// It has been told that not all its pages are in the sidebar.
+    told_of_sidebar: bool,
     /// Runs while progress is being held back.
     releasing: Option<Task<()>>,
     /// Shortcuts already reported as unusable, so that each is said once.
@@ -180,6 +184,18 @@ impl Loaded {
         }
     }
 
+    /// Ends a run that cannot go on: nothing of it stays open or counted.
+    fn halt(&mut self) {
+        self.process = None;
+        self.reading = None;
+        self.surfaces.clear();
+        self.dialog = None;
+        self.busy = 0;
+        self.busy_paths.clear();
+        self.busy_message = None;
+        self.tasks = Tasks::default();
+    }
+
     fn may_toast(&mut self) -> bool {
         within(&mut self.toasted, TOASTS)
     }
@@ -215,6 +231,9 @@ fn unreadable_style(node: &Node) -> Option<&str> {
         Some(&node.id)
     }
 }
+
+/// How many pages of one plugin the sidebar draws, fixed ones and entries.
+const MAX_SIDEBAR: usize = 25;
 
 fn too_many() -> String {
     format!("at most {MAX_LISTED} of each are kept")
@@ -418,28 +437,27 @@ impl Keel {
                 plugin: id.clone(),
                 page: page.to_owned(),
             };
-            plain.extend(
-                loaded
-                    .pages
-                    .iter()
-                    .map(|page| (page.title.clone(), tab(&page.id))),
-            );
+            let fixed = loaded.pages.iter().take(MAX_SIDEBAR);
+            plain.extend(fixed.map(|page| (page.title.clone(), tab(&page.id))));
+            // The pages past these stay openable, from the plugin's own pages.
+            let mut room = MAX_SIDEBAR.saturating_sub(loaded.pages.len());
             for section in &loaded.sections {
                 let Some(content) = loaded.content.sections.get(&section.id) else {
                     continue;
                 };
-                if content.entries.is_empty() {
+                let drawn: Vec<_> = content.entries.iter().take(room).collect();
+                if drawn.is_empty() {
                     continue;
                 }
+                room -= drawn.len();
                 sections.push(SidebarSection {
                     plugin: id.clone(),
                     id: section.id.clone(),
                     name: section.title.clone(),
                     icon: section.icon.clone(),
                     collapsed: section.collapsible.then_some(content.collapsed),
-                    pages: content
-                        .entries
-                        .iter()
+                    pages: drawn
+                        .into_iter()
                         .map(|entry| (entry.clone(), tab(&entry.id)))
                         .collect(),
                 });
@@ -480,6 +498,9 @@ impl Keel {
             None => Vec::new(),
         };
         let shown = loaded.apply(content);
+        // Said once: a long list stays long with every update.
+        let long = loaded.titles().count() > MAX_SIDEBAR
+            && !std::mem::replace(&mut loaded.told_of_sidebar, true);
         let waited = id.to_owned();
         loaded.showing = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SHOW_EVERY).await;
@@ -488,6 +509,17 @@ impl Keel {
         }));
         if shown.cut {
             self.reject(id, "update", too_many(), cx);
+        }
+        if long {
+            let reason = format!(
+                "the sidebar shows {MAX_SIDEBAR} pages of a plugin; \
+                 list the others on a page of it"
+            );
+            self.reject(id, "sidebar", reason, cx);
+        }
+        for entry in shown.clashing {
+            let reason = format!("the id \"{entry}\" is taken");
+            self.reject(id, "update", reason, cx);
         }
         for name in shown.undeclared {
             self.reject(id, "update", format!("\"{name}\" was not registered"), cx);
@@ -548,6 +580,10 @@ impl Keel {
                 process.stop_now();
             }
         }
+        // What the plugins asked to keep is written before Keel is gone.
+        if let Some(setup) = &self.setup {
+            setup.secrets.run_queued();
+        }
     }
 
     /// Writes what the plugin asked to save and has not been written yet.
@@ -593,8 +629,7 @@ impl Keel {
                 loaded.error = Some(t!("plugin_unreadable").into());
             }
             Output::Broken => {
-                loaded.process = None;
-                loaded.reading = None;
+                loaded.halt();
                 let text: String = t!("plugin_broken").into();
                 loaded.error = Some(text.clone());
                 self.plugin_error(id, text);
@@ -605,9 +640,7 @@ impl Keel {
                 let Some(loaded) = self.plugins.get_mut(id) else {
                     return;
                 };
-                loaded.process = None;
-                loaded.surfaces.clear();
-                loaded.dialog = None;
+                loaded.halt();
                 let text: String = t!("plugin_exited", output = complaints).into();
                 loaded.error = Some(text.clone());
                 self.plugin_error(id, text);
@@ -631,7 +664,7 @@ impl Keel {
         let registered = matches!(message, FromPlugin::Register { .. });
         // One register, another after a change of language, and nothing before
         // the first.
-        let wanted = loaded.name.is_empty() || loaded.may_register;
+        let wanted = loaded.name.is_empty() || loaded.may_register > 0;
         if (registered && !wanted) || (!registered && loaded.name.is_empty()) {
             return;
         }
@@ -676,11 +709,15 @@ impl Keel {
                     cut(&mut settings),
                     cut(&mut commands),
                 ];
-                let first = !std::mem::replace(&mut loaded.may_register, false);
+                let first = loaded.name.is_empty();
+                if !first {
+                    loaded.may_register = loaded.may_register.saturating_sub(1);
+                }
                 loaded.name = if name.is_empty() { id.to_owned() } else { name };
                 unusable = loaded.drop_unusable(&mut commands, cx);
                 loaded.commands = commands;
                 // A side shares its id with no page: both are surfaces of the plugin.
+                let offered = overview.len() + settings.len();
                 loaded.overview = overview
                     .into_iter()
                     .filter(|side| !pages.iter().any(|page| page.id == side.id))
@@ -691,6 +728,7 @@ impl Keel {
                     .into_iter()
                     .filter(|field| field.kind != FieldKind::Unknown)
                     .collect();
+                let left_out = offered - loaded.overview.len() - loaded.settings.len();
                 if !first {
                     // Their placeholders are in the language left.
                     self.plugin_inputs.retain(|(plugin, _), _| plugin != id);
@@ -717,6 +755,13 @@ impl Keel {
                 }
                 if too_long.contains(&true) {
                     self.reject(id, "register", too_many(), cx);
+                }
+                if left_out > 0 {
+                    let reason = format!(
+                        "{left_out} left out: a side with the id of a page, \
+                         or a setting of an unknown kind"
+                    );
+                    self.reject(id, "register", reason, cx);
                 }
             }
             FromPlugin::Update(mut content) => {
@@ -808,8 +853,18 @@ impl Keel {
                 request,
                 op,
                 key,
+                keys,
                 value,
-            } => self.plugin_secret(id, request, op, key, value, cx),
+            } => {
+                let asked = Asked {
+                    request,
+                    op,
+                    key,
+                    keys,
+                    value,
+                };
+                self.plugin_secret(id, asked, cx);
+            }
             FromPlugin::CloseDialog { id: closed } => {
                 loaded.dialog.take_if(|dialog| dialog.id == closed);
             }
@@ -842,7 +897,8 @@ impl Keel {
             }
             FromPlugin::Notify { level, text } => {
                 if !loaded.may_toast() {
-                    return;
+                    let reason = format!("at most {TOASTS} toasts in {TOAST_SPAN:?}");
+                    return self.reject(id, "notify", reason, cx);
                 }
                 let toast = match level {
                     Level::Success => Notification::success(text),
@@ -901,7 +957,7 @@ impl Keel {
             }
             FromPlugin::PickFolder { id: pick } => {
                 if std::mem::replace(&mut loaded.picking, true) {
-                    return;
+                    return self.reject(id, "pick_folder", "a picker is open already", cx);
                 }
                 let paths = cx.prompt_for_paths(PathPromptOptions {
                     files: false,
@@ -988,8 +1044,7 @@ impl Keel {
         };
         process.send(message);
         if process.is_stuck() {
-            loaded.process = None;
-            loaded.reading = None;
+            loaded.halt();
             let text: String = t!("plugin_stuck").into();
             loaded.error = Some(text.clone());
             self.plugin_error(id, text);
@@ -1093,7 +1148,8 @@ impl Keel {
         let ids: Vec<String> = self.plugins.keys().cloned().collect();
         for id in ids {
             if let Some(loaded) = self.plugins.get_mut(&id) {
-                loaded.may_register = !loaded.name.is_empty();
+                // Also before the first: it may be on its way in the old one.
+                loaded.may_register = loaded.may_register.saturating_add(1);
             }
             let message = ToPlugin::Language {
                 language: language.to_owned(),

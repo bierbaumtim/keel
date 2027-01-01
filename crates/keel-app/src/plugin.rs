@@ -145,8 +145,6 @@ impl Process {
         ))
     }
 
-    /// Never waits. If the plugin does not read what is sent, [`Self::is_stuck`]
-    /// says so, and the message is lost with it.
     /// One without a program, for tests to read what would be sent to it.
     #[cfg(test)]
     pub fn to_channel() -> (Self, mpsc::Receiver<ToPlugin>) {
@@ -160,6 +158,8 @@ impl Process {
         (process, sent)
     }
 
+    /// Never waits. If the plugin does not read what is sent, [`Self::is_stuck`]
+    /// says so, and the message is lost with it.
     pub fn send(&self, message: ToPlugin) {
         // A plugin that is gone says so through its output.
         let Some(input) = &self.input else { return };

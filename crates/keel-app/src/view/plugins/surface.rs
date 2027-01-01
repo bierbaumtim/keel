@@ -1020,7 +1020,8 @@ mod tests {
     use gpui_kit::component::slider::{SliderState, SliderValue};
     use keel_plugin_protocol::{MAX_DEPTH, TreeError};
 
-    use super::{Surface, SurfaceEvent};
+    use super::{Choices, Surface, SurfaceEvent};
+    use gpui_kit::component::combobox::ComboboxState;
 
     fn node(id: &str, kind: &str, extra: Value) -> Value {
         let mut node = json!({"id": id, "kind": kind,
@@ -1515,5 +1516,36 @@ mod tests {
             window.drag(from, to, cx);
         });
         assert_eq!(took(&seen), [("to".to_owned(), "on_drop", "milk".into())]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_field_keeps_its_text_when_it_is_built_anew(cx: &mut TestAppContext) {
+        let form = |placeholder: &str, options: &[&str]| {
+            json!({"id": "r", "kind": "v_flex", "children": [
+                {"id": "name", "kind": "input", "props": {"placeholder": placeholder}},
+                {"id": "tags", "kind": "combobox",
+                    "props": {"options": options, "selected": ["a"]}},
+            ]})
+        };
+        let (window, surface, _) = show(cx, form("Name", &["a", "b"])).await;
+        act(cx, window, |_, _| {});
+        act(cx, window, |window, cx| {
+            surface.update(cx, |surface, cx| {
+                let state = surface.field_of::<InputMode>("name").unwrap().state.clone();
+                state.update(cx, |state, cx| state.set_value("abc", window, cx));
+            });
+        });
+        let tree = serde_json::from_value(form("Your name", &["b", "a"])).unwrap();
+        surface.update(cx, |surface, cx| surface.set_tree(tree, cx).unwrap());
+        act(cx, window, |_, _| {});
+        surface.update(cx, |surface, cx| {
+            let field = surface.field_of::<InputMode>("name").unwrap();
+            assert_eq!(field.state.read(cx).value(), "abc");
+            let tags = surface.held["tags"]
+                .state
+                .downcast_ref::<(Entity<ComboboxState<Choices>>, Subscription)>()
+                .unwrap();
+            assert_eq!(tags.0.read(cx).selected_values(), ["a"]);
+        });
     }
 }

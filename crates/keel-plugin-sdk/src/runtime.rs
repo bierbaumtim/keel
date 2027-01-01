@@ -165,9 +165,14 @@ impl<M> Proxy<M> {
     }
 }
 
-/// What a plugin can ask of Keel.
 /// What becomes of the answer to a request for a secret.
-type Answer<M> = Box<dyn FnOnce(Result<Option<String>, String>) -> M>;
+type Answer<M> = Box<dyn FnOnce(Result<Found, String>) -> M>;
+
+/// What a request that succeeded has read.
+struct Found {
+    value: Option<String>,
+    values: BTreeMap<String, String>,
+}
 
 /// A little over Keel's 100 ms, so that jitter does not get an update dropped.
 const PROGRESS_EVERY: Duration = Duration::from_millis(110);
@@ -214,6 +219,7 @@ impl Pacer {
     }
 }
 
+/// What a plugin can ask of Keel.
 pub struct Context<M> {
     language: String,
     tasks: Pacer,
@@ -312,7 +318,19 @@ impl<M> Context<M> {
         key: impl Into<String>,
         done: impl FnOnce(Result<Option<String>, String>) -> M + 'static,
     ) {
-        self.secret(SecretOp::Get, key.into(), None, Box::new(done));
+        let done = Box::new(|result: Result<Found, _>| done(result.map(|found| found.value)));
+        self.secret(SecretOp::Get, key.into(), Vec::new(), None, done);
+    }
+
+    /// Reads up to 100 secrets with one request; those not stored are missing.
+    pub fn secret_get_many(
+        &mut self,
+        keys: impl IntoIterator<Item = impl Into<String>>,
+        done: impl FnOnce(Result<BTreeMap<String, String>, String>) -> M + 'static,
+    ) {
+        let keys = keys.into_iter().map(Into::into).collect();
+        let done = Box::new(|result: Result<Found, _>| done(result.map(|found| found.values)));
+        self.secret(SecretOp::GetMany, String::new(), keys, None, done);
     }
 
     /// Stores a password or token in the system's keychain, apart from other
@@ -325,8 +343,8 @@ impl<M> Context<M> {
         done: impl FnOnce(Result<(), String>) -> M + 'static,
     ) {
         let value = Some(Secret(value.into()));
-        let done = Box::new(|result: Result<_, _>| done(result.map(drop)));
-        self.secret(SecretOp::Set, key.into(), value, done);
+        let done = Box::new(|result: Result<Found, _>| done(result.map(drop)));
+        self.secret(SecretOp::Set, key.into(), Vec::new(), value, done);
     }
 
     pub fn secret_delete(
@@ -334,11 +352,18 @@ impl<M> Context<M> {
         key: impl Into<String>,
         done: impl FnOnce(Result<(), String>) -> M + 'static,
     ) {
-        let done = Box::new(|result: Result<_, _>| done(result.map(drop)));
-        self.secret(SecretOp::Delete, key.into(), None, done);
+        let done = Box::new(|result: Result<Found, _>| done(result.map(drop)));
+        self.secret(SecretOp::Delete, key.into(), Vec::new(), None, done);
     }
 
-    fn secret(&mut self, op: SecretOp, key: String, value: Option<Secret>, done: Answer<M>) {
+    fn secret(
+        &mut self,
+        op: SecretOp,
+        key: String,
+        keys: Vec<String>,
+        value: Option<Secret>,
+        done: Answer<M>,
+    ) {
         self.requests += 1;
         let request = self.requests;
         self.asked.insert(request, done);
@@ -346,6 +371,7 @@ impl<M> Context<M> {
             request,
             op,
             key,
+            keys,
             value,
         });
     }
@@ -491,6 +517,10 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                     self.plugin.section(&section, collapsed, &mut self.context)
                 }
                 Incoming::Keel(ToPlugin::Setting { id, value }) => {
+                    // Keel shows it: what the plugin makes of it is compared to that.
+                    if let Some(shown) = self.sent.settings.get_mut(&id) {
+                        shown.clone_from(&value);
+                    }
                     self.plugin.setting(&id, value, &mut self.context)
                 }
                 // Keel asks again when it cannot follow the patches.
@@ -524,6 +554,7 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                 Incoming::Keel(ToPlugin::SecretResult {
                     request,
                     value,
+                    values,
                     error,
                 }) => {
                     let Some(done) = self.context.asked.remove(&request) else {
@@ -531,7 +562,10 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                     };
                     let result = match error {
                         Some(error) => Err(error),
-                        None => Ok(value.map(|secret| secret.0)),
+                        None => Ok(Found {
+                            value: value.map(|secret| secret.0),
+                            values: values.into_iter().map(|(k, v)| (k, v.0)).collect(),
+                        }),
                     };
                     self.plugin.update(done(result), &mut self.context);
                 }
@@ -1221,5 +1255,102 @@ mod tests {
         assert_eq!(said[1]["sections"]["fixed"]["entries"][0]["title"], "same");
         assert_eq!(said[2]["sections"]["s"]["entries"][0]["title"], "second");
         assert_eq!(said[2]["sections"].as_object().unwrap().len(), 1);
+    }
+
+    /// Keeps what it was told and allows at most 100.
+    #[derive(Default)]
+    struct Clamping {
+        max: u64,
+    }
+
+    impl Plugin for Clamping {
+        type Msg = ();
+
+        fn name(&self) -> String {
+            "Clamping".into()
+        }
+
+        fn content(&self) -> Content {
+            let mut content = Content::default();
+            content.settings.insert("max".into(), self.max.into());
+            content
+        }
+
+        fn load(&mut self, _data: Value, _cx: &mut Context<()>) {
+            self.max = 100;
+        }
+
+        fn setting(&mut self, _id: &str, value: Value, _cx: &mut Context<()>) {
+            self.max = value.as_u64().unwrap_or_default().min(100);
+        }
+
+        fn update(&mut self, _msg: (), _cx: &mut Context<()>) {}
+
+        fn view(&self, _page: &str) -> Element<()> {
+            text("")
+        }
+    }
+
+    fn talk(plugin: impl Plugin, script: &[Value]) -> Vec<Value> {
+        let input: String = script.iter().map(|line| format!("{line}\n")).collect();
+        let mut output = Vec::new();
+        run_on(plugin, io::Cursor::new(input), &mut output).unwrap();
+        BufReader::new(output.as_slice())
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn says_again_a_setting_it_did_not_take_as_typed() {
+        let said = talk(
+            Clamping::default(),
+            &[
+                json!({"type": "hello", "protocol": "0.2", "language": "en"}),
+                json!({"type": "ready", "data": null}),
+                json!({"type": "setting", "id": "max", "value": 999}),
+            ],
+        );
+        assert_eq!(kinds(&said), ["register", "update", "update"]);
+        assert_eq!(said[2]["settings"]["max"], 100);
+    }
+
+    struct Gathering;
+
+    impl Plugin for Gathering {
+        type Msg = Result<BTreeMap<String, String>, String>;
+
+        fn name(&self) -> String {
+            "Gathering".into()
+        }
+
+        fn command(&mut self, _command: &str, cx: &mut Context<Self::Msg>) {
+            cx.secret_get_many(["a", "b"], |found| found);
+        }
+
+        fn update(&mut self, msg: Self::Msg, cx: &mut Context<Self::Msg>) {
+            cx.notify(Level::Info, format!("{msg:?}"));
+        }
+
+        fn view(&self, _page: &str) -> Element<Self::Msg> {
+            text("")
+        }
+    }
+
+    #[test]
+    fn reads_several_secrets_with_one_request() {
+        let said = talk(
+            Gathering,
+            &[
+                json!({"type": "hello", "protocol": "0.2", "language": "en"}),
+                json!({"type": "command", "command": "go"}),
+                json!({"type": "secret_result", "request": 1, "values": {"a": "x"}}),
+            ],
+        );
+        assert_eq!(
+            said[1],
+            json!({"type": "secret", "request": 1, "op": "get_many", "keys": ["a", "b"]})
+        );
+        assert_eq!(said[2]["text"], "Ok({\"a\": \"x\"})");
     }
 }

@@ -66,9 +66,13 @@ Regeln:
 3. Dann wird entschieden: die alte Eigenschaft in Keel auf die neue Methode abbilden, oder die Version erhöhen.
 4. Tests spielen gespeicherte Nachrichten veröffentlichter, noch unterstützter Versionen gegen das aktuelle Keel ab und prüfen, dass es jede genannte Komponente und Eigenschaft noch gibt.
 
+### Seitenleiste
+
+Von jedem Plugin zeigt die Seitenleiste höchstens 25 Seiten: erst die festen `pages`, dann die Einträge der Abschnitte. Die übrigen gibt es weiterhin; das Plugin führt sie auf einer eigenen Seite oder im Overview auf und öffnet sie mit `open_page`.
+
 ### Geheimnisse
 
-Ein Plugin fragt mit `secret { request, op, key, value }` (`get`, `set`, `delete`; im SDK `Context::secret_get`, `secret_set`, `secret_delete`) und bekommt genau eine Antwort `secret_result`. Keel legt unter einer zufälligen ID je Plugin ab, die nur Keel kennt: Ein Plugin kann die Einträge eines anderen nicht benennen. Ein Schlüssel hat 1 bis 128 Zeichen aus Buchstaben, Ziffern, `-`, `_` und `.`, ein Wert höchstens 2560 Byte in UTF-16, ein Plugin höchstens 100 Einträge.
+Ein Plugin fragt mit `secret { request, op, key, value }` (`get`, `set`, `delete`; im SDK `Context::secret_get`, `secret_set`, `secret_delete`) und bekommt genau eine Antwort `secret_result`. Mehrere auf einmal liest `secret { request, op: "get_many", keys }` (`Context::secret_get_many`, höchstens 100 Schlüssel); die Antwort nennt in `values` die gefundenen. Was angefragt ist, führt Keel auch dann zu Ende, wenn das Plugin gestoppt oder Keel beendet wird. Keel legt unter einer zufälligen ID je Plugin ab, die nur Keel kennt: Ein Plugin kann die Einträge eines anderen nicht benennen. Ein Schlüssel hat 1 bis 128 Zeichen aus Buchstaben, Ziffern, `-`, `_` und `.`, ein Wert höchstens 2560 Byte in UTF-16, ein Plugin höchstens 100 Einträge.
 
 Beim Entfernen eines Plugins löscht Keel seine Geheimnisse; geht das nicht, bleibt es abgeschaltet in der Liste. Eine neuere Version aus derselben Quelle behält sie, ein anderes Programm mit nur demselben Dateinamen nicht.
 

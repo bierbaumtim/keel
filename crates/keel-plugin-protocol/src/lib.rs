@@ -39,11 +39,13 @@ pub enum ToPlugin {
     /// The plugin was accepted; `data` is what it saved last.
     Ready { data: Value },
     /// The answer to the `secret` of this number: the value of a `get` that
-    /// found one, or why it failed.
+    /// found one, the values of a `get_many` by their keys, or why it failed.
     SecretResult {
         request: u64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Secret>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        values: BTreeMap<String, Secret>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -358,6 +360,7 @@ impl std::fmt::Debug for Secret {
 #[serde(rename_all = "snake_case")]
 pub enum SecretOp {
     Get,
+    GetMany,
     Set,
     Delete,
 }
@@ -509,7 +512,11 @@ pub enum FromPlugin {
     Secret {
         request: u64,
         op: SecretOp,
+        /// Of every request but `get_many`, which names its `keys`.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         key: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keys: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         value: Option<Secret>,
     },
@@ -812,10 +819,12 @@ mod tests {
             request: 1,
             op: SecretOp::Set,
             key: "token".into(),
+            keys: Vec::new(),
             value: Some(Secret("hunter2".into())),
         };
         let answered = ToPlugin::SecretResult {
             request: 1,
+            values: BTreeMap::new(),
             value: Some(Secret("hunter2".into())),
             error: None,
         };
