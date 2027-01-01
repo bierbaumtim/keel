@@ -228,7 +228,7 @@ impl History {
     /// How many commits the list read for `query` had in all; 0 for another one.
     pub(super) fn total_of(&self, query: &Query) -> usize {
         match (&self.commits, &self.listed) {
-            (Some(Ok((.., total))), Some((refs, search)))
+            (Some(Ok(Graphed { total, .. })), Some((refs, search)))
                 if refs == &query.refs && search == &query.search =>
             {
                 *total
@@ -371,7 +371,7 @@ impl RepoView {
 
     pub(super) fn commits(&self) -> &[Commit] {
         match &self.history.commits {
-            Some(Ok((commits, ..))) => commits,
+            Some(Ok(graphed)) => &graphed.commits,
             _ => &[],
         }
     }
@@ -761,7 +761,7 @@ impl RepoView {
     }
 
     fn commit_row(&self, index: usize, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(Ok((commits, rows, ..))) = &self.history.commits else {
+        let Some(Ok(Graphed { commits, rows, .. })) = &self.history.commits else {
             return None;
         };
         let commit = commits.get(index)?.clone();
@@ -1189,10 +1189,15 @@ impl RepoView {
         let list = match &self.history.commits {
             None => waiting(t!("loading_history"), cx).into_any_element(),
             Some(Err(error)) => self.note(error.clone(), cx),
-            Some(Ok((commits, ..))) if commits.is_empty() => {
+            Some(Ok(Graphed { commits, .. })) if commits.is_empty() => {
                 nothing(Lucide::GitCommitHorizontal, t!("no_commits")).into_any_element()
             }
-            Some(Ok((commits, _, lanes, total))) => {
+            Some(Ok(Graphed {
+                commits,
+                lanes,
+                total,
+                ..
+            })) => {
                 // A very wide history must not push the text out of view.
                 let width = LANE * (*lanes).min(16) as f32;
                 let (pages, start, shown) =

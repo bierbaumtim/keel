@@ -47,7 +47,7 @@ impl Surface {
                 let owner = node.id.clone();
                 let key = json!([node.props.get("searchable")]);
                 let searchable = node.flag("searchable");
-                let entry: &mut Entry<ListState<Entries>> =
+                let control: &mut Control<ListState<Entries>> =
                     self.held(node, key, window, cx, |window, cx| {
                         let state = cx.new(|cx| {
                             ListState::new(Entries::default(), window, cx).searchable(searchable)
@@ -63,9 +63,12 @@ impl Surface {
                                     emit(cx, &owner, name, key.to_string().into());
                                 }
                             });
-                        (state, events)
+                        Control {
+                            state,
+                            _follows: events,
+                        }
                     });
-                let state = entry.0.clone();
+                let state = control.state.clone();
                 if self.changed(node, "items").is_some() {
                     let items = objects(node, "items")
                         .map(|item| (word(item, "key"), word(item, "title"), word(item, "detail")))
@@ -98,17 +101,21 @@ impl Surface {
                 styled(node, element)
             }
             "tree" => {
-                let entry: &mut TreeEntry = self.held(node, Value::Null, window, cx, |_, cx| {
+                let view: &mut TreeView = self.held(node, Value::Null, window, cx, |_, cx| {
                     let state = cx.new(|cx| TreeState::new(cx));
                     let redraw = cx.observe(&state, |_, _, cx| cx.notify());
-                    (state, Branches::new(), redraw)
+                    TreeView {
+                        state,
+                        branches: Branches::new(),
+                        _redraw: redraw,
+                    }
                 });
-                let state = entry.0.clone();
+                let state = view.state.clone();
                 if self.changed(node, "items").is_some()
-                    && let Some((_, branches_of, _)) = self.kept::<TreeEntry>(&node.id)
+                    && let Some(view) = self.kept::<TreeView>(&node.id)
                 {
-                    let was = std::mem::take(branches_of);
-                    let items = branches(objects(node, "items"), 0, &was, branches_of);
+                    let was = std::mem::take(&mut view.branches);
+                    let items = branches(objects(node, "items"), 0, &was, &mut view.branches);
                     state.update(cx, |tree, cx| {
                         let chosen = tree.selected_item().map(|item| item.id.clone());
                         tree.set_items(items, cx);

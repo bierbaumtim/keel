@@ -1,5 +1,6 @@
 //! Choosing which folders and files are checked out.
 
+use keel_git::SparseFile;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -24,7 +25,7 @@ const ROW: f32 = 24.;
 #[derive(Default)]
 pub(super) struct Sparse {
     /// Every tracked file; `None` until git has listed them.
-    files: Option<Result<Vec<(PathBuf, bool)>, String>>,
+    files: Option<Result<Vec<SparseFile>, String>>,
     /// Of each folder, how many of its files are marked and how many it has.
     counts: HashMap<PathBuf, (usize, usize)>,
     /// The tree as shown; built again when a folder is opened or closed.
@@ -38,9 +39,9 @@ fn above(path: &Path) -> impl Iterator<Item = &Path> {
         .filter(|folder| !folder.as_os_str().is_empty())
 }
 
-fn count(files: &[(PathBuf, bool)]) -> HashMap<PathBuf, (usize, usize)> {
+fn count(files: &[SparseFile]) -> HashMap<PathBuf, (usize, usize)> {
     let mut counts: HashMap<PathBuf, (usize, usize)> = HashMap::new();
-    for (path, wanted) in files {
+    for SparseFile { path, wanted } in files {
         for folder in above(path) {
             let (marked, all) = counts.entry(folder.to_path_buf()).or_default();
             *marked += usize::from(*wanted);
@@ -84,7 +85,7 @@ impl RepoView {
         let Some(Ok(files)) = &sparse.files else {
             return;
         };
-        let paths: Vec<&Path> = files.iter().map(|(path, _)| path.as_path()).collect();
+        let paths: Vec<&Path> = files.iter().map(|file| file.path.as_path()).collect();
         let rows = tree::rows(&paths, false, &|path| {
             !self.closed.contains(&(List::Sparse, path.to_path_buf()))
         });
@@ -98,9 +99,9 @@ impl RepoView {
         if let Some(sparse) = &mut self.sparse
             && let Some(Ok(files)) = &mut sparse.files
         {
-            for (path, marked) in files.iter_mut() {
-                if chosen(path) {
-                    *marked = wanted;
+            for file in files.iter_mut() {
+                if chosen(&file.path) {
+                    file.wanted = wanted;
                 }
             }
             sparse.counts = count(files);
@@ -160,8 +161,8 @@ impl RepoView {
                     .into_any_element()
             }
             Node::File(index) => {
-                let (file, marked) = sparse.files.as_ref()?.as_ref().ok()?.get(*index)?;
-                let (file, marked) = (file.clone(), *marked);
+                let listed = sparse.files.as_ref()?.as_ref().ok()?.get(*index)?;
+                let (file, marked) = (listed.path.clone(), listed.wanted);
                 line.child(div().w(px(14.)))
                     .child(tick(("sparse-file", position), usize::from(marked), 1))
                     .child(row.label.clone())
@@ -185,7 +186,7 @@ impl RepoView {
                 .child(error.clone())
                 .into_any_element(),
             Some(Ok(files)) => {
-                marked = files.iter().filter(|(_, wanted)| *wanted).count();
+                marked = files.iter().filter(|file| file.wanted).count();
                 let all = files.len();
                 v_flex()
                     .gap_2()

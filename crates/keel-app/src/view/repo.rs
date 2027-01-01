@@ -110,9 +110,15 @@ impl EventEmitter<Finished> for RepoView {}
 /// Something in the repository changed; others may want to read it again.
 pub struct Changed;
 
-/// Commits, their graph, how many lanes it is wide, and how many commits
-/// there are in all.
-type Graphed = (Vec<Commit>, Vec<graph::Row>, usize, usize);
+/// The commits of the history as they were read.
+struct Graphed {
+    commits: Vec<Commit>,
+    /// Their lines in the graph; none for search results.
+    rows: Vec<graph::Row>,
+    lanes: usize,
+    /// How many there are in all.
+    total: usize,
+}
 
 #[derive(Debug)]
 struct State {
@@ -299,8 +305,13 @@ fn graphed(git: &Git, path: &Path, query: &history::Query) -> Result<Graphed, St
         .max()
         .unwrap_or_default()
         + 1;
-    let read = commits.len();
-    Ok((commits, rows, lanes, read))
+    let total = commits.len();
+    Ok(Graphed {
+        commits,
+        rows,
+        lanes,
+        total,
+    })
 }
 
 /// Runs blocking git work on its own thread and hands the result back.
@@ -590,12 +601,12 @@ impl RepoView {
                 }
                 // Fewer than asked for are all of them.
                 let mut uncounted = false;
-                if let Ok((read, _, _, total)) = &mut commits
-                    && read.len() >= query.limit
+                if let Ok(graphed) = &mut commits
+                    && graphed.commits.len() >= query.limit
                 {
                     // Until counted again, the same list has as many as before,
                     // so that the pager stays.
-                    *total = (*total).max(this.history.total_of(&query));
+                    graphed.total = graphed.total.max(this.history.total_of(&query));
                     uncounted = true;
                 }
                 this.history.listed = Some((query.refs.clone(), query.search.clone()));
@@ -618,9 +629,9 @@ impl RepoView {
                 // Without a count the list stays as it is.
                 if this.generation == generation
                     && let Ok(count) = count
-                    && let Some(Ok((.., total))) = &mut this.history.commits
+                    && let Some(Ok(graphed)) = &mut this.history.commits
                 {
-                    *total = count;
+                    graphed.total = count;
                     cx.notify();
                 }
             },

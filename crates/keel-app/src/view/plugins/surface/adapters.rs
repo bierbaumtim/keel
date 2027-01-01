@@ -66,10 +66,24 @@ pub(super) struct Held {
     pub(super) state: Box<dyn Any>,
 }
 
-/// A control and the subscription that reports what is done with it.
-pub(super) type Entry<T> = (Entity<T>, Subscription);
+/// The state of a control, and what follows it: its events or its redraws.
+pub(super) struct Control<T> {
+    pub(super) state: Entity<T>,
+    _follows: Subscription,
+}
 
-pub(super) type TreeEntry = (Entity<TreeState>, Branches, Subscription);
+pub(super) struct TreeView {
+    pub(super) state: Entity<TreeState>,
+    pub(super) branches: Branches,
+    _redraw: Subscription,
+}
+
+struct Scroller {
+    state: Entity<MessageScrollerState>,
+    /// The messages it was last told of.
+    count: usize,
+    _redraw: Subscription,
+}
 
 fn styled<E: Styled + IntoElement>(node: &Node, mut element: E) -> AnyElement {
     element.style().refine(&style(&node.style));
@@ -180,23 +194,26 @@ impl Surface {
         read: impl Fn(&T, &E) -> Option<Value> + 'static,
     ) -> Entity<T> {
         let id = node.id.clone();
-        let entry: &mut Entry<T> = self.held(node, key, window, cx, |window, cx| {
+        let control: &mut Control<T> = self.held(node, key, window, cx, |window, cx| {
             let state = cx.new(|cx| make(window, cx));
             let changes = cx.subscribe(&state, move |_, state, event: &E, cx| {
                 if let Some(value) = read(state.read(cx), event) {
                     emit(cx, &id, "on_change", value);
                 }
             });
-            (state, changes)
+            Control {
+                state,
+                _follows: changes,
+            }
         });
-        entry.0.clone()
+        control.state.clone()
     }
 
     #[cfg(test)]
     pub(super) fn field_of<M: InputModeKind>(
         &mut self,
         id: &str,
-    ) -> Option<&mut Entry<InputBaseState<M>>> {
+    ) -> Option<&mut Control<InputBaseState<M>>> {
         self.kept(id)
     }
 
@@ -217,14 +234,17 @@ impl Surface {
             "spacer" => styled(node, div().flex_1()),
             "message_scroller" => {
                 let count = node.children.len();
-                let entry: &mut (Entity<MessageScrollerState>, usize, Subscription) =
-                    self.held(node, Value::Null, window, cx, |_, cx| {
-                        let state = cx.new(|cx| MessageScrollerState::new(count, cx));
-                        let redraw = cx.observe(&state, |_, _, cx| cx.notify());
-                        (state, count, redraw)
-                    });
-                let (state, before) = (entry.0.clone(), entry.1);
-                entry.1 = count;
+                let scroller: &mut Scroller = self.held(node, Value::Null, window, cx, |_, cx| {
+                    let state = cx.new(|cx| MessageScrollerState::new(count, cx));
+                    let redraw = cx.observe(&state, |_, _, cx| cx.notify());
+                    Scroller {
+                        state,
+                        count,
+                        _redraw: redraw,
+                    }
+                });
+                let before = std::mem::replace(&mut scroller.count, count);
+                let state = scroller.state.clone();
                 if count > before {
                     // Added at the end: what is being read stays where it is.
                     state.update(cx, |state, cx| {
@@ -248,15 +268,18 @@ impl Surface {
             "diff" => {
                 let patch = node.text("patch").unwrap_or_default().to_owned();
                 let key = json!([patch]);
-                let parsed: &mut Option<Entry<DiffState>> =
+                let parsed: &mut Option<Control<DiffState>> =
                     self.held(node, key, window, cx, |_, cx| {
                         let files = DiffFile::parse(&patch).ok()?;
                         let state = cx.new(|cx| DiffState::new(files, cx));
                         let redraw = cx.observe(&state, |_, _, cx| cx.notify());
-                        Some((state, redraw))
+                        Some(Control {
+                            state,
+                            _follows: redraw,
+                        })
                     });
                 match parsed {
-                    Some((state, _)) => {
+                    Some(Control { state, .. }) => {
                         let element = div()
                             .w_full()
                             .h(px(160.))
@@ -275,13 +298,16 @@ impl Surface {
             }
             "carousel" => {
                 let count = node.children.len();
-                let entry: &mut Entry<CarouselState> =
+                let control: &mut Control<CarouselState> =
                     self.held(node, json!(count), window, cx, |_, cx| {
                         let state = cx.new(|_| CarouselState::new(count));
                         let redraw = cx.observe(&state, |_, _, cx| cx.notify());
-                        (state, redraw)
+                        Control {
+                            state,
+                            _follows: redraw,
+                        }
                     });
-                let state = entry.0.clone();
+                let state = control.state.clone();
                 let slides: Vec<_> = node
                     .children
                     .iter()

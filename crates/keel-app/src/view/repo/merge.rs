@@ -5,6 +5,7 @@ use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
 use crate::view::style::clickable;
 use crate::view::style::{Lucide, icon};
+use keel_git::Incoming;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -804,7 +805,7 @@ impl RepoView {
                         .commits
                         .iter()
                         .take(100)
-                        .map(|(oid, subject)| {
+                        .map(|Incoming { oid, subject }| {
                             div()
                                 .rounded_md()
                                 .row_hover(false, cx)

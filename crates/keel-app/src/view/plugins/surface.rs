@@ -25,7 +25,7 @@ use serde_json::{Map, Value, json};
 
 mod adapters;
 
-use self::adapters::Entry;
+use self::adapters::Control;
 
 /// Lines of a log that are drawn.
 // shortcut: older lines are dropped from view; virtualize as the server console
@@ -45,8 +45,12 @@ pub struct SurfaceEvent {
 
 type Choices = SearchableVec<SharedString>;
 
-/// A table, the properties it was filled from and what it reports.
-type Grid = (Entity<TableState<Rows>>, Map<String, Value>, Subscription);
+struct Grid {
+    state: Entity<TableState<Rows>>,
+    /// The properties it was last filled from.
+    given: Map<String, Value>,
+    _events: Subscription,
+}
 
 /// What is being dragged out of a plugin's surface.
 #[derive(Clone)]
@@ -348,8 +352,14 @@ impl Surface {
             .collect();
         let key = json!(strings(node, "options"));
         // New options leave what was chosen.
-        self.carry_over(node, &key, |(state, _): &Entry<SelectState<Choices>>| {
-            json!(state.read(cx).selected_value().map(ToString::to_string))
+        self.carry_over(node, &key, |control: &Control<SelectState<Choices>>| {
+            json!(
+                control
+                    .state
+                    .read(cx)
+                    .selected_value()
+                    .map(ToString::to_string)
+            )
         });
         let items = SearchableVec::new(options.clone());
         let state = self.control(
@@ -389,9 +399,13 @@ impl Surface {
                     emit(cx, &id, "on_open", row.0.clone().into());
                 }
             });
-            (state, Map::new(), events)
+            Grid {
+                state,
+                given: Map::new(),
+                _events: events,
+            }
         });
-        let (state, given, _) = grid;
+        let Grid { state, given, .. } = grid;
         if state.read(cx).delegate().menu != node.menu {
             let menu = node.menu.clone();
             state.update(cx, |table, _| table.delegate_mut().menu = menu);
@@ -993,7 +1007,7 @@ pub(super) fn dialog_button(id: &'static str, label: String, primary: bool) -> B
 #[cfg(test)]
 mod tests {
     use super::Grid;
-    use super::adapters::{Entry, TreeEntry};
+    use super::adapters::{Control, TreeView};
     use gpui_kit::component::select::SelectState;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -1005,7 +1019,6 @@ mod tests {
     };
     use serde_json::{Value, json};
 
-    use gpui_kit::Subscription;
     use gpui_kit::component::input::InputMode;
     use gpui_kit::component::slider::{SliderState, SliderValue};
     use keel_plugin_protocol::{MAX_DEPTH, TreeError};
@@ -1149,7 +1162,7 @@ mod tests {
         let typed = |cx: &mut TestAppContext, id: &str| {
             surface.update(cx, |surface, cx| {
                 let field = surface.field_of::<InputMode>(id).unwrap();
-                field.0.read(cx).value().to_string()
+                field.state.read(cx).value().to_string()
             })
         };
         let update = |cx: &mut TestAppContext, late| {
@@ -1162,7 +1175,7 @@ mod tests {
         assert_eq!(typed(cx, "name"), "start");
         act(cx, window, |window, cx| {
             surface.update(cx, |surface, cx| {
-                let state = surface.field_of::<InputMode>("name").unwrap().0.clone();
+                let state = surface.field_of::<InputMode>("name").unwrap().state.clone();
                 state.update(cx, |state, cx| state.set_value("abc", window, cx));
             });
         });
@@ -1182,17 +1195,17 @@ mod tests {
         assert_eq!(typed(cx, "late"), "y");
         surface.update(cx, |surface, cx| {
             let color = surface
-                .kept::<Entry<SelectState<Choices>>>("color")
+                .kept::<Control<SelectState<Choices>>>("color")
                 .unwrap();
-            let chosen = color.0.read(cx).selected_value();
+            let chosen = color.state.read(cx).selected_value();
             assert_eq!(chosen.map(|v| v.as_ref()), Some("blue"));
             let size = surface.held["size"]
                 .state
-                .downcast_ref::<(Entity<SliderState>, Subscription)>()
+                .downcast_ref::<Control<SliderState>>()
                 .unwrap();
-            assert_eq!(size.0.read(cx).value(), SliderValue::Single(40.));
+            assert_eq!(size.state.read(cx).value(), SliderValue::Single(40.));
             let notes = surface.kept::<Grid>("notes").unwrap();
-            let ticked = &notes.0.read(cx).delegate().ticked;
+            let ticked = &notes.state.read(cx).delegate().ticked;
             assert_eq!(ticked.iter().collect::<Vec<_>>(), ["a"]);
         });
     }
@@ -1239,7 +1252,7 @@ mod tests {
             window.render_frame(cx);
             let state = surface.update(cx, |surface, _| {
                 let field = surface.field_of::<gpui_kit::component::input::InputMode>("name");
-                field.unwrap().0.clone()
+                field.unwrap().state.clone()
             });
             state.update(cx, |state, cx| state.focus(window, cx));
         })
@@ -1284,7 +1297,7 @@ mod tests {
         cx.update_window(window, |_, window, cx| {
             let state = surface.update(cx, |surface, _| {
                 let field = surface.field_of::<gpui_kit::base::input::InputMode>("number");
-                field.unwrap().0.clone()
+                field.unwrap().state.clone()
             });
             state.update(cx, |state, cx| state.focus(window, cx));
         })
@@ -1419,7 +1432,7 @@ mod tests {
 
     #[gpui_kit::test]
     async fn a_questionnaire_reports_its_answers(cx: &mut TestAppContext) {
-        use gpui_kit::{Subscription, component::questionnaire::QuestionnaireState};
+        use gpui_kit::component::questionnaire::QuestionnaireState;
 
         let ask = node(
             "ask",
@@ -1435,8 +1448,8 @@ mod tests {
             let state = surface.update(cx, |surface, _| {
                 let held = surface.held["ask"]
                     .state
-                    .downcast_ref::<(Entity<QuestionnaireState>, Subscription)>();
-                held.unwrap().0.clone()
+                    .downcast_ref::<Control<QuestionnaireState>>();
+                held.unwrap().state.clone()
             });
             state.update(cx, |state, cx| {
                 state.activate_choice("why", "a", cx).unwrap();
@@ -1528,7 +1541,7 @@ mod tests {
         act(cx, window, |_, _| {});
         act(cx, window, |window, cx| {
             surface.update(cx, |surface, cx| {
-                let state = surface.field_of::<InputMode>("name").unwrap().0.clone();
+                let state = surface.field_of::<InputMode>("name").unwrap().state.clone();
                 state.update(cx, |state, cx| state.set_value("abc", window, cx));
             });
         });
@@ -1537,12 +1550,12 @@ mod tests {
         act(cx, window, |_, _| {});
         surface.update(cx, |surface, cx| {
             let field = surface.field_of::<InputMode>("name").unwrap();
-            assert_eq!(field.0.read(cx).value(), "abc");
+            assert_eq!(field.state.read(cx).value(), "abc");
             let tags = surface.held["tags"]
                 .state
-                .downcast_ref::<(Entity<ComboboxState<Choices>>, Subscription)>()
+                .downcast_ref::<Control<ComboboxState<Choices>>>()
                 .unwrap();
-            assert_eq!(tags.0.read(cx).selected_values(), ["a"]);
+            assert_eq!(tags.state.read(cx).selected_values(), ["a"]);
         });
     }
 
@@ -1559,8 +1572,8 @@ mod tests {
         act(cx, window, |_, _| {});
         let open = |cx: &mut TestAppContext| {
             surface.update(cx, |surface, _| {
-                let tree = surface.kept::<TreeEntry>("tree").unwrap();
-                tree.1["folder"].1.is_expanded()
+                let tree = surface.kept::<TreeView>("tree").unwrap();
+                tree.branches["folder"].1.is_expanded()
             })
         };
         let send = |cx: &mut TestAppContext, tree: Value| {
@@ -1571,8 +1584,8 @@ mod tests {
 
         // A clone shares whether it is open, so this closes the folder shown.
         surface.update(cx, |surface, _| {
-            let tree = surface.kept::<TreeEntry>("tree").unwrap();
-            let folder = tree.1["folder"].1.clone();
+            let tree = surface.kept::<TreeView>("tree").unwrap();
+            let folder = tree.branches["folder"].1.clone();
             let _ = folder.expanded(false);
         });
         send(cx, form("2", true));
@@ -1599,8 +1612,8 @@ mod tests {
         let (window, surface, _) = show(cx, form("stopped", false)).await;
         act(cx, window, |_, _| {});
         let tree = |surface: &Surface| {
-            let held = surface.held["tree"].state.downcast_ref::<TreeEntry>();
-            held.unwrap().0.clone()
+            let held = surface.held["tree"].state.downcast_ref::<TreeView>();
+            held.unwrap().state.clone()
         };
         surface.update(cx, |surface, cx| {
             // Choosing the child opens its folder, as the user does.
@@ -1622,9 +1635,9 @@ mod tests {
             assert_eq!(chosen.as_deref(), Some("child"), "the folder stays open");
             let list = surface.held["list"]
                 .state
-                .downcast_ref::<(Entity<ListState<Entries>>, Subscription)>()
+                .downcast_ref::<Control<ListState<Entries>>>()
                 .unwrap()
-                .0
+                .state
                 .read(cx);
             let row = list.selected_index().unwrap().row;
             assert_eq!(

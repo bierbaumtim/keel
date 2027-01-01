@@ -225,8 +225,8 @@ impl Surface {
                     .collect();
                 let key = json!([node.props.get("options")]);
                 let items = options.clone();
-                self.carry_over(node, &key, |(state, _): &Entry<ComboboxState<Choices>>| {
-                    let chosen = state.read(cx).selected_values();
+                self.carry_over(node, &key, |control: &Control<ComboboxState<Choices>>| {
+                    let chosen = control.state.read(cx).selected_values();
                     json!(chosen.iter().map(ToString::to_string).collect::<Vec<_>>())
                 });
                 let state = self.control(
@@ -287,8 +287,8 @@ impl Surface {
             node.props.get("max"),
             node.props.get("step"),
         ]);
-        self.carry_over(node, &key, |(state, _): &Entry<InputBaseState<M>>| {
-            state.read(cx).value().to_string().into()
+        self.carry_over(node, &key, |control: &Control<InputBaseState<M>>| {
+            control.state.read(cx).value().to_string().into()
         });
         let shown = self.control(node, key, window, cx, build, |state, event: &InputEvent| {
             matches!(event, InputEvent::Change).then(|| state.value().to_string().into())
@@ -331,7 +331,7 @@ impl Surface {
         // A key used twice would make no questionnaire at all.
         let questions = once(objects(node, "questions"));
         let asked = questions.clone();
-        let built: &mut Entry<QuestionnaireState> =
+        let built: &mut Control<QuestionnaireState> =
             self.held(node, key, window, cx, move |window, cx| {
                 let items: Vec<_> = asked
                     .iter()
@@ -378,9 +378,12 @@ impl Surface {
                         .collect();
                     emit(cx, &owner, "on_submit", Value::Object(answers));
                 });
-                (state, events)
+                Control {
+                    state,
+                    _follows: events,
+                }
             });
-        let state = built.0.clone();
+        let state = built.state.clone();
         let items = questions.iter().map(|question| {
             let key = word(question, "key");
             let choices = once(choices_of(question)).into_iter().map(|choice| {

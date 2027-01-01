@@ -1,5 +1,6 @@
 mod common;
 
+use keel_git::SparseFile;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -106,13 +107,13 @@ fn checks_out_only_some_folders() {
     let git = fx.runner();
     assert_eq!(git.sparse_folders(&repo).unwrap(), None);
     let choose = |wanted: &[&str]| {
-        let files: Vec<(PathBuf, bool)> = git
+        let files: Vec<SparseFile> = git
             .sparse_files(&repo)
             .unwrap()
             .into_iter()
-            .map(|(path, _)| {
+            .map(|SparseFile { path, .. }| {
                 let wanted = wanted.iter().any(|name| path == Path::new(name));
-                (path, wanted)
+                SparseFile { path, wanted }
             })
             .collect();
         git.set_sparse(&repo, &files).unwrap();

@@ -1630,7 +1630,7 @@ async fn counts_a_long_history_after_listing_it(cx: &mut TestAppContext) {
     .unwrap();
     let view = slot.borrow().clone().unwrap();
     let listed = |view: &RepoView| match &view.history.commits {
-        Some(Ok((commits, .., total))) => (commits.len(), *total),
+        Some(Ok(graphed)) => (graphed.commits.len(), graphed.total),
         _ => (0, 0),
     };
 
