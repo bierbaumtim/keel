@@ -973,11 +973,12 @@ fn branches<'a>(
                 _ => said,
             };
             let mut branch = TreeItem::new(key.clone(), word(item, "title")).expanded(open);
+            // A clone shares whether it is open. Made before the children are
+            // there, so that none of them is copied.
+            now.insert(key, (said, branch.clone()));
             if depth < 32 {
                 branch = branch.children(branches(children, depth + 1, was, now));
             }
-            // A clone shares whether it is open.
-            now.insert(key, (said, branch.clone()));
             branch
         })
         .collect()

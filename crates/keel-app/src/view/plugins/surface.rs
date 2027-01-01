@@ -1561,6 +1561,40 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    async fn a_folder_stays_as_the_user_left_it_until_the_plugin_says_otherwise(
+        cx: &mut TestAppContext,
+    ) {
+        let form = |title: &str, expanded: bool| {
+            json!({"id": "tree", "kind": "tree", "props": {"items": [
+                {"key": "folder", "title": title, "expanded": expanded, "children": [
+                    {"key": "child", "title": "Child"}]}]}})
+        };
+        let (window, surface, _) = show(cx, form("1", true)).await;
+        act(cx, window, |_, _| {});
+        let open = |cx: &mut TestAppContext| {
+            surface.read_with(cx, |surface, _| {
+                surface.branches["tree"]["folder"].1.is_expanded()
+            })
+        };
+        let send = |cx: &mut TestAppContext, tree: Value| {
+            let tree = serde_json::from_value(tree).unwrap();
+            surface.update(cx, |surface, cx| surface.set_tree(tree, cx).unwrap());
+            act(cx, window, |_, _| {});
+        };
+
+        // A clone shares whether it is open, so this closes the folder shown.
+        surface.read_with(cx, |surface, _| {
+            let folder = surface.branches["tree"]["folder"].1.clone();
+            let _ = folder.expanded(false);
+        });
+        send(cx, form("2", true));
+        assert!(!open(cx), "the user closed it");
+        send(cx, form("3", false));
+        send(cx, form("4", true));
+        assert!(open(cx), "the plugin opened it");
+    }
+
+    #[gpui_kit::test]
     async fn new_items_keep_what_the_user_opened_and_chose(cx: &mut TestAppContext) {
         let form = |status: &str, first: bool| {
             let mut items = vec![json!({"key": "b", "title": format!("B {status}")})];
