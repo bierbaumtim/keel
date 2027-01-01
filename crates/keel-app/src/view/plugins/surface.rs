@@ -25,6 +25,8 @@ use serde_json::{Map, Value, json};
 
 mod adapters;
 
+use self::adapters::Entry;
+
 /// Lines of a log that are drawn.
 // shortcut: older lines are dropped from view; virtualize as the server console
 // does when a plugin's logs outgrow this.
@@ -43,17 +45,8 @@ pub struct SurfaceEvent {
 
 type Choices = SearchableVec<SharedString>;
 
-struct Choice {
-    state: Entity<SelectState<Choices>>,
-    options: Vec<SharedString>,
-    _changes: Subscription,
-}
-
-struct Grid {
-    state: Entity<TableState<Rows>>,
-    given: Map<String, Value>,
-    _events: Subscription,
-}
+/// A table, the properties it was filled from and what it reports.
+type Grid = (Entity<TableState<Rows>>, Map<String, Value>, Subscription);
 
 /// What is being dragged out of a plugin's surface.
 #[derive(Clone)]
@@ -106,11 +99,6 @@ pub struct Surface {
     /// Why there is no tree: the plugin's was over a limit.
     refused: Option<TreeError>,
     held: HashMap<String, adapters::Held>,
-    selects: HashMap<String, Choice>,
-    tables: HashMap<String, Grid>,
-    /// What each tree shows, to keep what the user opened.
-    branches: HashMap<String, adapters::Branches>,
-    logs: HashMap<String, (ScrollHandle, usize)>,
     /// Values the plugin set, until their elements are drawn next: that is where
     /// there is a window.
     pending: HashMap<String, Value>,
@@ -187,10 +175,6 @@ impl Surface {
             ids(tree, &mut there);
         }
         self.held.retain(|id, _| there.contains(id.as_str()));
-        self.selects.retain(|id, _| there.contains(id.as_str()));
-        self.tables.retain(|id, _| there.contains(id.as_str()));
-        self.branches.retain(|id, _| there.contains(id.as_str()));
-        self.logs.retain(|id, _| there.contains(id.as_str()));
         self.pending.retain(|id, _| there.contains(id.as_str()));
         cx.notify();
     }
@@ -209,7 +193,7 @@ impl Surface {
             }
             "spinner" => wrapped(node, Spinner::new()),
             "divider" => wrapped(node, div().w_full().h(px(1.)).bg(cx.theme().border)),
-            "log" => self.log(node, cx),
+            "log" => self.log(node, window, cx),
             "select" => self.select(node, window, cx),
             "table" => self.table(node, window, cx),
             _ if let Some(element) = self.adapter(node, window, cx) => element,
@@ -326,9 +310,10 @@ impl Surface {
             .into_any_element()
     }
 
-    fn log(&mut self, node: &Node, cx: &mut Context<Self>) -> AnyElement {
+    fn log(&mut self, node: &Node, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let lines = strings(node, "lines");
-        let (scroll, seen) = self.logs.entry(node.id.clone()).or_default();
+        let (scroll, seen): &mut (ScrollHandle, usize) =
+            self.held(node, Value::Null, window, cx, |_, _| Default::default());
         if *seen != lines.len() {
             *seen = lines.len();
             scroll.scroll_to_bottom();
@@ -350,55 +335,53 @@ impl Surface {
         element.into_any_element()
     }
 
-    fn select(&mut self, node: &Node, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The list of a select, as it is to be shown now.
+    fn select_state(
+        &mut self,
+        node: &Node,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SelectState<Choices>> {
         let options: Vec<SharedString> = strings(node, "options")
             .into_iter()
             .map(SharedString::from)
             .collect();
-        let set = self.pending.remove(&node.id);
-        let before = self.selects.get(&node.id);
-        if before.is_none_or(|choice| choice.options != options) {
-            // New options leave what was chosen; a new list starts as told.
-            let chosen = match before {
-                Some(choice) => choice.state.read(cx).selected_value().cloned(),
-                None => node.text("selected").map(|text| text.to_owned().into()),
-            };
-            let selected = row_of(&options, chosen.as_deref());
-            let items = SearchableVec::new(options.clone());
-            let state = cx.new(|cx| SelectState::new(items, selected, window, cx));
-            let id = node.id.clone();
-            let changes = cx.subscribe(&state, move |_, _, event: &SelectEvent<Choices>, cx| {
+        let key = json!(strings(node, "options"));
+        // New options leave what was chosen.
+        self.carry_over(node, &key, |(state, _): &Entry<SelectState<Choices>>| {
+            json!(state.read(cx).selected_value().map(ToString::to_string))
+        });
+        let items = SearchableVec::new(options.clone());
+        let state = self.control(
+            node,
+            key,
+            window,
+            cx,
+            |window, cx| SelectState::new(items, None, window, cx),
+            |_, event: &SelectEvent<Choices>| {
                 let SelectEvent::Confirm(value) = event;
-                if let Some(value) = value {
-                    emit(cx, &id, "on_change", value.to_string().into());
-                }
-            });
-            let choice = Choice {
-                state,
-                options,
-                _changes: changes,
-            };
-            self.selects.insert(node.id.clone(), choice);
+                value.as_ref().map(|value| value.to_string().into())
+            },
+        );
+        if let Some(value) = self.value_for(node, "selected") {
+            let row = row_of(&options, value.as_str());
+            state.update(cx, |state, cx| state.set_selected_index(row, window, cx));
         }
-        let Some(choice) = self.selects.get(&node.id) else {
-            return div().into_any_element();
-        };
-        if let Some(value) = set {
-            let selected = row_of(&choice.options, value.as_str());
-            choice.state.update(cx, |state, cx| {
-                state.set_selected_index(selected, window, cx)
-            });
-        }
-        let mut element = Select::new(&choice.state);
+        state
+    }
+
+    fn select(&mut self, node: &Node, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.select_state(node, window, cx);
+        let mut element = Select::new(&state);
         element.style().refine(&style(&node.style));
         element.into_any_element()
     }
 
     fn table(&mut self, node: &Node, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if !self.tables.contains_key(&node.id) {
-            let rows = Rows::new(cx.weak_entity(), self.owner.clone(), node.id.clone());
+        let (owner, id) = (self.owner.clone(), node.id.clone());
+        let grid: &mut Grid = self.held(node, Value::Null, window, cx, |window, cx| {
+            let rows = Rows::new(cx.weak_entity(), owner, id.clone());
             let state = cx.new(|cx| TableState::new(rows, window, cx).col_movable(false));
-            let id = node.id.clone();
             let events = cx.subscribe(&state, move |_, table, event: &TableEvent, cx| {
                 if let TableEvent::DoubleClickedRow(row) = event
                     && let Some(row) = table.read(cx).delegate().rows.get(*row)
@@ -406,31 +389,27 @@ impl Surface {
                     emit(cx, &id, "on_open", row.0.clone().into());
                 }
             });
-            let grid = Grid {
-                state,
-                given: Map::new(),
-                _events: events,
-            };
-            self.tables.insert(node.id.clone(), grid);
-        }
-        let Some(grid) = self.tables.get_mut(&node.id) else {
-            return Empty.into_any_element();
-        };
-        if grid.state.read(cx).delegate().menu != node.menu {
+            (state, Map::new(), events)
+        });
+        let (state, given, _) = grid;
+        if state.read(cx).delegate().menu != node.menu {
             let menu = node.menu.clone();
-            grid.state
-                .update(cx, |table, _| table.delegate_mut().menu = menu);
+            state.update(cx, |table, _| table.delegate_mut().menu = menu);
         }
-        if grid.given != node.props {
-            let first = grid.given.is_empty();
-            grid.given = node.props.clone();
-            grid.state.update(cx, |table, cx| {
+        let first = given.is_empty();
+        let changed = *given != node.props;
+        if changed {
+            *given = node.props.clone();
+        }
+        let state = state.clone();
+        if changed {
+            state.update(cx, |table, cx| {
                 table.delegate_mut().take(node, first);
                 table.refresh(cx);
             });
         }
         if let Some(Value::Array(keys)) = self.pending.remove(&node.id) {
-            grid.state.update(cx, |table, cx| {
+            state.update(cx, |table, cx| {
                 table.delegate_mut().tick(&keys);
                 table.refresh(cx);
             });
@@ -439,7 +418,7 @@ impl Surface {
             .id(SharedString::from(node.id.clone()))
             .size_full()
             .min_h(px(120.))
-            .child(DataTable::new(&grid.state));
+            .child(DataTable::new(&state));
         element.style().refine(&style(&node.style));
         #[cfg(test)]
         let element = element.test_support();
@@ -1013,6 +992,9 @@ pub(super) fn dialog_button(id: &'static str, label: String, primary: bool) -> B
 /// Real clicks, keys and drags, from the widget to the event.
 #[cfg(test)]
 mod tests {
+    use super::Grid;
+    use super::adapters::{Entry, TreeEntry};
+    use gpui_kit::component::select::SelectState;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -1032,7 +1014,7 @@ mod tests {
     use super::{Choices, Surface, SurfaceEvent};
     use gpui_kit::component::combobox::ComboboxState;
     use gpui_kit::component::list::ListState;
-    use gpui_kit::component::tree::{TreeItem, TreeState};
+    use gpui_kit::component::tree::TreeItem;
 
     fn node(id: &str, kind: &str, extra: Value) -> Value {
         let mut node = json!({"id": id, "kind": kind,
@@ -1167,7 +1149,7 @@ mod tests {
         let typed = |cx: &mut TestAppContext, id: &str| {
             surface.update(cx, |surface, cx| {
                 let field = surface.field_of::<InputMode>(id).unwrap();
-                field.state.read(cx).value().to_string()
+                field.0.read(cx).value().to_string()
             })
         };
         let update = |cx: &mut TestAppContext, late| {
@@ -1180,7 +1162,7 @@ mod tests {
         assert_eq!(typed(cx, "name"), "start");
         act(cx, window, |window, cx| {
             surface.update(cx, |surface, cx| {
-                let state = surface.field_of::<InputMode>("name").unwrap().state.clone();
+                let state = surface.field_of::<InputMode>("name").unwrap().0.clone();
                 state.update(cx, |state, cx| state.set_value("abc", window, cx));
             });
         });
@@ -1198,15 +1180,19 @@ mod tests {
         act(cx, window, |_, _| {});
         assert_eq!(typed(cx, "name"), "");
         assert_eq!(typed(cx, "late"), "y");
-        surface.read_with(cx, |surface, cx| {
-            let chosen = surface.selects["color"].state.read(cx).selected_value();
+        surface.update(cx, |surface, cx| {
+            let color = surface
+                .kept::<Entry<SelectState<Choices>>>("color")
+                .unwrap();
+            let chosen = color.0.read(cx).selected_value();
             assert_eq!(chosen.map(|v| v.as_ref()), Some("blue"));
             let size = surface.held["size"]
                 .state
                 .downcast_ref::<(Entity<SliderState>, Subscription)>()
                 .unwrap();
             assert_eq!(size.0.read(cx).value(), SliderValue::Single(40.));
-            let ticked = &surface.tables["notes"].state.read(cx).delegate().ticked;
+            let notes = surface.kept::<Grid>("notes").unwrap();
+            let ticked = &notes.0.read(cx).delegate().ticked;
             assert_eq!(ticked.iter().collect::<Vec<_>>(), ["a"]);
         });
     }
@@ -1253,7 +1239,7 @@ mod tests {
             window.render_frame(cx);
             let state = surface.update(cx, |surface, _| {
                 let field = surface.field_of::<gpui_kit::component::input::InputMode>("name");
-                field.unwrap().state.clone()
+                field.unwrap().0.clone()
             });
             state.update(cx, |state, cx| state.focus(window, cx));
         })
@@ -1298,7 +1284,7 @@ mod tests {
         cx.update_window(window, |_, window, cx| {
             let state = surface.update(cx, |surface, _| {
                 let field = surface.field_of::<gpui_kit::base::input::InputMode>("number");
-                field.unwrap().state.clone()
+                field.unwrap().0.clone()
             });
             state.update(cx, |state, cx| state.focus(window, cx));
         })
@@ -1542,7 +1528,7 @@ mod tests {
         act(cx, window, |_, _| {});
         act(cx, window, |window, cx| {
             surface.update(cx, |surface, cx| {
-                let state = surface.field_of::<InputMode>("name").unwrap().state.clone();
+                let state = surface.field_of::<InputMode>("name").unwrap().0.clone();
                 state.update(cx, |state, cx| state.set_value("abc", window, cx));
             });
         });
@@ -1551,7 +1537,7 @@ mod tests {
         act(cx, window, |_, _| {});
         surface.update(cx, |surface, cx| {
             let field = surface.field_of::<InputMode>("name").unwrap();
-            assert_eq!(field.state.read(cx).value(), "abc");
+            assert_eq!(field.0.read(cx).value(), "abc");
             let tags = surface.held["tags"]
                 .state
                 .downcast_ref::<(Entity<ComboboxState<Choices>>, Subscription)>()
@@ -1572,8 +1558,9 @@ mod tests {
         let (window, surface, _) = show(cx, form("1", true)).await;
         act(cx, window, |_, _| {});
         let open = |cx: &mut TestAppContext| {
-            surface.read_with(cx, |surface, _| {
-                surface.branches["tree"]["folder"].1.is_expanded()
+            surface.update(cx, |surface, _| {
+                let tree = surface.kept::<TreeEntry>("tree").unwrap();
+                tree.1["folder"].1.is_expanded()
             })
         };
         let send = |cx: &mut TestAppContext, tree: Value| {
@@ -1583,8 +1570,9 @@ mod tests {
         };
 
         // A clone shares whether it is open, so this closes the folder shown.
-        surface.read_with(cx, |surface, _| {
-            let folder = surface.branches["tree"]["folder"].1.clone();
+        surface.update(cx, |surface, _| {
+            let tree = surface.kept::<TreeEntry>("tree").unwrap();
+            let folder = tree.1["folder"].1.clone();
             let _ = folder.expanded(false);
         });
         send(cx, form("2", true));
@@ -1611,9 +1599,7 @@ mod tests {
         let (window, surface, _) = show(cx, form("stopped", false)).await;
         act(cx, window, |_, _| {});
         let tree = |surface: &Surface| {
-            let held = surface.held["tree"]
-                .state
-                .downcast_ref::<(Entity<TreeState>, Subscription)>();
+            let held = surface.held["tree"].state.downcast_ref::<TreeEntry>();
             held.unwrap().0.clone()
         };
         surface.update(cx, |surface, cx| {

@@ -59,13 +59,10 @@ pub(super) struct Held {
     pub(super) state: Box<dyn Any>,
 }
 
-/// A text field of any kind: what it says about itself.
-pub(super) struct Field<M: InputModeKind> {
-    pub(super) state: Entity<InputBaseState<M>>,
-    _changes: Subscription,
-}
+/// A control and the subscription that reports what is done with it.
+pub(super) type Entry<T> = (Entity<T>, Subscription);
 
-type Entry<T> = (Entity<T>, Subscription);
+pub(super) type TreeEntry = (Entity<TreeState>, Branches, Subscription);
 
 /// A button of `icon_button`, which tells the plugin when it is clicked.
 fn bar_button(node: &Node, surface: &WeakEntity<Surface>) -> Btn {
@@ -129,7 +126,7 @@ impl Surface {
         clippy::expect_used,
         reason = "the entry is put there right above, with this type"
     )]
-    fn held<T: 'static>(
+    pub(super) fn held<T: 'static>(
         &mut self,
         node: &Node,
         key: Value,
@@ -156,7 +153,12 @@ impl Surface {
 
     /// Takes what an element holds into the one built in its place, e.g. for
     /// another placeholder, unless the plugin has set something since.
-    fn carry_over<T: 'static>(&mut self, node: &Node, key: &Value, read: impl FnOnce(&T) -> Value) {
+    pub(super) fn carry_over<T: 'static>(
+        &mut self,
+        node: &Node,
+        key: &Value,
+        read: impl FnOnce(&T) -> Value,
+    ) {
         let replaced = self.held.get(&node.id).filter(|held| held.key != *key);
         if let Some(old) = replaced.and_then(|held| held.state.downcast_ref::<T>())
             && !self.pending.contains_key(&node.id)
@@ -168,7 +170,7 @@ impl Surface {
 
     /// What to put into the element: the value it starts with, or one the plugin
     /// has set since.
-    fn value_for(&mut self, node: &Node, name: &str) -> Option<Value> {
+    pub(super) fn value_for(&mut self, node: &Node, name: &str) -> Option<Value> {
         let set = self.pending.remove(&node.id);
         let held = self.held.get_mut(&node.id)?;
         let new = !std::mem::replace(&mut held.started, true);
@@ -184,6 +186,35 @@ impl Surface {
         }
         held.given = Some(value.clone());
         Some(value.clone())
+    }
+
+    /// What an element keeps, if it is of this type.
+    pub(super) fn kept<T: 'static>(&mut self, id: &str) -> Option<&mut T> {
+        self.held.get_mut(id)?.state.downcast_mut()
+    }
+
+    /// The control an element keeps. `read` turns an event of it into the value
+    /// the plugin is told of.
+    pub(super) fn control<T: EventEmitter<E> + 'static, E: 'static>(
+        &mut self,
+        node: &Node,
+        key: Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        make: impl FnOnce(&mut Window, &mut Context<T>) -> T,
+        read: impl Fn(&T, &E) -> Option<Value> + 'static,
+    ) -> Entity<T> {
+        let id = node.id.clone();
+        let entry: &mut Entry<T> = self.held(node, key, window, cx, |window, cx| {
+            let state = cx.new(|cx| make(window, cx));
+            let changes = cx.subscribe(&state, move |_, state, event: &E, cx| {
+                if let Some(value) = read(state.read(cx), event) {
+                    emit(cx, &id, "on_change", value);
+                }
+            });
+            (state, changes)
+        });
+        entry.0.clone()
     }
 
     /// Single line, several lines or code: what is typed, kept and reported.
@@ -204,28 +235,12 @@ impl Surface {
             node.props.get("max"),
             node.props.get("step"),
         ]);
-        self.carry_over(node, &key, |field: &Field<M>| {
-            field.state.read(cx).value().to_string().into()
+        self.carry_over(node, &key, |(state, _): &Entry<InputBaseState<M>>| {
+            state.read(cx).value().to_string().into()
         });
-        let id = node.id.clone();
-        let field = self.held(node, key, window, cx, |window, cx| {
-            let state = cx.new(|cx| build(window, cx));
-            let changes = cx.subscribe_in(
-                &state,
-                window,
-                move |_, state, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        let value = state.read(cx).value().to_string();
-                        emit(cx, &id, "on_change", value.into());
-                    }
-                },
-            );
-            Field {
-                state,
-                _changes: changes,
-            }
+        let shown = self.control(node, key, window, cx, build, |state, event: &InputEvent| {
+            matches!(event, InputEvent::Change).then(|| state.value().to_string().into())
         });
-        let shown = field.state.clone();
         if let Some(value) = self.value_for(node, "value")
             && let Some(value) = value.as_str().map(str::to_owned)
             && shown.read(cx).value() != value.as_str()
@@ -236,8 +251,11 @@ impl Surface {
     }
 
     #[cfg(test)]
-    pub(super) fn field_of<M: InputModeKind>(&mut self, id: &str) -> Option<&mut Field<M>> {
-        self.held.get_mut(id)?.state.downcast_mut()
+    pub(super) fn field_of<M: InputModeKind>(
+        &mut self,
+        id: &str,
+    ) -> Option<&mut Entry<InputBaseState<M>>> {
+        self.kept(id)
     }
 
     fn line(
@@ -330,11 +348,7 @@ impl Surface {
                         "select" => {
                             // The list is built as a page's is; the bar draws it
                             // in a width of its own.
-                            drop(self.select(child, window, cx));
-                            let Some(choice) = self.selects.get(&child.id) else {
-                                continue;
-                            };
-                            let state = choice.state.clone();
+                            let state = self.select_state(child, window, cx);
                             let options = strings(child, "options");
                             let (node_id, owner) = (child.id.clone(), surface.clone());
                             let pick: crate::view::bar::Pick = Rc::new(move |value, _, cx| {
@@ -419,24 +433,24 @@ impl Surface {
                 let high = high.max(low + 1.);
                 let step = number(node, "step", 1.).abs().max(f32::EPSILON);
                 let start = number(node, "value", low).clamp(low, high);
-                let owner = node.id.clone();
                 let key = json!([low, high, step]);
-                let entry = self.held(node, key, window, cx, |_, cx| {
-                    let state = cx.new(|_| {
+                let state = self.control(
+                    node,
+                    key,
+                    window,
+                    cx,
+                    move |_, _| {
                         SliderState::new()
                             .min(low)
                             .max(high)
                             .step(step)
                             .default_value(start)
-                    });
-                    let changes = cx.subscribe(&state, move |_, _, event: &SliderEvent, cx| {
-                        if let SliderEvent::Change(SliderValue::Single(value)) = event {
-                            emit(cx, &owner, "on_change", json!(value));
-                        }
-                    });
-                    (state, changes)
-                });
-                let state = entry.0.clone();
+                    },
+                    |_, event: &SliderEvent| match event {
+                        SliderEvent::Change(SliderValue::Single(value)) => Some(json!(value)),
+                        _ => None,
+                    },
+                );
                 if let Some(value) = self.value_for(node, "value").and_then(|v| v.as_f64()) {
                     let value = (value as f32).clamp(low, high);
                     state.update(cx, |state, cx| state.set_value(value, window, cx));
@@ -444,19 +458,17 @@ impl Surface {
                 styled(node, Slider::new(&state))
             }
             "color_picker" | "color_select" => {
-                let owner = node.id.clone();
-                let entry = self.held(node, Value::Null, window, cx, |window, cx| {
-                    let state = cx.new(|cx| ColorPickerState::new(window, cx));
-                    let changes =
-                        cx.subscribe(&state, move |_, _, event: &ColorPickerEvent, cx| {
-                            let ColorPickerEvent::Change(color) = event;
-                            if let Some(color) = color {
-                                emit(cx, &owner, "on_change", color.to_hex().into());
-                            }
-                        });
-                    (state, changes)
-                });
-                let state = entry.0.clone();
+                let state = self.control(
+                    node,
+                    Value::Null,
+                    window,
+                    cx,
+                    ColorPickerState::new,
+                    |_, event: &ColorPickerEvent| {
+                        let ColorPickerEvent::Change(color) = event;
+                        color.map(|color| color.to_hex().into())
+                    },
+                );
                 if let Some(color) = self.value_for(node, "value")
                     && let Some(color) = color.as_str().and_then(|c| Hsla::parse_hex(c).ok())
                 {
@@ -468,19 +480,19 @@ impl Surface {
                 }
             }
             "date_picker" => {
-                let owner = node.id.clone();
-                let entry = self.held(node, Value::Null, window, cx, |window, cx| {
-                    let state = cx.new(|cx| DatePickerState::new(window, cx));
-                    let changes = cx.subscribe(&state, move |_, _, event: &DatePickerEvent, cx| {
-                        let DatePickerEvent::Change(chosen) = event;
-                        if let DateTime::Single(Some(chosen)) = chosen {
-                            let day = chosen.date().to_string();
-                            emit(cx, &owner, "on_change", day.into());
+                let state = self.control(
+                    node,
+                    Value::Null,
+                    window,
+                    cx,
+                    DatePickerState::new,
+                    |_, event: &DatePickerEvent| match event {
+                        DatePickerEvent::Change(DateTime::Single(Some(chosen))) => {
+                            Some(chosen.date().to_string().into())
                         }
-                    });
-                    (state, changes)
-                });
-                let state = entry.0.clone();
+                        _ => None,
+                    },
+                );
                 if let Some(value) = self.value_for(node, "value")
                     && let Some(day) = date(value.as_str())
                 {
@@ -489,18 +501,19 @@ impl Surface {
                 styled(node, DatePicker::new(&state))
             }
             "calendar" => {
-                let owner = node.id.clone();
-                let entry = self.held(node, Value::Null, window, cx, |window, cx| {
-                    let state = cx.new(|cx| CalendarState::new(window, cx));
-                    let changes = cx.subscribe(&state, move |_, _, event: &CalendarEvent, cx| {
-                        let CalendarEvent::Selected(Date::Single(Some(day))) = event else {
-                            return;
-                        };
-                        emit(cx, &owner, "on_change", day.to_string().into());
-                    });
-                    (state, changes)
-                });
-                let state = entry.0.clone();
+                let state = self.control(
+                    node,
+                    Value::Null,
+                    window,
+                    cx,
+                    CalendarState::new,
+                    |_, event: &CalendarEvent| match event {
+                        CalendarEvent::Selected(Date::Single(Some(day))) => {
+                            Some(day.to_string().into())
+                        }
+                        _ => None,
+                    },
+                );
                 if let Some(value) = self.value_for(node, "value")
                     && let Some(day) = date(value.as_str())
                 {
@@ -509,16 +522,17 @@ impl Surface {
                 styled(node, Calendar::new(&state))
             }
             "time_field" => {
-                let owner = node.id.clone();
-                let entry = self.held(node, Value::Null, window, cx, |window, cx| {
-                    let state = cx.new(|cx| TimeFieldState::new(window, cx));
-                    let changes = cx.subscribe(&state, move |_, _, event: &TimeFieldEvent, cx| {
+                let state = self.control(
+                    node,
+                    Value::Null,
+                    window,
+                    cx,
+                    TimeFieldState::new,
+                    |_, event: &TimeFieldEvent| {
                         let TimeFieldEvent::Change(time) = event;
-                        emit(cx, &owner, "on_change", time.to_string().into());
-                    });
-                    (state, changes)
-                });
-                let state = entry.0.clone();
+                        Some(time.to_string().into())
+                    },
+                );
                 if let Some(value) = self.value_for(node, "value")
                     && let Some(time) = value.as_str().and_then(|t| t.parse().ok())
                 {
@@ -560,19 +574,17 @@ impl Surface {
             "otp_input" => {
                 let length = (number(node, "length", 6.) as usize).clamp(1, 32);
                 let masked = node.flag("masked");
-                let owner = node.id.clone();
                 let key = json!([length, masked]);
-                let entry = self.held(node, key, window, cx, |window, cx| {
-                    let state = cx.new(|cx| OtpState::new(length, window, cx).masked(masked));
-                    let changes = cx.subscribe(&state, move |_, state, event: &OtpEvent, cx| {
-                        if matches!(event, OtpEvent::Change) {
-                            let value = state.read(cx).value().to_string();
-                            emit(cx, &owner, "on_change", value.into());
-                        }
-                    });
-                    (state, changes)
-                });
-                let state = entry.0.clone();
+                let state = self.control(
+                    node,
+                    key,
+                    window,
+                    cx,
+                    move |window, cx| OtpState::new(length, window, cx).masked(masked),
+                    |state, event: &OtpEvent| {
+                        matches!(event, OtpEvent::Change).then(|| state.value().to_string().into())
+                    },
+                );
                 if let Some(value) = self.value_for(node, "value")
                     && let Some(value) = value.as_str().map(str::to_owned)
                     && state.read(cx).value().as_ref() != value
@@ -586,33 +598,31 @@ impl Surface {
                     .into_iter()
                     .map(SharedString::from)
                     .collect();
-                let owner = node.id.clone();
                 let key = json!([node.props.get("options")]);
                 let items = options.clone();
                 self.carry_over(node, &key, |(state, _): &Entry<ComboboxState<Choices>>| {
                     let chosen = state.read(cx).selected_values();
                     json!(chosen.iter().map(ToString::to_string).collect::<Vec<_>>())
                 });
-                let entry: &mut Entry<ComboboxState<Choices>> =
-                    self.held(node, key, window, cx, |window, cx| {
-                        let state = cx.new(|cx| {
-                            ComboboxState::new(Choices::new(items), Vec::new(), window, cx)
-                                .multiple(true)
-                                .searchable(true)
-                        });
-                        let changes = cx.subscribe(
-                            &state,
-                            move |_, _, event: &ComboboxEvent<Choices>, cx| {
-                                if let ComboboxEvent::Change(values) = event {
-                                    let values: Vec<String> =
-                                        values.iter().map(|v| v.to_string()).collect();
-                                    emit(cx, &owner, "on_change", json!(values));
-                                }
-                            },
-                        );
-                        (state, changes)
-                    });
-                let state = entry.0.clone();
+                let state = self.control(
+                    node,
+                    key,
+                    window,
+                    cx,
+                    |window, cx| {
+                        ComboboxState::new(Choices::new(items), Vec::new(), window, cx)
+                            .multiple(true)
+                            .searchable(true)
+                    },
+                    |_, event: &ComboboxEvent<Choices>| match event {
+                        ComboboxEvent::Change(values) => {
+                            let values: Vec<String> =
+                                values.iter().map(|value| value.to_string()).collect();
+                            Some(json!(values))
+                        }
+                        _ => None,
+                    },
+                );
                 if let Some(chosen) = self.value_for(node, "selected") {
                     let chosen = chosen.as_array().cloned().unwrap_or_default();
                     let rows: Vec<IndexPath> = options
@@ -684,18 +694,17 @@ impl Surface {
                 styled(node, element)
             }
             "tree" => {
-                let entry: &mut Entry<TreeState> =
-                    self.held(node, Value::Null, window, cx, |_, cx| {
-                        let state = cx.new(|cx| TreeState::new(cx));
-                        let redraw = cx.observe(&state, |_, _, cx| cx.notify());
-                        (state, redraw)
-                    });
+                let entry: &mut TreeEntry = self.held(node, Value::Null, window, cx, |_, cx| {
+                    let state = cx.new(|cx| TreeState::new(cx));
+                    let redraw = cx.observe(&state, |_, _, cx| cx.notify());
+                    (state, Branches::new(), redraw)
+                });
                 let state = entry.0.clone();
-                if self.changed(node, "items").is_some() {
-                    let was = self.branches.remove(&node.id).unwrap_or_default();
-                    let mut now = Branches::new();
-                    let items = branches(objects(node, "items"), 0, &was, &mut now);
-                    self.branches.insert(node.id.clone(), now);
+                if self.changed(node, "items").is_some()
+                    && let Some((_, branches_of, _)) = self.kept::<TreeEntry>(&node.id)
+                {
+                    let was = std::mem::take(branches_of);
+                    let items = branches(objects(node, "items"), 0, &was, branches_of);
                     state.update(cx, |tree, cx| {
                         let chosen = tree.selected_item().map(|item| item.id.clone());
                         tree.set_items(items, cx);
