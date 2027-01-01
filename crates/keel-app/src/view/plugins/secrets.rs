@@ -37,7 +37,7 @@ type Answer = Result<Found, String>;
 
 fn work_off(secrets: Arc<Secrets>, cx: &mut Context<Keel>) {
     let working = cx.background_executor().spawn(async move {
-        secrets.run_queued();
+        secrets.work_off();
     });
     working.detach();
 }

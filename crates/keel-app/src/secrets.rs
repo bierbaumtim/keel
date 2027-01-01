@@ -3,7 +3,7 @@
 //! another one's. This does not protect them from other programs of the user.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 
 use uuid::Uuid;
 
@@ -101,10 +101,28 @@ impl Secrets {
         result
     }
 
+    /// Works off the queue unless somebody is at it already, without waiting
+    /// for them: the keychain may be asking the user.
+    pub fn work_off(&self) {
+        // Looked at again after each round, for what came in as one ended.
+        while !lock(&self.queue).is_empty() {
+            let working = match self.working.try_lock() {
+                Ok(working) => working,
+                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => return,
+            };
+            self.drain(&working);
+        }
+    }
+
     /// Works off the queue, also waiting for who is at it: when it returns,
     /// all that was lined up before is done.
     pub fn run_queued(&self) {
-        let _working = lock(&self.working);
+        self.drain(&lock(&self.working));
+        self.work_off();
+    }
+
+    fn drain(&self, _working: &MutexGuard<'_, ()>) {
         loop {
             let next = lock(&self.queue).pop_front();
             let Some(job) = next else { break };
@@ -269,6 +287,29 @@ mod tests {
 
     fn accounts(vault: &MemoryVault) -> Vec<String> {
         vault.entries.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// Else every request would hold a thread while the keychain asks the user.
+    #[test]
+    fn a_second_worker_leaves_the_queue_to_the_first() {
+        let secrets = Arc::new(Secrets::new(Arc::new(MemoryVault::default())));
+        let (started, has_started) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        secrets.queue(move |_| {
+            started.send(()).unwrap();
+            released.recv().unwrap();
+        });
+        let worker = std::thread::spawn({
+            let secrets = secrets.clone();
+            move || secrets.work_off()
+        });
+        has_started.recv().unwrap();
+        let second = secrets.queue(|_| ());
+        secrets.work_off();
+        assert!(second.is_empty(), "the first worker is still busy");
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        assert_eq!(second.try_recv(), Ok(()));
     }
 
     #[test]
