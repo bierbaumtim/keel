@@ -90,6 +90,13 @@ pub trait Plugin {
     /// as long as the last [`Context::busy`] said it must.
     fn closed(&mut self) {}
 
+    /// Keel did not do something the plugin asked: `what` it was and why. For
+    /// its author; without this it goes to the error output, which Keel shows
+    /// only when the plugin exits. Keel says so at most 20 times in 10 seconds.
+    fn rejected(&mut self, what: &str, reason: &str, _cx: &mut Context<Self::Msg>) {
+        eprintln!("Keel refused {what}: {reason}");
+    }
+
     fn update(&mut self, msg: Self::Msg, cx: &mut Context<Self::Msg>);
 
     fn view(&self, page: &str) -> Element<Self::Msg>;
@@ -529,8 +536,7 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
                     self.pages.insert(page, None);
                 }
                 Incoming::Keel(ToPlugin::Rejected { what, reason }) => {
-                    eprintln!("Keel refused {what}: {reason}");
-                    continue;
+                    self.plugin.rejected(&what, &reason, &mut self.context)
                 }
                 Incoming::Keel(ToPlugin::Hide { page }) => {
                     self.pages.remove(&page);
@@ -1352,5 +1358,39 @@ mod tests {
             json!({"type": "secret", "request": 1, "op": "get_many", "keys": ["a", "b"]})
         );
         assert_eq!(said[2]["text"], "Ok({\"a\": \"x\"})");
+    }
+
+    /// Says what it was refused.
+    struct Told;
+
+    impl Plugin for Told {
+        type Msg = ();
+
+        fn name(&self) -> String {
+            "Told".into()
+        }
+
+        fn rejected(&mut self, what: &str, reason: &str, cx: &mut Context<()>) {
+            cx.notify(Level::Error, format!("{what}: {reason}"));
+        }
+
+        fn update(&mut self, _msg: (), _cx: &mut Context<()>) {}
+
+        fn view(&self, _page: &str) -> Element<()> {
+            text("")
+        }
+    }
+
+    #[test]
+    fn hands_the_plugin_what_keel_refused() {
+        let said = talk(
+            Told,
+            &[
+                json!({"type": "hello", "protocol": "0.2", "language": "en"}),
+                json!({"type": "rejected", "what": "copy", "reason": "too long"}),
+            ],
+        );
+        assert_eq!(kinds(&said), ["register", "notify"]);
+        assert_eq!(said[1]["text"], "copy: too long");
     }
 }

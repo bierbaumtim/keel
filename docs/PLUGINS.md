@@ -66,6 +66,10 @@ Regeln:
 3. Dann wird entschieden: die alte Eigenschaft in Keel auf die neue Methode abbilden, oder die Version erhöhen.
 4. Tests spielen gespeicherte Nachrichten veröffentlichter, noch unterstützter Versionen gegen das aktuelle Keel ab und prüfen, dass es jede genannte Komponente und Eigenschaft noch gibt.
 
+### Ablehnungen im SDK
+
+`Plugin::rejected(what, reason, cx)` bekommt jede Ablehnung, z. B. um sie zu protokollieren. Ohne eigene Methode schreibt das SDK sie nach stderr, das Keel nur zeigt, wenn das Plugin endet.
+
 ### Listen und Bäume
 
 Von `items` (auch je Ebene eines Baums) zeigt Keel höchstens 10.000 und meldet mit `rejected`, wenn es kürzt. Kommen neue `items`, bleiben die Auswahl und die geöffneten Ordner erhalten: Keel erkennt sie am `key`. Ändert das Plugin selbst `expanded` eines Ordners, gilt das.

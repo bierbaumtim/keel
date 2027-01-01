@@ -89,6 +89,12 @@
   message once with the result. A key is up to 128 letters, digits, `-`, `_` or
   `.`, a value up to 2560 bytes of UTF-16, a plugin keeps up to 100.
 
+## Refusals
+
+- Keel says what it did not do: implement `rejected(what, reason, cx)` while
+  developing and show or log it. Without it the reason only goes to the error
+  output, which Keel shows only when the plugin exits.
+
 ## Sidebar
 
 - The sidebar draws 25 pages of a plugin: fixed pages first, then entries. Keep
