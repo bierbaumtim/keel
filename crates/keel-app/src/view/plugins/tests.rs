@@ -90,20 +90,45 @@ fn hostile(out: &mut impl std::io::Write) {
     }
 }
 
+/// A program of the platform's own kind: a batch file or a shell script.
+fn program(root: &std::path::Path, name: &str, unix: &str, windows: &str) -> std::path::PathBuf {
+    if cfg!(windows) {
+        let path = root.join(format!("{name}.cmd"));
+        std::fs::write(&path, windows.replace('\n', "\r\n")).unwrap();
+        path
+    } else {
+        let path = root.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{unix}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        path
+    }
+}
+
+/// A plugin that says these lines and ends when its input does. They must be
+/// free of what `cmd` reads as its own, such as `&`, `|` and `%`.
+fn saying(root: &std::path::Path, name: &str, lines: &[&str]) -> std::path::PathBuf {
+    let unix: String = lines
+        .iter()
+        .map(|line| format!("echo '{line}'\n"))
+        .collect();
+    let windows: String = lines.iter().map(|line| format!("@echo {line}\n")).collect();
+    program(
+        root,
+        name,
+        &format!("{unix}cat > /dev/null"),
+        &format!("{windows}@more > nul\n"),
+    )
+}
+
 /// A program that runs this test binary as the plugin.
 fn launcher(root: &std::path::Path) -> std::path::PathBuf {
     let binary = std::env::current_exe().unwrap();
     let run = format!("\"{}\" {AS_PLUGIN} --exact --nocapture", binary.display());
-    if cfg!(windows) {
-        let program = root.join("plugin.cmd");
-        std::fs::write(&program, format!("@{run}\r\n")).unwrap();
-        program
-    } else {
-        let program = root.join("plugin");
-        #[cfg(unix)]
-        script(&program, &format!("exec {run}"));
-        program
-    }
+    program(root, "plugin", &format!("exec {run}"), &format!("@{run}\n"))
 }
 
 #[gpui_kit::test]
@@ -145,13 +170,6 @@ async fn survives_a_hostile_plugin_and_gives_up_on_it(cx: &mut TestAppContext) {
         assert!(keel.plugin_tasks().is_empty());
     });
     remove_when_idle(cx, &root);
-}
-
-#[cfg(unix)]
-fn script(path: &std::path::Path, body: &str) {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
 async fn open(
@@ -197,22 +215,13 @@ fn property(keel: &Keel, cx: &gpui_kit::App, surface: &str, id: &str, name: &str
     find(shown.0.read(cx).tree()?, id)?.props.get(name).cloned()
 }
 
-#[cfg(unix)]
 #[gpui_kit::test]
 async fn runs_a_plugin_with_a_page_a_dialog_and_stored_data(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = std::env::temp_dir().join(format!("keel plugin ui {}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    let program = root.join("demo");
-    let binary = std::env::current_exe().unwrap();
-    script(
-        &program,
-        &format!(
-            "exec '{}' {AS_PLUGIN} --exact --nocapture",
-            binary.display()
-        ),
-    );
+    let program = launcher(&root);
     let config = root.join("config.toml");
     let tab = Tab::Plugin {
         plugin: "demo".into(),
@@ -369,7 +378,13 @@ async fn runs_a_plugin_with_a_page_a_dialog_and_stored_data(cx: &mut TestAppCont
     cx.update(|cx| {
         let menus = gpui_kit::component::GlobalState::global(cx).app_menus();
         let named: Vec<_> = menus.iter().map(|menu| menu.name.to_string()).collect();
-        assert_eq!(named, ["Keel", "Plugins"]);
+        // Only macOS has a menu named after the app.
+        let app = if cfg!(target_os = "macos") {
+            "Keel"
+        } else {
+            "File"
+        };
+        assert_eq!(named, [app, "Plugins"]);
     });
     choose(cx, "count", false);
     log.push("1 notes".into());
@@ -491,39 +506,32 @@ async fn runs_a_plugin_with_a_page_a_dialog_and_stored_data(cx: &mut TestAppCont
     remove_when_idle(cx, &root);
 }
 
-#[cfg(unix)]
 #[gpui_kit::test]
 async fn refuses_another_major_version_and_reports_what_is_wrong(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = std::env::temp_dir().join(format!("keel plugin bad {}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    let entry = |id: &str, body: &str| {
-        let program = root.join(id);
-        script(&program, body);
-        PluginEntry {
-            id: id.into(),
-            program,
-            enabled: true,
-            secrets: Vec::new(),
-            source: None,
-        }
+    let entry = |id: &str, program: std::path::PathBuf| PluginEntry {
+        id: id.into(),
+        program,
+        enabled: true,
+        secrets: Vec::new(),
+        source: None,
     };
+    let newer = r#"{"type":"register","protocol":"2.0","name":"Newer"}"#;
+    let crash = program(
+        &root,
+        "crash",
+        "echo 'it broke' >&2; exit 3",
+        "@echo it broke 1>&2\n@exit /b 3\n",
+    );
     let saved = Config {
         plugins: vec![
-            entry(
-                "newer",
-                r#"echo '{"type":"register","protocol":"2.0","name":"Newer"}'; exec sleep 30"#,
-            ),
-            entry("noise", "echo hello; exec sleep 30"),
-            entry("crash", "echo 'it broke' >&2; exit 3"),
-            PluginEntry {
-                id: "missing".into(),
-                program: root.join("missing"),
-                enabled: true,
-                secrets: Vec::new(),
-                source: None,
-            },
+            entry("newer", saying(&root, "newer", &[newer])),
+            entry("noise", saying(&root, "noise", &["hello"])),
+            entry("crash", crash),
+            entry("missing", root.join("missing")),
         ],
         ..Default::default()
     };
@@ -550,22 +558,21 @@ async fn refuses_another_major_version_and_reports_what_is_wrong(cx: &mut TestAp
 
 /// A plugin that runs servers: its pages are listed by section with a dot, it
 /// says what it runs, and Keel asks before quitting and before a pull.
-#[cfg(unix)]
 #[gpui_kit::test]
 async fn lists_pages_by_section_and_asks_before_quitting(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = std::env::temp_dir().join(format!("keel plugin busy {}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
-    let program = root.join("servers");
-    // Ends when its input does, as a plugin that stops what it runs does.
-    script(
-        &program,
-        r#"echo '{"type":"register","protocol":"0.2","name":"Servers","sections":[{"id":"net","title":".NET","icon":"square-terminal"}],"pages":[{"id":"plain","title":"Plain"}]}'
-echo '{"type":"update","sections":{"net":{"entries":[{"id":"s:a","title":"A","tone":"good","detail":":5000","action":{"icon":"square","label":"Stop","command":"stop:a"}}]}}}'
-echo '{"type":"busy","count":1,"paths":["/r/a/a.csproj"],"message":"1 server runs"}'
-echo '{"type":"open_url","url":"file:///etc/passwd"}'
-cat > /dev/null"#,
+    let program = saying(
+        &root,
+        "servers",
+        &[
+            r#"{"type":"register","protocol":"0.2","name":"Servers","sections":[{"id":"net","title":".NET","icon":"square-terminal"}],"pages":[{"id":"plain","title":"Plain"}]}"#,
+            r#"{"type":"update","sections":{"net":{"entries":[{"id":"s:a","title":"A","tone":"good","detail":":5000","action":{"icon":"square","label":"Stop","command":"stop:a"}}]}}}"#,
+            r#"{"type":"busy","count":1,"paths":["/r/a/a.csproj"],"message":"1 server runs"}"#,
+            r#"{"type":"open_url","url":"file:///etc/passwd"}"#,
+        ],
     );
     let config = root.join("config.toml");
     let saved = Config {
