@@ -357,7 +357,7 @@ impl Dotnets {
         let groups = self.data.groups.iter().map(|group| {
             button(format!("open-group-{}", group.name))
                 .label(group.name.clone())
-                .on_click(Msg::Open(format!("g:{}", group.name)))
+                .on_click(Msg::Open(PageId::Group(&group.name).name()))
         });
         let menu = [
             MenuEntry::new("open", self.tr("Open", "Öffnen")),
@@ -444,7 +444,7 @@ impl Dotnets {
                         .selected(self.selected.clone())
                         .on_select(Msg::Select)
                         .menu(menu, Msg::Menu)
-                        .on_open(|path| Msg::Open(format!("s:{path}"))),
+                        .on_open(|path| Msg::Open(PageId::Server(&path).name())),
                 ))
                 .child(h_flex().gap(px(8.)).flex_wrap().children(groups))
                 .child(text(self.tr(

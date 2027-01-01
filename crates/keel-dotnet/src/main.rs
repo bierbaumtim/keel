@@ -97,6 +97,30 @@ struct NewGroup {
     error: String,
 }
 
+/// The pages there is one of for each server and each group, and the names
+/// Keel knows them by.
+enum PageId<'a> {
+    Server(&'a str),
+    Group(&'a str),
+}
+
+impl<'a> PageId<'a> {
+    fn name(&self) -> String {
+        match self {
+            PageId::Server(path) => format!("s:{path}"),
+            PageId::Group(name) => format!("g:{name}"),
+        }
+    }
+
+    fn parse(page: &'a str) -> Option<Self> {
+        match page.split_once(':')? {
+            ("s", path) => Some(PageId::Server(path)),
+            ("g", name) => Some(PageId::Group(name)),
+            _ => None,
+        }
+    }
+}
+
 struct Dotnets {
     data: Data,
     servers: BTreeMap<PathBuf, Server>,
@@ -399,7 +423,7 @@ impl Plugin for Dotnets {
             let path = server_entry.path.to_string_lossy();
             let active = server.is_some_and(|s| s.state.active());
             let name = server_entry.name();
-            let mut entry = keel_plugin_sdk::Entry::new(format!("s:{path}"), name.clone());
+            let mut entry = keel_plugin_sdk::Entry::new(PageId::Server(&path).name(), name.clone());
             entry.tone = self.server_tone(&server_entry.path);
             if let Some(port) = server.and_then(|s| s.ports.first()) {
                 entry = entry.detail(format!(":{port}"));
@@ -418,7 +442,8 @@ impl Plugin for Dotnets {
             entries.push(entry.action(icon, label, command));
         }
         for group in &self.data.groups {
-            let mut entry = keel_plugin_sdk::Entry::new(format!("g:{}", group.name), &group.name);
+            let mut entry =
+                keel_plugin_sdk::Entry::new(PageId::Group(&group.name).name(), &group.name);
             entry.tone = self.group_tone(group);
             entries.push(entry);
         }
@@ -643,7 +668,7 @@ impl Plugin for Dotnets {
             Msg::Menu(entry, row) => match entry.as_str() {
                 "start" => self.act(self.targets(Some(row)), Act::Start, cx),
                 "stop" => self.act(self.targets(Some(row)), Act::Stop, cx),
-                "open" => cx.open_page(format!("s:{row}")),
+                "open" => cx.open_page(PageId::Server(&row).name()),
                 "restart" => self.act(self.targets(Some(row)), Act::Restart, cx),
                 // Takes it out of the list; the files stay.
                 "remove" => {
@@ -719,13 +744,11 @@ impl Plugin for Dotnets {
     }
 
     fn view(&self, page: &str) -> Element<Msg> {
-        if let Some(path) = page.strip_prefix("s:") {
-            return self.server_page(Path::new(path));
+        match PageId::parse(page) {
+            Some(PageId::Server(path)) => self.server_page(Path::new(path)),
+            Some(PageId::Group(name)) => self.group_page(name),
+            None => self.servers_page(page == "overview"),
         }
-        if let Some(name) = page.strip_prefix("g:") {
-            return self.group_page(name);
-        }
-        self.servers_page(page == "overview")
     }
 
     fn dialog(&self) -> Option<Dialog<Msg>> {
