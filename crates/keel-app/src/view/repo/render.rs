@@ -81,6 +81,31 @@ fn floating(page: AnyElement, cx: &App) -> AnyElement {
     panel(cx).size_full().child(page).into_any_element()
 }
 
+/// The file on display, and what can be done with it.
+struct ViewedFile {
+    path: PathBuf,
+    area: Area,
+    /// Git knows it from before: it has a history and can be blamed.
+    past: bool,
+    /// The commit it is shown as of, unless it is a change of the working tree.
+    revision: Option<String>,
+    editable: bool,
+    /// The file being edited, and whether it has unsaved text.
+    editing: Option<(PathBuf, bool)>,
+    svg: bool,
+    preview: bool,
+    /// A text diff is on screen.
+    text: bool,
+    /// Rendered Markdown has two sides to show next to each other.
+    sides: bool,
+    /// Lines of the diff can be staged or unstaged, or also discarded.
+    by_line: bool,
+    discardable: bool,
+    /// The outline of rendered Markdown can be shown.
+    outlined: bool,
+    unsaved_hidden: bool,
+}
+
 impl RepoView {
     fn entries(&self) -> Vec<Entry> {
         let mut entries = Vec::new();
@@ -597,16 +622,13 @@ impl RepoView {
             )
     }
 
-    /// Actions for the diff, above it.
-    pub(super) fn viewer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn viewed_file(&self) -> Option<ViewedFile> {
         let staging = self.shown.selected.clone();
         let shown = staging
             .as_ref()
             .map(|(path, _)| path.clone())
             .or_else(|| self.history.shown_path());
-        let Some(path) = shown else {
-            return div();
-        };
+        let path = shown?;
         // Files of a commit or stash can only be looked at.
         let area = staging.as_ref().map_or(Area::Staged, |(_, area)| *area);
         let change = staging.as_ref().and_then(|_| self.change(&path, area));
@@ -617,18 +639,12 @@ impl RepoView {
         let untracked = change
             .as_ref()
             .is_some_and(|change| change.unstaged == Some(Kind::Untracked));
-        let lines = self.selected_lines(cx);
         let svg = matches!(
             &self.shown.content,
             Some(Content::Pictures { patch: Some(_), .. })
         );
         let text = self.shown.text.is_some()
             && (matches!(self.shown.content, Some(Content::Text(..))) || self.shown.svg_as_text);
-        let action = match area {
-            Area::Staged => Apply::Unstage,
-            Area::Unstaged => Apply::Stage,
-        };
-
         let editing = self
             .editing()
             .map(|(path, editing)| (path.clone(), editing.dirty));
@@ -636,7 +652,6 @@ impl RepoView {
             && self.hidden().is_none()
             && matches!(self.shown.content, Some(Content::Text(..)))
             && change.as_ref().is_some_and(|change| self.can_edit(change));
-        let edit_path = path.clone();
         let hidden = self.hidden().is_some();
         let unsaved_hidden = hidden && editing.as_ref().is_some_and(|(_, dirty)| *dirty);
         // While editing, the diff and what acts on it are not on screen. With
@@ -678,8 +693,6 @@ impl RepoView {
             .then(|| self.history.shown_revision())
             .flatten()
             .map(|(rev, _)| rev);
-        let (of_history, of_blame) = (path.clone(), path.clone());
-
         let outlined = !editors
             && !hidden
             && self.rendering.rendered_diff
@@ -687,180 +700,234 @@ impl RepoView {
                 self.shown.content,
                 Some(Content::Text(_, Some(Rendered::Markdown(_))))
             );
+        let discardable = text && by_line && area == Area::Unstaged && !untracked;
+        let by_line = text && by_line && !whole;
+        Some(ViewedFile {
+            path,
+            area,
+            past,
+            revision,
+            editable,
+            editing,
+            svg,
+            preview,
+            text,
+            sides,
+            by_line,
+            discardable,
+            outlined,
+            unsaved_hidden,
+        })
+    }
 
+    /// Actions for the diff, above it.
+    pub(super) fn viewer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let Some(file) = self.viewed_file() else {
+            return div();
+        };
         h_flex()
             .gap_2()
-            .children(outlined.then(|| self.outline_toggle(cx)))
+            .children(file.outlined.then(|| self.outline_toggle(cx)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .child(path.display().to_string()),
+                    .child(file.path.display().to_string()),
             )
-            .children(unsaved_hidden.then(|| {
+            .children(file.unsaved_hidden.then(|| {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(t!("unsaved_hidden").to_string())
             }))
             .children(self.reveal_toggle(cx))
-            .children(past.then(|| {
-                clickable("file-history")
-                    .icon(icon(Lucide::RotateCcwClock))
-                    .xsmall()
-                    .ghost()
-                    .label(t!("file_history").to_string())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.show_file_history(of_history.clone(), cx);
-                    }))
-            }))
-            .children(past.then(|| {
-                clickable("blame")
-                    .icon(icon(Lucide::UserSearch))
-                    .xsmall()
-                    .ghost()
-                    .label("Blame")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.show_blame(of_blame.clone(), revision.clone(), cx);
-                    }))
-            }))
-            .children((editable || editing.is_some()).then(|| {
-                let on = editing.is_some();
-                toggle("edit", Lucide::Pencil, t!("edit").into(), editing.is_some())
-                    .xsmall()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_editing(edit_path.clone(), !on, cx);
-                    }))
-            }))
-            .children(editing.iter().filter(|(_, dirty)| *dirty).map(|(path, _)| {
-                let (save, drop) = (path.clone(), path.clone());
-                h_flex()
-                    .gap_2()
-                    .child(
-                        clickable("save")
-                            .icon(icon(Lucide::Save))
-                            .small()
-                            .primary()
-                            .label(t!("save").to_string())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.save_edit(save.clone(), false, cx);
-                            })),
-                    )
-                    .child(
-                        clickable("drop-edits")
-                            .icon(icon(Lucide::Undo2))
-                            .small()
-                            .ghost()
-                            .label(t!("drop_edits").to_string())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.dialogs.confirm = Some(Confirm::DropEdits(drop.clone()));
-                                cx.notify();
-                            })),
-                    )
-            }))
-            .children(svg.then(|| {
-                toggle(
-                    "svg-text",
-                    Lucide::Code,
-                    t!("as_text").into(),
-                    self.shown.svg_as_text,
-                )
-                .small()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.shown.svg_as_text = !this.shown.svg_as_text;
-                    cx.notify();
+            .map(|row| self.past_buttons(row, &file, cx))
+            .map(|row| self.edit_buttons(row, &file, cx))
+            .map(|row| self.view_buttons(row, &file, cx))
+            .map(|row| self.line_buttons(row, &file, cx))
+    }
+
+    /// History and blame.
+    fn past_buttons(&self, row: Div, file: &ViewedFile, cx: &mut Context<Self>) -> Div {
+        let (of_history, of_blame) = (file.path.clone(), file.path.clone());
+        let (past, revision) = (file.past, file.revision.clone());
+        row.children(past.then(|| {
+            clickable("file-history")
+                .icon(icon(Lucide::RotateCcwClock))
+                .xsmall()
+                .ghost()
+                .label(t!("file_history").to_string())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.show_file_history(of_history.clone(), cx);
                 }))
-            }))
-            .children(preview.then(|| self.preview_toggle(cx).small()))
-            .children((text && !sides).then(|| {
-                let jump = |id: &'static str, symbol, tip: String, forward: bool| {
-                    clickable(id)
-                        .icon(icon(symbol))
+        }))
+        .children(past.then(|| {
+            clickable("blame")
+                .icon(icon(Lucide::UserSearch))
+                .xsmall()
+                .ghost()
+                .label("Blame")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.show_blame(of_blame.clone(), revision.clone(), cx);
+                }))
+        }))
+    }
+
+    /// Switching to the editor, saving and dropping what was typed.
+    fn edit_buttons(&self, row: Div, file: &ViewedFile, cx: &mut Context<Self>) -> Div {
+        let edit_path = file.path.clone();
+        let (editable, editing) = (file.editable, &file.editing);
+        row.children((editable || editing.is_some()).then(|| {
+            let on = editing.is_some();
+            toggle("edit", Lucide::Pencil, t!("edit").into(), editing.is_some())
+                .xsmall()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_editing(edit_path.clone(), !on, cx);
+                }))
+        }))
+        .children(editing.iter().filter(|(_, dirty)| *dirty).map(|(path, _)| {
+            let (save, drop) = (path.clone(), path.clone());
+            h_flex()
+                .gap_2()
+                .child(
+                    clickable("save")
+                        .icon(icon(Lucide::Save))
                         .small()
-                        .ghost()
-                        .tooltip(tip)
+                        .primary()
+                        .label(t!("save").to_string())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(diff) = &this.shown.text {
-                                diff.state.update(cx, |state, cx| match forward {
-                                    true => state.next_change(cx),
-                                    false => state.previous_change(cx),
-                                });
-                            }
-                        }))
-                };
-                h_flex()
-                    .child(jump(
-                        "previous-change",
-                        Lucide::ArrowUp,
-                        t!("previous_change").into(),
-                        false,
-                    ))
-                    .child(jump(
-                        "next-change",
-                        Lucide::ArrowDown,
-                        t!("next_change").into(),
-                        true,
-                    ))
-            }))
-            .children((text || sides).then(|| {
-                toggle(
-                    "split",
-                    Lucide::Columns2,
-                    t!("side_by_side").into(),
-                    self.shown.split,
+                            this.save_edit(save.clone(), false, cx);
+                        })),
                 )
-                .small()
-                .on_click(cx.listener(|this, _, _, cx| this.set_split(!this.shown.split, cx)))
-            }))
-            .children((sides && self.shown.split).then(|| {
-                toggle(
-                    "sync-scroll",
-                    Lucide::Link,
-                    t!("sync_scroll").into(),
-                    self.rendering.sync_scroll,
-                )
-                .small()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.rendering.sync_scroll = !this.rendering.sync_scroll;
-                    cx.notify();
-                }))
-            }))
-            .children((text && by_line && !whole).then(|| {
-                let lines = lines.clone();
-                clickable("lines")
-                    .small()
-                    .icon(icon(match area {
-                        Area::Staged => Lucide::Minus,
-                        Area::Unstaged => Lucide::Plus,
-                    }))
-                    .label(match area {
-                        Area::Staged => t!("unstage_lines", n = lines.len()).to_string(),
-                        Area::Unstaged => t!("stage_lines", n = lines.len()).to_string(),
-                    })
-                    .off_if(self.busy || lines.is_empty())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.apply_lines(lines.clone(), action, cx);
-                    }))
-            }))
-            .children(
-                (text && by_line && area == Area::Unstaged && !untracked).then(|| {
-                    clickable("discard-lines")
+                .child(
+                    clickable("drop-edits")
                         .icon(icon(Lucide::Undo2))
                         .small()
                         .ghost()
-                        .label(t!("discard_lines").to_string())
-                        .off_if(self.busy || lines.is_empty())
+                        .label(t!("drop_edits").to_string())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(diff) = &this.shown.text {
-                                this.dialogs.confirm =
-                                    Some(Confirm::DiscardLines(diff.patch.clone(), lines.clone()));
-                                cx.notify();
-                            }
-                        }))
-                }),
+                            this.dialogs.confirm = Some(Confirm::DropEdits(drop.clone()));
+                            cx.notify();
+                        })),
+                )
+        }))
+    }
+
+    /// How the file is shown.
+    fn view_buttons(&self, row: Div, file: &ViewedFile, cx: &mut Context<Self>) -> Div {
+        let (svg, preview, text, sides) = (file.svg, file.preview, file.text, file.sides);
+        row.children(svg.then(|| {
+            toggle(
+                "svg-text",
+                Lucide::Code,
+                t!("as_text").into(),
+                self.shown.svg_as_text,
             )
+            .small()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.shown.svg_as_text = !this.shown.svg_as_text;
+                cx.notify();
+            }))
+        }))
+        .children(preview.then(|| self.preview_toggle(cx).small()))
+        .children((text && !sides).then(|| {
+            let jump = |id: &'static str, symbol, tip: String, forward: bool| {
+                clickable(id)
+                    .icon(icon(symbol))
+                    .small()
+                    .ghost()
+                    .tooltip(tip)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(diff) = &this.shown.text {
+                            diff.state.update(cx, |state, cx| match forward {
+                                true => state.next_change(cx),
+                                false => state.previous_change(cx),
+                            });
+                        }
+                    }))
+            };
+            h_flex()
+                .child(jump(
+                    "previous-change",
+                    Lucide::ArrowUp,
+                    t!("previous_change").into(),
+                    false,
+                ))
+                .child(jump(
+                    "next-change",
+                    Lucide::ArrowDown,
+                    t!("next_change").into(),
+                    true,
+                ))
+        }))
+        .children((text || sides).then(|| {
+            toggle(
+                "split",
+                Lucide::Columns2,
+                t!("side_by_side").into(),
+                self.shown.split,
+            )
+            .small()
+            .on_click(cx.listener(|this, _, _, cx| this.set_split(!this.shown.split, cx)))
+        }))
+        .children((sides && self.shown.split).then(|| {
+            toggle(
+                "sync-scroll",
+                Lucide::Link,
+                t!("sync_scroll").into(),
+                self.rendering.sync_scroll,
+            )
+            .small()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.rendering.sync_scroll = !this.rendering.sync_scroll;
+                cx.notify();
+            }))
+        }))
+    }
+
+    /// Staging, unstaging and discarding the selected lines.
+    fn line_buttons(&self, row: Div, file: &ViewedFile, cx: &mut Context<Self>) -> Div {
+        let lines = self.selected_lines(cx);
+        let area = file.area;
+        let action = match area {
+            Area::Staged => Apply::Unstage,
+            Area::Unstaged => Apply::Stage,
+        };
+        let (by_line, discardable) = (file.by_line, file.discardable);
+        row.children(by_line.then(|| {
+            let lines = lines.clone();
+            clickable("lines")
+                .small()
+                .icon(icon(match area {
+                    Area::Staged => Lucide::Minus,
+                    Area::Unstaged => Lucide::Plus,
+                }))
+                .label(match area {
+                    Area::Staged => t!("unstage_lines", n = lines.len()).to_string(),
+                    Area::Unstaged => t!("stage_lines", n = lines.len()).to_string(),
+                })
+                .off_if(self.busy || lines.is_empty())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.apply_lines(lines.clone(), action, cx);
+                }))
+        }))
+        .children(discardable.then(|| {
+            clickable("discard-lines")
+                .icon(icon(Lucide::Undo2))
+                .small()
+                .ghost()
+                .label(t!("discard_lines").to_string())
+                .off_if(self.busy || lines.is_empty())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(diff) = &this.shown.text {
+                        this.dialogs.confirm =
+                            Some(Confirm::DiscardLines(diff.patch.clone(), lines.clone()));
+                        cx.notify();
+                    }
+                }))
+        }))
     }
 
     /// Folds the outline of a rendered Markdown file away and back.
