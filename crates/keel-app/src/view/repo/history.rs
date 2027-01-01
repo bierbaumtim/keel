@@ -361,6 +361,87 @@ fn lanes(row: super::graph::Row, width: f32) -> impl IntoElement {
     .flex_shrink_0()
 }
 
+/// What can be done with a commit of the history.
+fn commit_menu(menu: PopupMenu, view: &WeakEntity<RepoView>, commit: &Commit) -> PopupMenu {
+    let (subject, merge) = (commit.subject.clone(), commit.parents.len() > 1);
+    let (view, menu_oid) = (view.clone(), commit.oid.clone());
+    let item = |label: String, purpose: Option<fn(String) -> Purpose>| {
+        let (view, oid) = (view.clone(), menu_oid.clone());
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            let oid = oid.clone();
+            let _ = view.update(cx, |this, cx| match purpose {
+                Some(purpose) => this.ask(purpose(oid), window, cx),
+                None => this.act(
+                    cx,
+                    move |git, repo| git.checkout_commit(repo, &oid),
+                    |_, _, _| {},
+                ),
+            });
+        })
+    };
+    let current = |label: String, action: CommitAction| {
+        let (view, oid) = (view.clone(), menu_oid.clone());
+        let subject = subject.clone();
+        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            let (oid, subject) = (oid.clone(), subject.clone());
+            let _ = view.update(cx, |this, cx| match action {
+                CommitAction::CherryPick => {
+                    this.may_conflict(cx, move |git, repo| git.cherry_pick(repo, &oid, merge))
+                }
+                CommitAction::Merge => this.open_merge(oid, subject, cx),
+                CommitAction::Rebase => {
+                    this.dialogs.confirm = Some(Confirm::Rebase(oid, subject));
+                    cx.notify();
+                }
+                CommitAction::Interactive => this.open_rebase(oid, cx),
+            });
+        })
+    };
+    let revert = {
+        let (view, oid) = (view.clone(), menu_oid.clone());
+        PopupMenuItem::new(t!("revert").to_string()).on_click(move |_, _, cx| {
+            let oid = oid.clone();
+            let _ = view.update(cx, |this, cx| {
+                this.may_conflict(cx, move |git, repo| git.revert(repo, &oid, merge))
+            });
+        })
+    };
+    let reset = |label: String, mode: Reset| {
+        let (view, oid) = (view.clone(), menu_oid.clone());
+        let subject = subject.clone();
+        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            let confirm = Confirm::Reset {
+                mode,
+                oid: oid.clone(),
+                subject: subject.clone(),
+            };
+            let _ = view.update(cx, |this, cx| {
+                this.dialogs.confirm = Some(confirm);
+                cx.notify();
+            });
+        })
+    };
+    menu.item(item(t!("checkout").into(), None))
+        .item(item(t!("branch_here").into(), Some(Purpose::Branch)))
+        .item(item(t!("tag_here").into(), Some(Purpose::Tag)))
+        .separator()
+        .item(current(t!("cherry_pick").into(), CommitAction::CherryPick))
+        .item(current(t!("merge_commit").into(), CommitAction::Merge))
+        .item(current(
+            t!("rebase_onto_commit").into(),
+            CommitAction::Rebase,
+        ))
+        .item(current(
+            t!("rebase_from_here").into(),
+            CommitAction::Interactive,
+        ))
+        .item(revert)
+        .separator()
+        .item(reset(t!("reset_soft").into(), Reset::Soft))
+        .item(reset(t!("reset_mixed").into(), Reset::Mixed))
+        .item(reset(t!("reset_hard").into(), Reset::Hard))
+}
+
 impl RepoView {
     pub(super) fn refs(&self) -> &[Reference] {
         self.state
@@ -765,6 +846,7 @@ impl RepoView {
             return None;
         };
         let commit = commits.get(index)?.clone();
+        let for_menu = commit.clone();
         let hover = self.commit_tip(&commit);
         let graph = rows.get(index).cloned();
         let selected = self
@@ -773,9 +855,7 @@ impl RepoView {
             .as_ref()
             .is_some_and(|opened| opened.oid == commit.oid);
         let (oid, title) = (commit.oid.clone(), commit.subject.clone());
-        let (subject, merge) = (commit.subject.clone(), commit.parents.len() > 1);
         let view = cx.entity().downgrade();
-        let menu_oid = commit.oid.clone();
         let remote = self.remote;
         let cell = |width: f32, text: String| {
             div()
@@ -839,86 +919,10 @@ impl RepoView {
                 .context_menu(move |menu, _, _| {
                     // A cache of a remote repository is only read.
                     if remote {
-                        return menu;
+                        menu
+                    } else {
+                        commit_menu(menu, &view, &for_menu)
                     }
-                    let item = |label: String, purpose: Option<fn(String) -> Purpose>| {
-                        let (view, oid) = (view.clone(), menu_oid.clone());
-                        PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                            let oid = oid.clone();
-                            let _ = view.update(cx, |this, cx| match purpose {
-                                Some(purpose) => this.ask(purpose(oid), window, cx),
-                                None => this.act(
-                                    cx,
-                                    move |git, repo| git.checkout_commit(repo, &oid),
-                                    |_, _, _| {},
-                                ),
-                            });
-                        })
-                    };
-                    let current = |label: String, action: CommitAction| {
-                        let (view, oid) = (view.clone(), menu_oid.clone());
-                        let subject = subject.clone();
-                        PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                            let (oid, subject) = (oid.clone(), subject.clone());
-                            let _ = view.update(cx, |this, cx| match action {
-                                CommitAction::CherryPick => this
-                                    .may_conflict(cx, move |git, repo| {
-                                        git.cherry_pick(repo, &oid, merge)
-                                    }),
-                                CommitAction::Merge => this.open_merge(oid, subject, cx),
-                                CommitAction::Rebase => {
-                                    this.dialogs.confirm = Some(Confirm::Rebase(oid, subject));
-                                    cx.notify();
-                                }
-                                CommitAction::Interactive => this.open_rebase(oid, cx),
-                            });
-                        })
-                    };
-                    let revert = {
-                        let (view, oid) = (view.clone(), menu_oid.clone());
-                        PopupMenuItem::new(t!("revert").to_string()).on_click(move |_, _, cx| {
-                            let oid = oid.clone();
-                            let _ = view.update(cx, |this, cx| {
-                                this.may_conflict(cx, move |git, repo| {
-                                    git.revert(repo, &oid, merge)
-                                })
-                            });
-                        })
-                    };
-                    let reset = |label: String, mode: Reset| {
-                        let (view, oid) = (view.clone(), menu_oid.clone());
-                        let subject = subject.clone();
-                        PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                            let confirm = Confirm::Reset {
-                                mode,
-                                oid: oid.clone(),
-                                subject: subject.clone(),
-                            };
-                            let _ = view.update(cx, |this, cx| {
-                                this.dialogs.confirm = Some(confirm);
-                                cx.notify();
-                            });
-                        })
-                    };
-                    menu.item(item(t!("checkout").into(), None))
-                        .item(item(t!("branch_here").into(), Some(Purpose::Branch)))
-                        .item(item(t!("tag_here").into(), Some(Purpose::Tag)))
-                        .separator()
-                        .item(current(t!("cherry_pick").into(), CommitAction::CherryPick))
-                        .item(current(t!("merge_commit").into(), CommitAction::Merge))
-                        .item(current(
-                            t!("rebase_onto_commit").into(),
-                            CommitAction::Rebase,
-                        ))
-                        .item(current(
-                            t!("rebase_from_here").into(),
-                            CommitAction::Interactive,
-                        ))
-                        .item(revert)
-                        .separator()
-                        .item(reset(t!("reset_soft").into(), Reset::Soft))
-                        .item(reset(t!("reset_mixed").into(), Reset::Mixed))
-                        .item(reset(t!("reset_hard").into(), Reset::Hard))
                 })
                 .into_any_element(),
         )
