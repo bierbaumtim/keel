@@ -66,6 +66,10 @@ Regeln:
 3. Dann wird entschieden: die alte Eigenschaft in Keel auf die neue Methode abbilden, oder die Version erhöhen.
 4. Tests spielen gespeicherte Nachrichten veröffentlichter, noch unterstützter Versionen gegen das aktuelle Keel ab und prüfen, dass es jede genannte Komponente und Eigenschaft noch gibt.
 
+### Listen und Bäume
+
+Von `items` (auch je Ebene eines Baums) zeigt Keel höchstens 10.000 und meldet mit `rejected`, wenn es kürzt. Kommen neue `items`, bleiben die Auswahl und die geöffneten Ordner erhalten: Keel erkennt sie am `key`. Ändert das Plugin selbst `expanded` eines Ordners, gilt das.
+
 ### Seitenleiste
 
 Von jedem Plugin zeigt die Seitenleiste höchstens 25 Seiten: erst die festen `pages`, dann die Einträge der Abschnitte. Die übrigen gibt es weiterhin; das Plugin führt sie auf einer eigenen Seite oder im Overview auf und öffnet sie mit `open_page`.

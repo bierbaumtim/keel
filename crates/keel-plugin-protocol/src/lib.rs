@@ -692,6 +692,10 @@ fn compare(old: &Node, new: &Node, patches: &mut Vec<Patch>) {
 /// 62 cannot be parsed at all, so the limit is below that and can be named.
 pub const MAX_DEPTH: usize = 60;
 
+/// How many entries of a list, of one level of a tree or of other `items` are
+/// shown; Keel says when it cuts one.
+pub const MAX_ITEMS: usize = 10_000;
+
 /// Elements a tree may have: Keel draws every one of them.
 pub const MAX_NODES: usize = 10_000;
 

@@ -2,6 +2,7 @@
 //! only as data.
 
 use std::any::Any;
+use std::collections::HashMap;
 
 use gpui_kit::base::input::InputBaseState;
 use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
@@ -36,12 +37,16 @@ use gpui_kit::component::time_field::{TimeField, TimeFieldEvent, TimeFieldState}
 use gpui_kit::component::tree::{Tree, TreeItem, TreeState};
 use gpui_kit::component::{ActiveTheme as _, IndexPath, v_flex};
 use gpui_kit::*;
-use keel_plugin_protocol::Node;
+use keel_plugin_protocol::{MAX_ITEMS, Node};
 use serde_json::{Value, json};
 
 use super::{Choices, MAX_COUNT, Surface, emit, menu_of, strings, style};
 use crate::view::bar::{ActionBar, Btn, Change, Click, SearchField, Tick};
 use std::rc::Rc;
+
+/// The items of a tree by their keys: whether the plugin had each one open,
+/// and the one shown.
+pub(super) type Branches = HashMap<SharedString, (bool, TreeItem)>;
 
 /// What an element keeps between frames.
 pub(super) struct Held {
@@ -98,7 +103,7 @@ fn styled<E: Styled + IntoElement>(node: &Node, mut element: E) -> AnyElement {
 /// The objects of a property that is a list.
 fn objects<'a>(node: &'a Node, name: &str) -> impl Iterator<Item = &'a Value> {
     let list = node.props.get(name).and_then(Value::as_array);
-    list.into_iter().flatten().take(MAX_COUNT)
+    list.into_iter().flatten().take(MAX_ITEMS)
 }
 
 fn word(value: &Value, name: &str) -> SharedString {
@@ -652,7 +657,15 @@ impl Surface {
                         .map(|item| (word(item, "key"), word(item, "title"), word(item, "detail")))
                         .collect();
                     state.update(cx, |list, cx| {
+                        // What is chosen is known by its key, not by its row.
+                        let chosen = list
+                            .selected_index()
+                            .and_then(|at| list.delegate().key(at.row).cloned());
                         list.delegate_mut().take(items);
+                        if let Some(key) = chosen {
+                            let row = list.delegate().row(Some(key.as_ref()));
+                            list.set_selected_index(row, window, cx);
+                        }
                         cx.notify();
                     });
                 }
@@ -679,8 +692,17 @@ impl Surface {
                     });
                 let state = entry.0.clone();
                 if self.changed(node, "items").is_some() {
-                    let items = branches(objects(node, "items"), 0);
-                    state.update(cx, |tree, cx| tree.set_items(items, cx));
+                    let was = self.branches.remove(&node.id).unwrap_or_default();
+                    let mut now = Branches::new();
+                    let items = branches(objects(node, "items"), 0, &was, &mut now);
+                    self.branches.insert(node.id.clone(), now);
+                    state.update(cx, |tree, cx| {
+                        let chosen = tree.selected_item().map(|item| item.id.clone());
+                        tree.set_items(items, cx);
+                        // Not by opening folders: the user may have closed its own.
+                        let row = chosen.and_then(|key| tree.index_of(&key));
+                        tree.set_selected_index(row, cx);
+                    });
                 }
                 let (surface, owner) = (cx.weak_entity(), node.id.clone());
                 let tree = Tree::new(&state, move |row, entry, _, _, _| {
@@ -932,24 +954,38 @@ fn choices_of(question: &Value) -> impl Iterator<Item = &Value> {
 }
 
 /// The items of a tree; deeper ones than anyone would open are left out.
-fn branches<'a>(items: impl Iterator<Item = &'a Value>, depth: usize) -> Vec<TreeItem> {
+/// A folder is as the user left it, unless the plugin now says otherwise than
+/// it did.
+fn branches<'a>(
+    items: impl Iterator<Item = &'a Value>,
+    depth: usize,
+    was: &Branches,
+    now: &mut Branches,
+) -> Vec<TreeItem> {
     items
         .map(|item| {
             let children = item.get("children").and_then(Value::as_array);
-            let children = children.into_iter().flatten().take(MAX_COUNT);
-            let branch = TreeItem::new(word(item, "key"), word(item, "title"))
-                .expanded(item.get("expanded") == Some(&Value::Bool(true)));
-            if depth >= 32 {
-                return branch;
+            let children = children.into_iter().flatten().take(MAX_ITEMS);
+            let key = word(item, "key");
+            let said = item.get("expanded") == Some(&Value::Bool(true));
+            let open = match was.get(&key) {
+                Some((before, shown)) if *before == said => shown.is_expanded(),
+                _ => said,
+            };
+            let mut branch = TreeItem::new(key.clone(), word(item, "title")).expanded(open);
+            if depth < 32 {
+                branch = branch.children(branches(children, depth + 1, was, now));
             }
-            branch.children(branches(children, depth + 1))
+            // A clone shares whether it is open.
+            now.insert(key, (said, branch.clone()));
+            branch
         })
         .collect()
 }
 
 /// The rows of a list, filtered by what is searched for.
 #[derive(Default)]
-struct Entries {
+pub(super) struct Entries {
     /// Key, title and the line below it.
     all: Vec<(SharedString, SharedString, SharedString)>,
     shown: Vec<usize>,
@@ -979,7 +1015,7 @@ impl Entries {
         row.map(|row| IndexPath::default().row(row))
     }
 
-    fn key(&self, row: usize) -> Option<&SharedString> {
+    pub(super) fn key(&self, row: usize) -> Option<&SharedString> {
         Some(&self.all.get(*self.shown.get(row)?)?.0)
     }
 }

@@ -26,8 +26,9 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use keel_plugin_protocol::{
-    Command as PluginCommand, Content, DIALOG, Entry, Field, FieldKind, FromPlugin, Level, Node,
-    Page, Patch, Section, Task as PluginTask, ToPlugin, TreeError, VERSION, compatible,
+    Command as PluginCommand, Content, DIALOG, Entry, Field, FieldKind, FromPlugin, Level,
+    MAX_ITEMS, Node, Page, Patch, Section, Task as PluginTask, ToPlugin, TreeError, VERSION,
+    compatible,
 };
 use rust_i18n::t;
 use serde_json::{Map, Value};
@@ -232,6 +233,24 @@ fn unreadable_style(node: &Node) -> Option<&str> {
     }
 }
 
+/// The first element with a list that is longer than is shown.
+fn cut_items(node: &Node) -> Option<&str> {
+    fn long(list: &Value) -> bool {
+        list.as_array().is_some_and(|list| {
+            list.len() > MAX_ITEMS || list.iter().any(|item| long(&item["children"]))
+        })
+    }
+    let lists = ["items", "questions"];
+    if lists
+        .iter()
+        .any(|name| node.props.get(*name).is_some_and(long))
+    {
+        Some(&node.id)
+    } else {
+        node.children.iter().find_map(cut_items)
+    }
+}
+
 /// How many pages of one plugin the sidebar draws, fixed ones and entries.
 const MAX_SIDEBAR: usize = 25;
 
@@ -255,12 +274,17 @@ impl Keel {
     }
 
     /// The parts of a tree that will not show as meant.
-    fn check_styles<'a>(
+    fn check_trees<'a>(
         &mut self,
         id: &str,
-        mut trees: impl Iterator<Item = &'a Node>,
+        trees: impl Iterator<Item = &'a Node> + Clone,
         cx: &mut Context<Self>,
     ) {
+        if let Some(node) = trees.clone().find_map(cut_items) {
+            let reason = format!("only {MAX_ITEMS} items of \"{node}\" are shown");
+            self.reject(id, "items", reason, cx);
+        }
+        let mut trees = trees;
         if let Some(node) = trees.find_map(unreadable_style) {
             let reason = format!("a style of \"{node}\" cannot be read");
             self.reject(id, "style", reason, cx);
@@ -670,12 +694,12 @@ impl Keel {
         }
         let mut unusable = Vec::new();
         match &message {
-            FromPlugin::View { tree, .. } => self.check_styles(id, std::iter::once(tree), cx),
+            FromPlugin::View { tree, .. } => self.check_trees(id, std::iter::once(tree), cx),
             FromPlugin::Patch { patches, .. } => {
                 let nodes = patches.iter().map(|patch| match patch {
                     Patch::Update { node } | Patch::Replace { node, .. } => node,
                 });
-                self.check_styles(id, nodes, cx);
+                self.check_trees(id, nodes, cx);
             }
             _ => {}
         }

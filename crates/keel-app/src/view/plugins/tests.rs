@@ -1805,6 +1805,38 @@ async fn draws_25_sidebar_pages_of_a_plugin_and_opens_the_others(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+async fn says_that_a_list_is_cut(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "items").await;
+    view.update(cx, |keel, cx| {
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        keel.plugin_message("x", register, cx);
+        let sent = listen(keel);
+        let item = json!({"key": "k", "title": "t"});
+        let page = |items: usize| {
+            let items = vec![item.clone(); items];
+            // Nested, as the branches of a tree are.
+            serde_json::from_value(json!({"id": "r", "kind": "tree", "props": {"items": [
+                {"key": "f", "title": "F", "children": items}]}}))
+            .unwrap()
+        };
+        for (count, reports) in [(10_000, 0), (10_001, 1)] {
+            let view = FromPlugin::View {
+                surface: "p".into(),
+                title: String::new(),
+                ok: None,
+                dialog: String::new(),
+                busy: false,
+                version: 1,
+                tree: page(count),
+            };
+            keel.plugin_message("x", view, cx);
+            assert_eq!(refused(&sent).len(), reports, "{count} items");
+        }
+    });
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
 async fn refuses_a_0_1_plugin(cx: &mut TestAppContext) {
     let (root, view) = fed(cx, "old").await;
     view.update(cx, |keel, cx| {

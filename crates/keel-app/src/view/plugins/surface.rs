@@ -108,6 +108,8 @@ pub struct Surface {
     held: HashMap<String, adapters::Held>,
     selects: HashMap<String, Choice>,
     tables: HashMap<String, Grid>,
+    /// What each tree shows, to keep what the user opened.
+    branches: HashMap<String, adapters::Branches>,
     logs: HashMap<String, (ScrollHandle, usize)>,
     /// Values the plugin set, until their elements are drawn next: that is where
     /// there is a window.
@@ -182,6 +184,7 @@ impl Surface {
         self.held.retain(|id, _| there.contains(id.as_str()));
         self.selects.retain(|id, _| there.contains(id.as_str()));
         self.tables.retain(|id, _| there.contains(id.as_str()));
+        self.branches.retain(|id, _| there.contains(id.as_str()));
         self.logs.retain(|id, _| there.contains(id.as_str()));
         self.pending.retain(|id, _| there.contains(id.as_str()));
         cx.notify();
@@ -1020,8 +1023,11 @@ mod tests {
     use gpui_kit::component::slider::{SliderState, SliderValue};
     use keel_plugin_protocol::{MAX_DEPTH, TreeError};
 
+    use super::adapters::Entries;
     use super::{Choices, Surface, SurfaceEvent};
     use gpui_kit::component::combobox::ComboboxState;
+    use gpui_kit::component::list::ListState;
+    use gpui_kit::component::tree::{TreeItem, TreeState};
 
     fn node(id: &str, kind: &str, extra: Value) -> Value {
         let mut node = json!({"id": id, "kind": kind,
@@ -1546,6 +1552,60 @@ mod tests {
                 .downcast_ref::<(Entity<ComboboxState<Choices>>, Subscription)>()
                 .unwrap();
             assert_eq!(tags.0.read(cx).selected_values(), ["a"]);
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn new_items_keep_what_the_user_opened_and_chose(cx: &mut TestAppContext) {
+        let form = |status: &str, first: bool| {
+            let mut items = vec![json!({"key": "b", "title": format!("B {status}")})];
+            if first {
+                items.insert(0, json!({"key": "a", "title": "A"}));
+            }
+            json!({"id": "r", "kind": "v_flex", "children": [
+                {"id": "tree", "kind": "tree", "props": {"items": [
+                    {"key": "folder", "title": format!("Folder {status}"), "children": [
+                        {"key": "child", "title": "Child"}]}]}},
+                {"id": "list", "kind": "list", "props": {"items": items}},
+            ]})
+        };
+        let (window, surface, _) = show(cx, form("stopped", false)).await;
+        act(cx, window, |_, _| {});
+        let tree = |surface: &Surface| {
+            let held = surface.held["tree"]
+                .state
+                .downcast_ref::<(Entity<TreeState>, Subscription)>();
+            held.unwrap().0.clone()
+        };
+        surface.update(cx, |surface, cx| {
+            // Choosing the child opens its folder, as the user does.
+            tree(surface).update(cx, |tree, cx| {
+                tree.set_selected_item(Some(&TreeItem::new("child", "Child")), cx)
+            });
+            surface.set_value("list".into(), "b".into(), cx);
+        });
+        act(cx, window, |_, _| {});
+        let next = serde_json::from_value(form("running", true)).unwrap();
+        surface.update(cx, |surface, cx| surface.set_tree(next, cx).unwrap());
+        act(cx, window, |_, _| {});
+        surface.read_with(cx, |surface, cx| {
+            let tree = tree(surface);
+            let chosen = tree
+                .read(cx)
+                .selected_item()
+                .map(|item| item.id.to_string());
+            assert_eq!(chosen.as_deref(), Some("child"), "the folder stays open");
+            let list = surface.held["list"]
+                .state
+                .downcast_ref::<(Entity<ListState<Entries>>, Subscription)>()
+                .unwrap()
+                .0
+                .read(cx);
+            let row = list.selected_index().unwrap().row;
+            assert_eq!(
+                list.delegate().key(row).map(|k| k.to_string()).as_deref(),
+                Some("b")
+            );
         });
     }
 }
