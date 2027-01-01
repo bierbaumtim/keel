@@ -1,3 +1,6 @@
+//! The window: the repositories of the overview, the open tabs and what runs
+//! for them. `docs/ARCHITECTURE.md` says where each screen is.
+
 mod across;
 mod bar;
 mod cleanup;

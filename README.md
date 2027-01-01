@@ -144,6 +144,8 @@ Keel and the plugin are only released with a released protocol: if it has change
 
 Keel's packages contain the licenses of its dependencies. A dependency with a license that is not in `about.toml` stops the release; `scripts/license-notices.sh` writes the same file locally.
 
+How the code is put together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 The design is described in [docs/SPEC.md](docs/SPEC.md) (German).
 
 ## License

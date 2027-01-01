@@ -1,3 +1,6 @@
+//! Drawing the overview: its toolbar, the list of repositories and the panel of
+//! the focused one.
+
 use super::bar::{ActionBar, Btn, Look, MenuLine, SearchField, click};
 use super::style::OffIf as _;
 use super::style::nothing;
