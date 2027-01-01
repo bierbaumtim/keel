@@ -899,13 +899,19 @@ impl Keel {
                     dialog.waiting = false;
                 }
             }
-            // Ids are each surface's own; the ones that do not hold it ignore it.
-            FromPlugin::SetValue { node, value } => {
-                let dialog = loaded.dialog.as_ref().map(|dialog| &dialog.surface);
-                for (surface, _) in loaded.surfaces.values().chain(dialog) {
-                    surface.update(cx, |surface, cx| {
-                        surface.set_value(node.clone(), value.clone(), cx)
-                    });
+            // Ids are each surface's own, so the plugin names the surface.
+            FromPlugin::SetValue {
+                surface,
+                node,
+                value,
+            } => {
+                let shown = if surface == DIALOG {
+                    loaded.dialog.as_ref().map(|dialog| &dialog.surface)
+                } else {
+                    loaded.surfaces.get(&surface)
+                };
+                if let Some((shown, _)) = shown {
+                    shown.update(cx, |shown, cx| shown.set_value(node, value, cx));
                 }
             }
             FromPlugin::Save { data } => {

@@ -75,7 +75,8 @@
 ## Inputs and dialogs
 
 - Keel holds what is typed. `.value(..)` is only what a field starts with; to
-  change or clear it afterwards call `cx.set_value(id, value)`.
+  change or clear it afterwards call `cx.set_value(page, id, value)`,
+  with `DIALOG` as the page for a field of a dialog.
 - `dialog()` returns `Some` while the dialog is to be open; its id tells one
   dialog from another. On OK, validate in `update`: put the error into the state
   and keep returning the dialog, or drop the state to close it. Keel shows a

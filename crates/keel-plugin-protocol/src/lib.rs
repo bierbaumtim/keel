@@ -529,10 +529,12 @@ pub enum FromPlugin {
     DialogAnswered {
         id: String,
     },
-    /// Puts a value into the field, list or table with this id. The `value` or
+    /// Puts a value into the field, list or table with this id on one surface: a
+    /// page, a side, or [`DIALOG`]. The `value` or
     /// `selected` of a tree only says what one starts with; this changes what
     /// the user sees of one that is there already.
     SetValue {
+        surface: String,
         node: String,
         value: Value,
     },

@@ -294,11 +294,18 @@ impl<M> Context<M> {
         self.out.push(FromPlugin::OpenRepo { path });
     }
 
-    /// Puts `value` into the field, list or table `node`: text for a text field
+    /// Puts `value` into the field, list or table `node` of the page, side or
+    /// [`DIALOG`](protocol::DIALOG) `surface`: text for a text field
     /// or select, a number for a slider, the keys for ticked rows. The `value`
     /// in [`Plugin::view`] is only what an element starts with.
-    pub fn set_value(&mut self, node: impl Into<String>, value: impl Into<Value>) {
+    pub fn set_value(
+        &mut self,
+        surface: impl Into<String>,
+        node: impl Into<String>,
+        value: impl Into<Value>,
+    ) {
         self.values.push(FromPlugin::SetValue {
+            surface: surface.into(),
             node: node.into(),
             value: value.into(),
         });
@@ -848,7 +855,7 @@ mod tests {
 
         fn command(&mut self, command: &str, cx: &mut Context<()>) {
             if command == "clear" {
-                cx.set_value("name", "");
+                cx.set_value("p", "name", "");
             }
             self.name = command.into();
         }
@@ -884,8 +891,8 @@ mod tests {
         ]);
         assert_eq!(kinds(&said), ["register", "view", "patch", "set_value"]);
         assert_eq!(
-            (&said[3]["node"], &said[3]["value"]),
-            (&json!("name"), &json!(""))
+            (&said[3]["surface"], &said[3]["node"], &said[3]["value"]),
+            (&json!("p"), &json!("name"), &json!(""))
         );
     }
 

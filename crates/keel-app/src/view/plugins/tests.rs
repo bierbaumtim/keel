@@ -1846,6 +1846,40 @@ async fn says_that_a_list_is_cut(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn sets_a_value_only_on_the_surface_named(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "one surface").await;
+    view.update(cx, |keel, cx| {
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        keel.plugin_message("x", register, cx);
+        for page in ["a", "b"] {
+            let shown = Keel::new_surface("x", page, cx);
+            let tree = serde_json::from_value(json!({"id": "name", "kind": "input", "props": {}}));
+            shown
+                .0
+                .update(cx, |surface, cx| surface.set_tree(tree.unwrap(), cx))
+                .unwrap();
+            keel.plugins
+                .get_mut("x")
+                .unwrap()
+                .surfaces
+                .insert(page.into(), shown);
+        }
+        let message = FromPlugin::SetValue {
+            surface: "a".into(),
+            node: "name".into(),
+            value: "".into(),
+        };
+        keel.plugin_message("x", message, cx);
+        let pending = |page: &str| {
+            let shown = &keel.plugins["x"].surfaces[page].0;
+            shown.read(cx).pending("name").cloned()
+        };
+        assert_eq!((pending("a"), pending("b")), (Some("".into()), None));
+    });
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
 async fn refuses_a_0_1_plugin(cx: &mut TestAppContext) {
     let (root, view) = fed(cx, "old").await;
     view.update(cx, |keel, cx| {

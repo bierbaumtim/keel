@@ -113,7 +113,7 @@ Passt ein `patch` nicht zum Baum in Keel, fordert Keel die Seite mit `show` neu 
 
 ### Werte von Feldern
 
-Ein Feld beginnt mit dem `value` des Baums. Danach hält Keel, was der Nutzer eingibt; ein neues `value` ändert nichts. Das Plugin setzt oder leert ein Feld ausdrücklich mit `set_value { node, value }` (`Context::set_value`).
+Ein Feld beginnt mit dem `value` des Baums. Danach hält Keel, was der Nutzer eingibt; ein neues `value` ändert nichts. Das Plugin setzt oder leert ein Feld ausdrücklich mit `set_value { surface, node, value }` (`Context::set_value`); `surface` ist die Seite, die Übersichtsseite oder `dialog`. Nur dort ändert sich das Feld.
 
 ### Lange Arbeit
 

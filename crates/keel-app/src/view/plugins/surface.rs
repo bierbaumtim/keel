@@ -162,6 +162,11 @@ impl Surface {
     }
 
     /// Nothing happens for an element the tree does not hold.
+    #[cfg(test)]
+    pub fn pending(&self, node: &str) -> Option<&Value> {
+        self.pending.get(node)
+    }
+
     pub fn set_value(&mut self, node: String, value: Value, cx: &mut Context<Self>) {
         fn holds(tree: &Node, id: &str) -> bool {
             tree.id == id || tree.children.iter().any(|child| holds(child, id))

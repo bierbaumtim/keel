@@ -42,7 +42,7 @@ impl Starter {
         }
         self.names.push(name.to_owned());
         self.draft.clear();
-        cx.set_value("name", "");
+        cx.set_value("items", "name", "");
         self.revision += 1;
         self.letters = None;
         cx.save(json!(self.names));
