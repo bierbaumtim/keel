@@ -65,7 +65,7 @@ impl Keel {
         reason: impl Into<String>,
         cx: &mut Context<Self>,
     ) {
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         if within(&mut loaded.rejected, REJECTIONS) {
@@ -113,7 +113,7 @@ impl Keel {
     /// Draws what a plugin's updates brought, and holds back what follows for a
     /// while.
     pub(super) fn show_content(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         let mut content = std::mem::take(&mut loaded.held);
@@ -162,7 +162,7 @@ impl Keel {
     }
 
     pub(super) fn plugin_output(&mut self, id: &str, output: Output, cx: &mut Context<Self>) {
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         // Stopped by Keel, which has said why.
@@ -190,7 +190,7 @@ impl Keel {
     }
 
     pub(super) fn plugin_message(&mut self, id: &str, message: FromPlugin, cx: &mut Context<Self>) {
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         let registered = matches!(message, FromPlugin::Register { .. });
@@ -210,7 +210,7 @@ impl Keel {
             }
             _ => {}
         }
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         match message {
@@ -318,7 +318,7 @@ impl Keel {
     /// Asks a plugin for the whole tree of a surface again, at once or when
     /// the last time is long enough ago.
     pub(super) fn resync(&mut self, id: &str, surface: String, cx: &mut Context<Self>) {
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         if loaded.resyncing.contains_key(&surface) {
@@ -339,7 +339,7 @@ impl Keel {
         let later = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             this.update(cx, |this, cx| {
-                let Some(loaded) = this.plugins.get_mut(&plugin) else {
+                let Some(loaded) = this.host.loaded.get_mut(&plugin) else {
                     return;
                 };
                 loaded.resyncing.remove(&page);
@@ -356,7 +356,7 @@ impl Keel {
 
     /// Shows progress that came too soon once its time has come.
     pub(super) fn release_tasks_later(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         if loaded.releasing.is_some() {
@@ -366,7 +366,7 @@ impl Keel {
         loaded.releasing = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PROGRESS_EVERY).await;
             this.update(cx, |this, cx| {
-                if let Some(loaded) = this.plugins.get_mut(&plugin) {
+                if let Some(loaded) = this.host.loaded.get_mut(&plugin) {
                     loaded.releasing = None;
                     loaded.tasks.release(Instant::now());
                     cx.notify();
@@ -395,7 +395,7 @@ impl Keel {
         else {
             return;
         };
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         if !compatible(&protocol) {
@@ -431,7 +431,7 @@ impl Keel {
         let left_out = offered - loaded.overview.len() - loaded.settings.len();
         if !first {
             // Their placeholders are in the language left.
-            self.plugin_inputs.retain(|(plugin, _), _| plugin != id);
+            self.host.inputs.retain(|(plugin, _), _| plugin != id);
         } else {
             let data = match &self.config_path {
                 Some(config) => plugin::load_data(config, id),
@@ -479,7 +479,7 @@ impl Keel {
         else {
             return;
         };
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         if surface == DIALOG {
@@ -490,7 +490,7 @@ impl Keel {
                 _ => (Self::new_surface(id, DIALOG, cx), false),
             };
             let taken = draw(&shown.0, version, tree, cx);
-            if let Some(loaded) = self.plugins.get_mut(id) {
+            if let Some(loaded) = self.host.loaded.get_mut(id) {
                 loaded.resyncing.remove(DIALOG);
                 loaded.dialog = Some(PluginDialog {
                     id: dialog,
@@ -517,7 +517,7 @@ impl Keel {
         version: u64,
         cx: &mut Context<Self>,
     ) {
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         // A dialog the user closed, or a tab never shown: nothing to do.
@@ -535,7 +535,7 @@ impl Keel {
     }
 
     pub(super) fn list_task(&mut self, id: &str, mut task: PluginTask, cx: &mut Context<Self>) {
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         // A cut id would name another task.
@@ -564,7 +564,7 @@ impl Keel {
         mut text: String,
         cx: &mut Context<Self>,
     ) {
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         if !loaded.may_toast() {
@@ -585,7 +585,7 @@ impl Keel {
     }
 
     pub(super) fn open_plugin_page(&mut self, id: &str, page: String, cx: &mut Context<Self>) {
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         if !loaded.has_page(&page) {
@@ -593,7 +593,7 @@ impl Keel {
         } else if !due(&mut loaded.opened_page, OPEN_EVERY) {
             self.reject(id, "open_page", "one page or repository a second", cx);
         } else {
-            self.plugin_opens.push(Tab::Plugin {
+            self.host.opens.push(Tab::Plugin {
                 plugin: id.to_owned(),
                 page,
             });
@@ -601,7 +601,7 @@ impl Keel {
     }
 
     pub(super) fn open_plugin_url(&mut self, id: &str, url: String, cx: &mut Context<Self>) {
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         // Only web addresses: a plugin does not get to start other programs.
@@ -615,7 +615,7 @@ impl Keel {
     }
 
     pub(super) fn pick_plugin_folder(&mut self, id: &str, pick: String, cx: &mut Context<Self>) {
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         if std::mem::replace(&mut loaded.picking, true) {
@@ -631,7 +631,7 @@ impl Keel {
         cx.spawn(async move |this, cx| {
             let chosen = paths.await;
             this.update(cx, |this, cx| {
-                if let Some(loaded) = this.plugins.get_mut(&plugin) {
+                if let Some(loaded) = this.host.loaded.get_mut(&plugin) {
                     loaded.picking = false;
                 }
                 let Ok(Ok(Some(paths))) = chosen else {
@@ -651,7 +651,7 @@ impl Keel {
     }
 
     pub(super) fn open_plugin_repo(&mut self, id: &str, path: String, cx: &mut Context<Self>) {
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         let path = PathBuf::from(path);
@@ -661,7 +661,7 @@ impl Keel {
         } else if !due(&mut loaded.opened_page, OPEN_EVERY) {
             self.reject(id, "open_repo", "one page or repository a second", cx);
         } else {
-            self.plugin_opens.push(Tab::Repo(path));
+            self.host.opens.push(Tab::Repo(path));
         }
     }
 }

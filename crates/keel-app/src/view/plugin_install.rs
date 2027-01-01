@@ -76,7 +76,7 @@ fn fetch_and_build(
 
 impl Keel {
     pub(super) fn open_plugin_install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.plugin_install = Some(PluginInstall {
+        self.host.install = Some(PluginInstall {
             url: cx.new(|cx| InputState::new(window, cx)),
             tag: cx.new(|cx| InputState::new(window, cx)),
             name: cx.new(|cx| InputState::new(window, cx)),
@@ -90,7 +90,7 @@ impl Keel {
         let (Some(git), Some(config)) = (self.git().cloned(), self.config_path.clone()) else {
             return;
         };
-        let Some(dialog) = &mut self.plugin_install else {
+        let Some(dialog) = &mut self.host.install else {
             return;
         };
         if dialog.cancel.is_some() {
@@ -136,14 +136,14 @@ impl Keel {
                 this.prompts.end(&cancel);
                 match result {
                     Ok(program) => {
-                        this.plugin_install = None;
+                        this.host.install = None;
                         let tag = source.tag.clone();
                         this.toasts
                             .push(Notification::success(t!("plugin_installed", tag = tag)));
                         this.add_built_plugin(program, source, cx);
                     }
                     Err(error) => {
-                        if let Some(dialog) = &mut this.plugin_install {
+                        if let Some(dialog) = &mut this.host.install {
                             dialog.cancel = None;
                             dialog.error = error;
                         }
@@ -189,7 +189,7 @@ impl Keel {
                         plugin = id.clone(),
                         tag = tag.clone()
                     )));
-                    this.plugin_updates.insert(id, tag);
+                    this.host.updates.insert(id, tag);
                 }
                 cx.notify();
             })
@@ -200,20 +200,21 @@ impl Keel {
     /// Stops a running install, or closes the dialog.
     fn cancel_plugin_install(&mut self, cx: &mut Context<Self>) {
         match self
-            .plugin_install
+            .host
+            .install
             .as_ref()
             .and_then(|dialog| dialog.cancel.clone())
         {
             Some(cancel) => {
                 self.prompts.end(&cancel);
             }
-            None => self.plugin_install = None,
+            None => self.host.install = None,
         }
         cx.notify();
     }
 
     pub(super) fn plugin_install_dialog(&self, frame_of: Dialog, cx: &mut Context<Self>) -> Dialog {
-        let Some(dialog) = &self.plugin_install else {
+        let Some(dialog) = &self.host.install else {
             return frame_of;
         };
         let running = dialog.cancel.is_some();

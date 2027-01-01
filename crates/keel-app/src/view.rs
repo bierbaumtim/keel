@@ -123,8 +123,17 @@ enum Progress {
     Finished(PathBuf, Outcome),
 }
 
-pub struct Keel {
-    setup: Option<Setup>,
+/// The plugins of the window and what is in flight for them.
+struct PluginHost {
+    /// The running plugins, by id.
+    loaded: BTreeMap<String, plugins::Loaded>,
+    /// Tabs a plugin asked for, opened with the next frame.
+    opens: Vec<shell::Tab>,
+    /// The text fields of the settings plugins add, by plugin and setting.
+    inputs: std::collections::HashMap<(String, String), (Entity<InputState>, Subscription)>,
+    /// Plugin id to the newest tag of its repository, where that is not the one built.
+    updates: std::collections::HashMap<String, String>,
+    install: Option<plugin_install::PluginInstall>,
     /// The plugins whose secrets are being deleted.
     forgetting: HashSet<String>,
     /// For each plugin the last of its requests to the keychain, each answered
@@ -132,37 +141,59 @@ pub struct Keel {
     answering: HashMap<String, gpui_kit::Task<()>>,
     /// The secrets on their way into the keychain: plugin and key.
     writing: Vec<(String, String)>,
-    config: Config,
-    /// `None` if the file must not be written, e.g. because it could not be read.
-    config_path: Option<PathBuf>,
-    rows: Vec<Row>,
+}
+
+/// The reads of repository states that are under way, and how long they take.
+struct Reads {
+    /// Repositories whose state is being read; `true` asks for another round.
+    refreshing: HashMap<PathBuf, bool>,
+    /// When the last read of each began; none for one still waiting its turn.
+    started: HashMap<PathBuf, Instant>,
+    /// How long the last read of each took.
+    took: HashMap<PathBuf, Duration>,
+    /// Reads asked for since `refreshing` was last empty, for the progress bar.
+    asked: usize,
+}
+
+/// Which rows the overview lists, and in what order.
+struct Listing {
     lines: Vec<Line>,
     sort: (Column, bool),
     grouped: bool,
     /// Only repositories with something to finish or push are listed.
     attention: bool,
+    filter: Entity<InputState>,
+    scroll: UniformListScrollHandle,
+}
+
+/// The field below the bar that switches the branch.
+struct BranchSwitch {
+    input: Entity<InputState>,
+    /// The branch field below the bar is open.
+    open: bool,
+    /// Of all repositories, for the suggestions below that field.
+    names: BTreeSet<String>,
+}
+
+pub struct Keel {
+    setup: Option<Setup>,
+    host: PluginHost,
+    config: Config,
+    /// `None` if the file must not be written, e.g. because it could not be read.
+    config_path: Option<PathBuf>,
+    rows: Vec<Row>,
+    list: Listing,
     /// The repository shown in the detail panel.
     focused: Option<PathBuf>,
     /// Files and commits of that repository, once read.
     details: Option<Details>,
-    overview_scroll: UniformListScrollHandle,
     pending: Option<Vec<Candidate>>,
     running: Option<Running>,
-    /// Repositories whose state is being read; `true` asks for another round.
-    refreshing: HashMap<PathBuf, bool>,
-    /// When the last read of each began; none for one still waiting its turn.
-    read_started: HashMap<PathBuf, Instant>,
-    /// How long the last read of each took.
-    read_took: HashMap<PathBuf, Duration>,
-    /// Reads asked for since `refreshing` was last empty, for the progress bar.
-    reads: usize,
+    reading: Reads,
     /// Notifications that wait for a window to be shown in.
     toasts: Vec<Notification>,
     scanning: bool,
     clone: Option<clone::CloneDialog>,
-    plugin_install: Option<plugin_install::PluginInstall>,
-    /// Plugin id to the newest tag of its repository, where that is not the one built.
-    plugin_updates: std::collections::HashMap<String, String>,
     /// Search and activity over all repositories.
     across: across::Across,
     notifications: notifications::Notifications,
@@ -193,10 +224,6 @@ pub struct Keel {
     repo_tabs: std::collections::HashMap<PathBuf, (Entity<repo::RepoView>, [Subscription; 5])>,
     /// The dialogs on screen.
     modals: modal::OpenModals,
-    /// The running plugins, by id.
-    plugins: BTreeMap<String, plugins::Loaded>,
-    /// Tabs a plugin asked for, opened with the next frame.
-    plugin_opens: Vec<shell::Tab>,
     /// The menu bar drawn in the title bar, where the system has none.
     menu_bar: Option<Entity<AppMenuBar>>,
     /// A bulk action asked about because servers run.
@@ -206,20 +233,13 @@ pub struct Keel {
     code_font: Option<(SharedString, Pixels)>,
     /// The text fields of the settings, once they are shown.
     fields: std::collections::HashMap<settings::Field, (Entity<InputState>, Subscription)>,
-    /// The text fields of the settings plugins add, by plugin and setting.
-    plugin_inputs: std::collections::HashMap<(String, String), (Entity<InputState>, Subscription)>,
     /// The settings' lists to pick from.
     choices: std::collections::HashMap<&'static str, (Entity<settings::Choice>, Subscription)>,
     /// Asked whether to stop the servers and quit.
     quit_asked: bool,
     /// Quits once no server is left.
     quitting: bool,
-    filter: Entity<InputState>,
-    branch: Entity<InputState>,
-    /// The branch field below the bar is open.
-    switching: bool,
-    /// Of all repositories, for the suggestions below that field.
-    branch_names: BTreeSet<String>,
+    switcher: BranchSwitch,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -362,30 +382,40 @@ impl Keel {
 
         let mut this = Self {
             setup: None,
-            forgetting: HashSet::new(),
-            answering: HashMap::new(),
-            writing: Vec::new(),
+            host: PluginHost {
+                loaded: Default::default(),
+                opens: Vec::new(),
+                inputs: Default::default(),
+                updates: Default::default(),
+                install: None,
+                forgetting: HashSet::new(),
+                answering: HashMap::new(),
+                writing: Vec::new(),
+            },
             rows: config.repos.iter().cloned().map(Row::new).collect(),
             config,
             config_path,
-            lines: Vec::new(),
-            sort: (Column::Name, false),
-            grouped: false,
-            attention: false,
+            list: Listing {
+                lines: Vec::new(),
+                sort: (Column::Name, false),
+                grouped: false,
+                attention: false,
+                filter,
+                scroll: UniformListScrollHandle::new(),
+            },
             focused: None,
             details: None,
-            overview_scroll: UniformListScrollHandle::new(),
             pending: None,
             running: None,
-            refreshing: Default::default(),
-            read_started: Default::default(),
-            read_took: Default::default(),
-            reads: 0,
+            reading: Reads {
+                refreshing: Default::default(),
+                started: Default::default(),
+                took: Default::default(),
+                asked: 0,
+            },
             toasts: Vec::new(),
             scanning: false,
             clone: None,
-            plugin_install: None,
-            plugin_updates: Default::default(),
             across: across::Across::new(query),
             notifications: Default::default(),
             reveal: None,
@@ -402,21 +432,19 @@ impl Keel {
             active,
             repo_tabs: Default::default(),
             modals: Vec::new(),
-            plugins: Default::default(),
-            plugin_opens: Vec::new(),
             menu_bar: (!cfg!(target_os = "macos")).then(|| AppMenuBar::new(cx)),
             confirm: None,
             stash: None,
             code_font: None,
             fields: Default::default(),
-            plugin_inputs: Default::default(),
             choices: Default::default(),
             quit_asked: false,
             quitting: false,
-            filter,
-            branch,
-            switching: false,
-            branch_names: Default::default(),
+            switcher: BranchSwitch {
+                input: branch,
+                open: false,
+                names: Default::default(),
+            },
             _subscriptions: subscriptions,
         };
         this.arrange(cx);
@@ -447,15 +475,15 @@ impl Keel {
 
     /// Recomputes which rows are shown, and in which order.
     fn arrange(&mut self, cx: &mut Context<Self>) {
-        let filter = self.filter.read(cx).value();
-        let (column, descending) = self.sort;
-        self.lines = crate::model::lines(
+        let filter = self.list.filter.read(cx).value();
+        let (column, descending) = self.list.sort;
+        self.list.lines = crate::model::lines(
             &self.rows,
             &filter,
             column,
             descending,
-            self.grouped,
-            self.attention,
+            self.list.grouped,
+            self.list.attention,
         );
         cx.notify();
     }
@@ -505,9 +533,9 @@ impl Keel {
     }
 
     fn is_stale(&self, path: &Path) -> bool {
-        match self.read_started.get(path) {
+        match self.reading.started.get(path) {
             Some(started) => started.elapsed() >= FRESH,
-            None => !self.refreshing.contains_key(path),
+            None => !self.reading.refreshing.contains_key(path),
         }
     }
 
@@ -516,19 +544,19 @@ impl Keel {
         let Some(git) = self.git().cloned() else {
             return;
         };
-        if self.refreshing.is_empty() {
-            self.reads = 0;
+        if self.reading.refreshing.is_empty() {
+            self.reading.asked = 0;
         }
         let mut paths: Vec<PathBuf> = paths
             .into_iter()
-            .filter(|path| match self.refreshing.get_mut(path) {
+            .filter(|path| match self.reading.refreshing.get_mut(path) {
                 // Already being read, possibly from before a change: read again after.
                 Some(again) => {
                     *again = true;
                     false
                 }
                 None => {
-                    self.refreshing.insert(path.clone(), false);
+                    self.reading.refreshing.insert(path.clone(), false);
                     true
                 }
             })
@@ -536,11 +564,11 @@ impl Keel {
         if paths.is_empty() {
             return;
         }
-        self.reads += paths.len();
+        self.reading.asked += paths.len();
         for path in &paths {
-            self.read_started.remove(path);
+            self.reading.started.remove(path);
         }
-        slowest_first(&mut paths, &self.read_took);
+        slowest_first(&mut paths, &self.reading.took);
         // No snapshot yet: the read has begun.
         let (sender, receiver) =
             async_channel::unbounded::<(PathBuf, Option<Result<Snapshot, String>>)>();
@@ -556,13 +584,13 @@ impl Keel {
             while let Ok((path, snapshot)) = receiver.recv().await {
                 this.update(cx, |this, cx| {
                     let Some(snapshot) = snapshot else {
-                        this.read_started.insert(path, Instant::now());
+                        this.reading.started.insert(path, Instant::now());
                         return;
                     };
-                    if let Some(started) = this.read_started.get(&path) {
-                        this.read_took.insert(path.clone(), started.elapsed());
+                    if let Some(started) = this.reading.started.get(&path) {
+                        this.reading.took.insert(path.clone(), started.elapsed());
                     }
-                    let again = this.refreshing.remove(&path) == Some(true);
+                    let again = this.reading.refreshing.remove(&path) == Some(true);
                     if let Some(row) = this.row_mut(&path) {
                         row.snapshot = Some(snapshot);
                     }
@@ -582,15 +610,17 @@ impl Keel {
 
     /// Shows the branch field, and reads the names it suggests.
     fn open_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.switching = true;
-        self.branch.update(cx, |input, cx| input.focus(window, cx));
-        self.branch_names.clear();
+        self.switcher.open = true;
+        self.switcher
+            .input
+            .update(cx, |input, cx| input.focus(window, cx));
+        self.switcher.names.clear();
         let paths = self.rows.iter().map(|row| row.entry.path.clone()).collect();
         self.gather(
             paths,
             Default::default(),
             |git, repo| git.branch_names(repo).unwrap_or_default(),
-            |this, _, names| this.branch_names.extend(names),
+            |this, _, names| this.switcher.names.extend(names),
             cx,
         );
         cx.notify();

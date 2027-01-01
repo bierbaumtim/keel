@@ -100,17 +100,19 @@ impl RepoView {
 
     /// The first file with text that is not on disk.
     pub fn unsaved(&self) -> Option<PathBuf> {
-        self.editors
+        self.edits
+            .editors
             .iter()
             .find(|(_, editing)| editing.dirty)
             .map(|(path, _)| path)
-            .or_else(|| self.drafts.keys().next())
+            .or_else(|| self.edits.drafts.keys().next())
             .cloned()
     }
 
     /// The unsaved text, to be kept when the app is quit.
     pub fn drafts(&self, cx: &App) -> Vec<Draft> {
         let typed = self
+            .edits
             .editors
             .iter()
             .filter(|(_, editing)| editing.dirty)
@@ -120,14 +122,14 @@ impl RepoView {
                 text: editing.editor.read(cx).value().to_string(),
                 disk: String::from_utf8_lossy(&editing.disk).into_owned(),
             });
-        typed.chain(self.drafts.values().cloned()).collect()
+        typed.chain(self.edits.drafts.values().cloned()).collect()
     }
 
     /// Takes back what `drafts` kept. The editor is filled once it exists.
     pub fn restore(&mut self, drafts: Vec<Draft>) {
         for draft in drafts {
-            self.edit_files.insert(draft.file.clone());
-            self.drafts.insert(draft.file.clone(), draft);
+            self.edits.files.insert(draft.file.clone());
+            self.edits.drafts.insert(draft.file.clone(), draft);
         }
     }
 
@@ -135,22 +137,26 @@ impl RepoView {
     pub fn block_close(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.unsaved() else { return };
         self.show_page(super::history::Page::Changes, cx);
-        self.edit_files.insert(path.clone());
+        self.edits.files.insert(path.clone());
         self.output = t!("unsaved_close", file = path.display().to_string()).into();
         self.select(path.clone(), Area::Unstaged, cx);
         // Without a change no editor can show the draft: offer to drop it.
-        let shown = self.selected.as_ref().is_some_and(|(of, _)| *of == path);
-        if !shown && self.drafts.contains_key(&path) {
-            self.confirm = Some(Confirm::DropEdits(path));
+        let shown = self
+            .shown
+            .selected
+            .as_ref()
+            .is_some_and(|(of, _)| *of == path);
+        if !shown && self.edits.drafts.contains_key(&path) {
+            self.dialogs.confirm = Some(Confirm::DropEdits(path));
         }
         cx.notify();
     }
 
     /// The editor to show for the selected file, if it is being edited.
     pub(super) fn editing(&self) -> Option<(&PathBuf, &Editing)> {
-        match &self.selected {
-            Some((path, Area::Unstaged)) if self.edit_files.contains(path) => {
-                self.editors.get_key_value(path)
+        match &self.shown.selected {
+            Some((path, Area::Unstaged)) if self.edits.files.contains(path) => {
+                self.edits.editors.get_key_value(path)
             }
             _ => None,
         }
@@ -158,9 +164,9 @@ impl RepoView {
 
     pub(super) fn set_editing(&mut self, path: PathBuf, on: bool, cx: &mut Context<Self>) {
         if on {
-            self.edit_files.insert(path);
+            self.edits.files.insert(path);
         } else {
-            self.edit_files.remove(&path);
+            self.edits.files.remove(&path);
         }
         cx.notify();
     }
@@ -168,14 +174,14 @@ impl RepoView {
     /// Creates the editor of the selected file when one is wanted. Needs the
     /// window, so it runs while drawing.
     pub(super) fn ensure_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((path, Area::Unstaged)) = self.selected.clone() else {
+        let Some((path, Area::Unstaged)) = self.shown.selected.clone() else {
             return;
         };
-        if !self.edit_files.contains(&path) || self.editors.contains_key(&path) {
+        if !self.edits.files.contains(&path) || self.edits.editors.contains_key(&path) {
             return;
         }
         // Still being read.
-        let Some((_, versions)) = self.versions.as_ref().filter(|(of, _)| *of == path) else {
+        let Some((_, versions)) = self.shown.versions.as_ref().filter(|(of, _)| *of == path) else {
             return;
         };
         let Versions { base, disk } = versions.clone();
@@ -229,7 +235,7 @@ impl RepoView {
             return self.refuse_editing(&path);
         }
         let saved_text = document.text.clone();
-        self.editors.insert(
+        self.edits.editors.insert(
             path.clone(),
             Editing {
                 base_editor,
@@ -246,8 +252,8 @@ impl RepoView {
                 _events: events,
             },
         );
-        if let Some(draft) = self.drafts.remove(&path)
-            && let Some(editing) = self.editors.get_mut(&path)
+        if let Some(draft) = self.edits.drafts.remove(&path)
+            && let Some(editing) = self.edits.editors.get_mut(&path)
         {
             editing.disk = draft.disk.into_bytes();
             editing.dirty = true;
@@ -259,7 +265,7 @@ impl RepoView {
     }
 
     fn typed(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let Some(editing) = self.editors.get_mut(&path) else {
+        let Some(editing) = self.edits.editors.get_mut(&path) else {
             return;
         };
         editing.dirty = editing.editor.read(cx).value().as_ref() != editing.saved_text;
@@ -268,7 +274,12 @@ impl RepoView {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PAUSE).await;
             this.update(cx, |this, cx| {
-                if this.editors.get(&path).is_some_and(|e| e.typed == typed) {
+                if this
+                    .edits
+                    .editors
+                    .get(&path)
+                    .is_some_and(|e| e.typed == typed)
+                {
                     this.realign(&path, cx);
                 }
             })
@@ -278,7 +289,7 @@ impl RepoView {
     }
 
     fn realign(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let Some(editing) = self.editors.get(path) else {
+        let Some(editing) = self.edits.editors.get(path) else {
             return;
         };
         let (old, new) = align(
@@ -294,7 +305,7 @@ impl RepoView {
     }
 
     pub(super) fn save_edit(&mut self, path: PathBuf, overwrite: bool, cx: &mut Context<Self>) {
-        let Some(editing) = self.editors.get_mut(&path) else {
+        let Some(editing) = self.edits.editors.get_mut(&path) else {
             return;
         };
         let text = editing.editor.read(cx).value().to_string();
@@ -307,44 +318,45 @@ impl RepoView {
                 editing.disk = bytes;
                 editing.saved_text = text;
                 editing.dirty = false;
-                self.versions = None;
+                self.shown.versions = None;
                 self.output.clear();
                 self.refresh(cx);
                 cx.emit(Changed);
             }
-            Ok(Saved::ChangedOnDisk) => self.confirm = Some(Confirm::Overwrite(path)),
+            Ok(Saved::ChangedOnDisk) => self.dialogs.confirm = Some(Confirm::Overwrite(path)),
             Err(error) => self.output = error,
         }
         cx.notify();
     }
 
     fn refuse_editing(&mut self, path: &Path) {
-        self.edit_files.remove(path);
+        self.edits.files.remove(path);
         self.output = t!("not_editable").into();
     }
 
     /// Takes over what was just read of the selected file. An editor without
     /// unsaved text that holds something else is rebuilt.
     pub(super) fn follow(&mut self, versions: Option<Versions>) {
-        let Some((path, _)) = &self.selected else {
+        let Some((path, _)) = &self.shown.selected else {
             return;
         };
-        let outdated = self.editors.get(path).is_some_and(|editing| {
+        let outdated = self.edits.editors.get(path).is_some_and(|editing| {
             !editing.dirty
                 && versions
                     .as_ref()
                     .is_none_or(|read| read.base != editing.base || read.disk != editing.disk)
         });
         if outdated {
-            self.editors.remove(path);
+            self.edits.editors.remove(path);
         }
-        self.versions = versions.map(|versions| (path.clone(), versions));
+        self.shown.versions = versions.map(|versions| (path.clone(), versions));
     }
 
     /// Editors without unsaved text are only kept while shown.
     pub(super) fn sync_editors(&mut self) {
-        let selected = self.selected.as_ref().map(|(path, _)| path);
-        self.editors
+        let selected = self.shown.selected.as_ref().map(|(path, _)| path);
+        self.edits
+            .editors
             .retain(|path, editing| editing.dirty || selected == Some(path));
     }
 
@@ -360,7 +372,7 @@ impl RepoView {
         } else {
             t!("version_index")
         };
-        let editing = self.editors.get_mut(&path)?;
+        let editing = self.edits.editors.get_mut(&path)?;
         let states = [editing.base_editor.clone(), editing.editor.clone()];
         let current = states
             .each_ref()

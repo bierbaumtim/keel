@@ -48,7 +48,7 @@ impl Keel {
         page: &str,
         cx: &mut Context<Self>,
     ) {
-        let loaded = self.plugins.get_mut(id);
+        let loaded = self.host.loaded.get_mut(id);
         if loaded.is_some_and(|loaded| loaded.surfaces.remove(page).is_some()) {
             self.plugin_send(id, ToPlugin::Hide { page: page.into() }, cx);
         }
@@ -109,7 +109,7 @@ impl Keel {
         known: impl Fn(&Loaded) -> bool,
         cx: &mut Context<Self>,
     ) -> Result<Entity<Surface>, AnyElement> {
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return Err(match self.setup {
                 Some(_) => nothing(Lucide::Plug, t!("plugin_off")).into_any_element(),
                 None => waiting(t!("loading_env"), cx).into_any_element(),
@@ -141,12 +141,13 @@ impl Keel {
         }
         if !loaded.surfaces.contains_key(page) {
             let shown = Self::new_surface(id, page, cx);
-            if let Some(loaded) = self.plugins.get_mut(id) {
+            if let Some(loaded) = self.host.loaded.get_mut(id) {
                 loaded.surfaces.insert(page.to_owned(), shown);
             }
             self.plugin_send(id, ToPlugin::Show { page: page.into() }, cx);
         }
-        self.plugins
+        self.host
+            .loaded
             .get(id)
             .and_then(|loaded| loaded.surfaces.get(page))
             .map(|shown| shown.0.clone())
@@ -154,7 +155,8 @@ impl Keel {
     }
 
     pub(in crate::view) fn plugin_dialogs(&self) -> impl Iterator<Item = &String> {
-        self.plugins
+        self.host
+            .loaded
             .iter()
             .filter(|(_, loaded)| loaded.dialog.is_some())
             .map(|(id, _)| id)
@@ -166,7 +168,7 @@ impl Keel {
         dialog: Dialog,
         cx: &mut Context<Self>,
     ) -> Dialog {
-        let Some(shown) = self.plugins.get(id).and_then(|l| l.dialog.as_ref()) else {
+        let Some(shown) = self.host.loaded.get(id).and_then(|l| l.dialog.as_ref()) else {
             return dialog;
         };
         let (title, ok) = (shown.title.clone(), shown.ok.clone());
@@ -203,7 +205,7 @@ impl Keel {
     /// Closed here at once, so that a plugin that hangs cannot hold it open.
     pub(super) fn cancel_plugin_dialog(&mut self, id: &str, cx: &mut Context<Self>) {
         let dialog = self.dialog_id(id);
-        if let Some(loaded) = self.plugins.get_mut(id) {
+        if let Some(loaded) = self.host.loaded.get_mut(id) {
             loaded.dialog = None;
         }
         self.plugin_send(id, dialog_event("cancel", dialog), cx);
@@ -211,7 +213,7 @@ impl Keel {
     }
 
     pub(super) fn confirm_plugin_dialog(&mut self, id: &str, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.plugins.get_mut(id).and_then(|l| l.dialog.as_mut()) {
+        if let Some(dialog) = self.host.loaded.get_mut(id).and_then(|l| l.dialog.as_mut()) {
             dialog.waiting = true;
         }
         let shown = self.dialog_id(id);
@@ -220,7 +222,7 @@ impl Keel {
     }
 
     pub(super) fn dialog_id(&self, plugin: &str) -> String {
-        let dialog = self.plugins.get(plugin).and_then(|l| l.dialog.as_ref());
+        let dialog = self.host.loaded.get(plugin).and_then(|l| l.dialog.as_ref());
         dialog.map_or_else(String::new, |dialog| dialog.id.clone())
     }
 }

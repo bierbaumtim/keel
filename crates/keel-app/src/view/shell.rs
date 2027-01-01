@@ -278,13 +278,13 @@ impl Keel {
         let (signoff, prune) = (self.config.signoff, self.config.prune);
         let merge_editor = self.config.merge_editor.unwrap_or(false);
         view.update(cx, |view, _| {
-            view.pull_mode = mode;
-            view.prune = prune;
-            view.signoff_default = signoff.unwrap_or(false);
-            view.merge_editor_default = merge_editor;
+            view.prefs.pull_mode = mode;
+            view.prefs.prune = prune;
+            view.prefs.signoff_default = signoff.unwrap_or(false);
+            view.prefs.merge_editor_default = merge_editor;
             view.set_wrap(wrap.unwrap_or(false));
-            view.redact.clone_from(&self.config.redact_patterns);
-            view.as_list = as_list;
+            view.prefs.redact.clone_from(&self.config.redact_patterns);
+            view.prefs.as_list = as_list;
         });
         view.into_any_element()
     }
@@ -775,15 +775,15 @@ impl Keel {
                         .accessibility_label(label),
                 )
         };
-        let reading = self.refreshing.len();
+        let reading = self.reading.refreshing.len();
         let running = match &self.running {
             Some(running) => Some(counted(t!("running").into(), running.done, running.total)),
             None if line.as_ref().is_some_and(|line| line.busy) => Some(loading(t!("running"))),
             // A single read is over too soon to be worth a bar.
-            None if reading > 0 && self.reads > 1 => Some(counted(
+            None if reading > 0 && self.reading.asked > 1 => Some(counted(
                 t!("reading_repos").into(),
-                self.reads.saturating_sub(reading),
-                self.reads,
+                self.reading.asked.saturating_sub(reading),
+                self.reading.asked,
             )),
             None => None,
         };
@@ -863,8 +863,8 @@ impl Render for Keel {
         let asking = self.modals.iter().any(|(m, _)| *m == Modal::Passphrase);
         self.ensure_passphrase_field(asking, window, cx);
         self.sync_modals(window, cx);
-        if !self.plugin_opens.is_empty() {
-            let tabs = std::mem::take(&mut self.plugin_opens);
+        if !self.host.opens.is_empty() {
+            let tabs = std::mem::take(&mut self.host.opens);
             let keel = cx.weak_entity();
             window.defer(cx, move |window, cx| {
                 let _ = keel.update(cx, |this, cx| {

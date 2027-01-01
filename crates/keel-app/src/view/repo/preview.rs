@@ -220,7 +220,7 @@ fn line_ranges(source: &str, numbers: &[u32]) -> Vec<Range<usize>> {
 impl RepoView {
     /// The file whose diff is on screen.
     pub(super) fn shown_file(&self) -> PathBuf {
-        let selected = self.selected.as_ref().map(|(path, _)| path.clone());
+        let selected = self.shown.selected.as_ref().map(|(path, _)| path.clone());
         selected
             .or_else(|| self.history.shown_path())
             .unwrap_or_default()
@@ -232,13 +232,17 @@ impl RepoView {
             Rendered::Markdown(sides) => sides,
             Rendered::Schema(schema) => return self.schema_tree(schema, cx),
         };
-        if self.split
-            && let Some(preview) = self.text.as_ref().and_then(|text| text.preview.as_ref())
+        if self.shown.split
+            && let Some(preview) = self
+                .shown
+                .text
+                .as_ref()
+                .and_then(|text| text.preview.as_ref())
         {
             return preview.side_by_side(
-                self.sync_scroll,
-                self.outline_folded,
-                &self.outline_peek,
+                self.rendering.sync_scroll,
+                self.rendering.outline_folded,
+                &self.rendering.outline_peek,
                 cx,
             );
         }
@@ -250,8 +254,8 @@ impl RepoView {
         Outlined::new(
             format!("diff-md-{}", path.display()),
             text.clone(),
-            self.outline_folded,
-            self.outline_peek.clone(),
+            self.rendering.outline_folded,
+            self.rendering.outline_peek.clone(),
         )
         .into_any_element()
     }

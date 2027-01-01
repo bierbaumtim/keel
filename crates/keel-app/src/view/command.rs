@@ -279,7 +279,7 @@ impl Keel {
             }
             return;
         }
-        if self.clone.is_some() || self.plugin_install.is_some() || self.asking() {
+        if self.clone.is_some() || self.host.install.is_some() || self.asking() {
             return;
         }
         let stroke = &event.keystroke;
@@ -395,8 +395,9 @@ impl Keel {
                 if let Some(row) = self.rows.get(index) {
                     self.focus_repo(row.entry.path.clone(), cx);
                 }
-                if let Some(line) = self.lines.iter().position(|l| *l == Line::Repo(index)) {
-                    self.overview_scroll
+                if let Some(line) = self.list.lines.iter().position(|l| *l == Line::Repo(index)) {
+                    self.list
+                        .scroll
                         .scroll_to_item(line, ScrollStrategy::Nearest);
                 }
                 cx.notify();

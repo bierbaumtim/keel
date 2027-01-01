@@ -86,9 +86,9 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
 
     // Arrows walk the changed files, space stages and unstages.
     view.update(cx, |view, cx| view.step(1, cx));
-    let first = cx.update(|cx| view.read(cx).selected.clone().unwrap().0);
+    let first = cx.update(|cx| view.read(cx).shown.selected.clone().unwrap().0);
     view.update(cx, |view, cx| view.step(1, cx));
-    cx.update(|cx| assert_ne!(view.read(cx).selected.as_ref().unwrap().0, first));
+    cx.update(|cx| assert_ne!(view.read(cx).shown.selected.as_ref().unwrap().0, first));
     view.update(cx, |view, cx| view.step(-1, cx));
     view.update(cx, |view, cx| view.toggle_stage(cx));
     wait(cx, &view, |view| {
@@ -101,18 +101,18 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
 
     let show = |cx: &mut TestAppContext, file: &str| {
         view.update(cx, |view, cx| view.select(file.into(), Area::Unstaged, cx));
-        wait(cx, &view, |view| view.content.is_some());
+        wait(cx, &view, |view| view.shown.content.is_some());
         frame(cx);
     };
     show(cx, "pic.png");
-    cx.update(|cx| match &view.read(cx).content {
+    cx.update(|cx| match &view.read(cx).shown.content {
         Some(Content::Pictures { new: Some(new), .. }) => assert_eq!(new.dimensions, Some((1, 1))),
         other => panic!("{other:?}"),
     });
     show(cx, "blob.bin");
     cx.update(|cx| {
         assert!(matches!(
-            view.read(cx).content,
+            view.read(cx).shown.content,
             Some(Content::Binary { .. })
         ))
     });
@@ -120,7 +120,7 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
 
     // Selecting the first removed and the first added line.
     view.update(cx, |view, cx| {
-        let diff = view.text.as_ref().unwrap();
+        let diff = view.shown.text.as_ref().unwrap();
         let range = DiffLineRange::new(diff.file.clone(), DiffSide::Modified, 1, 1);
         diff.state
             .clone()
@@ -221,7 +221,7 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
         let newest = view.commits()[0].oid.clone();
         view.open_commit(newest, "two".into(), cx);
     });
-    wait(cx, &view, |view| view.text.is_some());
+    wait(cx, &view, |view| view.shown.text.is_some());
     frame(cx);
 
     // A new branch through the dialog, then the list of branches.
@@ -233,7 +233,7 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
         assert_eq!(view.commits().len(), 2);
         let opened = view.history.opened.as_ref().map(|opened| &opened.oid);
         assert_eq!(opened, Some(&view.commits()[0].oid));
-        assert!(view.content.is_some() && view.text.is_some());
+        assert!(view.shown.content.is_some() && view.shown.text.is_some());
     });
     frame(cx);
     view.update(cx, |view, cx| view.show_page(Page::Branches, cx));
@@ -266,7 +266,7 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
         let stash = view.stash_list()[0].oid.clone();
         view.open_commit(stash, "stash".into(), cx);
     });
-    wait(cx, &view, |view| view.content.is_some());
+    wait(cx, &view, |view| view.shown.content.is_some());
     frame(cx);
     view.update(cx, |view, cx| {
         let stash = view.stash_list()[0].oid.clone();
@@ -274,7 +274,7 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
         assert!(view.history.opened.is_none());
         view.toggle_commit(stash, "stash".into(), cx);
     });
-    wait(cx, &view, |view| view.content.is_some());
+    wait(cx, &view, |view| view.shown.content.is_some());
     frame(cx);
     // Dropping the stash on display closes it.
     view.update(cx, |view, cx| {
@@ -311,7 +311,7 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
     wait(cx, &view, |view| !view.busy && view.remotes().len() == 1);
     frame(cx);
     view.update(cx, |view, _| {
-        view.confirm = Some(Confirm::Reset {
+        view.dialogs.confirm = Some(Confirm::Reset {
             mode: keel_git::Reset::Hard,
             oid: oldest.clone(),
             subject: "one".into(),
@@ -319,7 +319,9 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
     });
     frame(cx);
     view.update(cx, |view, cx| view.confirmed(cx));
-    wait(cx, &view, |view| !view.busy && view.confirm.is_none());
+    wait(cx, &view, |view| {
+        !view.busy && view.dialogs.confirm.is_none()
+    });
     git(&repo, &["tag", "v1", &oldest]);
     view.update(cx, |view, cx| view.refresh(cx));
     view.update(cx, |view, cx| view.show_page(Page::Tags, cx));
@@ -343,7 +345,7 @@ async fn shows_changes_stages_selected_lines_and_commits(cx: &mut TestAppContext
     view.update(cx, |view, cx| {
         view.open_commit(oldest.clone(), "one".into(), cx);
     });
-    wait(cx, &view, |view| view.text.is_some());
+    wait(cx, &view, |view| view.shown.text.is_some());
     frame(cx);
     remove_when_idle(cx, &repo);
 }
@@ -386,20 +388,20 @@ async fn edits_a_file_and_guards_unsaved_text(cx: &mut TestAppContext) {
     let file = PathBuf::from("a.rs");
     wait(cx, &view, |view| view.changes().len() == 2);
     view.update(cx, |view, cx| view.select(file.clone(), Area::Unstaged, cx));
-    wait(cx, &view, |view| view.content.is_some());
+    wait(cx, &view, |view| view.shown.content.is_some());
     view.update(cx, |view, cx| view.set_editing(file.clone(), true, cx));
     frame(cx);
 
     let type_text = |cx: &mut TestAppContext, text: &'static str| {
         cx.update_window(window, |_, window, cx| {
-            let editor = view.read(cx).editors[&file].editor.clone();
+            let editor = view.read(cx).edits.editors[&file].editor.clone();
             editor.update(cx, |state, cx| state.replace_all(text, window, cx));
         })
         .unwrap();
         cx.run_until_parked();
     };
     cx.update(|cx| {
-        let editing = &view.read(cx).editors[&file];
+        let editing = &view.read(cx).edits.editors[&file];
         assert_eq!(editing.editor.read(cx).value(), "one\nnew\ntwo\n");
         assert_eq!(editing.base_editor.read(cx).value(), "one\ntwo\n");
         assert!(!editing.dirty);
@@ -414,13 +416,13 @@ async fn edits_a_file_and_guards_unsaved_text(cx: &mut TestAppContext) {
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].text, "one\nmine\ntwo\n");
     view.update(cx, |view, _| {
-        view.editors.clear();
+        view.edits.editors.clear();
         view.restore(kept);
         assert_eq!(view.unsaved(), Some("a.rs".into()));
     });
     frame(cx);
     cx.update(|cx| {
-        let editing = &view.read(cx).editors[&file];
+        let editing = &view.read(cx).edits.editors[&file];
         assert_eq!(editing.editor.read(cx).value(), "one\nmine\ntwo\n");
         assert!(editing.dirty);
     });
@@ -433,32 +435,37 @@ async fn edits_a_file_and_guards_unsaved_text(cx: &mut TestAppContext) {
             text: "typed".into(),
             disk: String::new(),
         };
-        let mine = std::mem::take(&mut view.editors);
+        let mine = std::mem::take(&mut view.edits.editors);
         view.restore(vec![draft]);
         view.block_close(cx);
-        assert!(matches!(view.confirm, Some(Confirm::DropEdits(_))));
+        assert!(matches!(view.dialogs.confirm, Some(Confirm::DropEdits(_))));
         view.confirmed(cx);
         assert_eq!(view.unsaved(), None);
-        view.editors = mine;
+        view.edits.editors = mine;
         view.select("a.rs".into(), Area::Unstaged, cx);
     });
-    wait(cx, &view, |view| view.content.is_some());
+    wait(cx, &view, |view| view.shown.content.is_some());
     frame(cx);
 
     // Looking at another file keeps the text.
     view.update(cx, |view, cx| {
         view.select("b.rs".into(), Area::Unstaged, cx)
     });
-    wait(cx, &view, |view| view.content.is_some());
+    wait(cx, &view, |view| view.shown.content.is_some());
     frame(cx);
     view.update(cx, |view, cx| view.block_close(cx));
-    wait(cx, &view, |view| view.content.is_some());
+    wait(cx, &view, |view| view.shown.content.is_some());
     frame(cx);
 
     // Changed underneath: asked first, then written with the old line endings.
     std::fs::write(repo.join("a.rs"), "theirs\r\n").unwrap();
     view.update(cx, |view, cx| view.save_edit(file.clone(), false, cx));
-    cx.update(|cx| assert!(matches!(view.read(cx).confirm, Some(Confirm::Overwrite(_)))));
+    cx.update(|cx| {
+        assert!(matches!(
+            view.read(cx).dialogs.confirm,
+            Some(Confirm::Overwrite(_))
+        ))
+    });
     assert_eq!(std::fs::read(repo.join("a.rs")).unwrap(), b"theirs\r\n");
     view.update(cx, |view, cx| view.confirmed(cx));
     assert_eq!(
@@ -474,6 +481,7 @@ async fn edits_a_file_and_guards_unsaved_text(cx: &mut TestAppContext) {
         frame(cx);
         let value = cx.update(|cx| {
             view.read(cx)
+                .edits
                 .editors
                 .get(&file)
                 .map(|editing| editing.editor.read(cx).value())
@@ -484,7 +492,7 @@ async fn edits_a_file_and_guards_unsaved_text(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(10));
     }
     cx.update(|cx| {
-        let value = view.read(cx).editors[&file].editor.read(cx).value();
+        let value = view.read(cx).edits.editors[&file].editor.read(cx).value();
         assert_eq!(value, "outside\n");
     });
 
@@ -495,16 +503,19 @@ async fn edits_a_file_and_guards_unsaved_text(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.select(file.clone(), Area::Unstaged, cx));
     view.update(cx, |view, cx| view.set_editing(file.clone(), true, cx));
     wait(cx, &view, |view| {
-        view.versions.as_ref().is_some_and(|(of, _)| *of == file)
+        view.shown
+            .versions
+            .as_ref()
+            .is_some_and(|(of, _)| *of == file)
     });
     frame(cx);
     cx.update(|cx| {
-        let editor = view.read(cx).editors[&file].editor.read(cx);
+        let editor = view.read(cx).edits.editors[&file].editor.read(cx);
         assert_eq!(editor.value(), "a\tb  \n\n\tlast ");
         assert_eq!(editor.language_name(), "rs");
     });
     cx.update_window(window, |_, window, cx| {
-        let editor = view.read(cx).editors[&file].editor.clone();
+        let editor = view.read(cx).edits.editors[&file].editor.clone();
         editor.update(cx, |state, cx| {
             state.replace_all("a\tc  \n\n\tlast ", window, cx)
         });
@@ -564,17 +575,20 @@ async fn merges_resolves_a_conflict_and_rebases(cx: &mut TestAppContext) {
         view.open_merge("refs/heads/side".into(), "side".into(), cx)
     });
     wait(cx, &view, |view| {
-        view.merge.as_ref().is_some_and(|d| d.preview.is_some())
+        view.dialogs
+            .merge
+            .as_ref()
+            .is_some_and(|d| d.preview.is_some())
     });
     // The first file's diff comes up by itself.
-    wait(cx, &view, |view| view.text.is_some());
+    wait(cx, &view, |view| view.shown.text.is_some());
     frame(cx);
     view.update(cx, |view, cx| view.run_merge(cx));
     wait(cx, &view, |view| !view.busy && view.operation_under_way());
 
     let file = PathBuf::from("f.txt");
     view.update(cx, |view, cx| view.select(file.clone(), Area::Unstaged, cx));
-    wait(cx, &view, |view| view.conflict.is_some());
+    wait(cx, &view, |view| view.dialogs.conflict.is_some());
     frame(cx);
     pick(cx, &view, Some(DiffConflictResolution::Incoming));
     pick(cx, &view, None);
@@ -582,7 +596,7 @@ async fn merges_resolves_a_conflict_and_rebases(cx: &mut TestAppContext) {
     frame(cx);
     view.update(cx, |view, cx| view.resolve_file(cx));
     wait(cx, &view, |view| {
-        !view.busy && view.listed(Area::Staged).len() == 1 && view.conflict.is_none()
+        !view.busy && view.listed(Area::Staged).len() == 1 && view.dialogs.conflict.is_none()
     });
     assert_eq!(
         std::fs::read_to_string(repo.join("f.txt")).unwrap(),
@@ -620,12 +634,19 @@ async fn merges_resolves_a_conflict_and_rebases(cx: &mut TestAppContext) {
         .remove(0)
         .oid;
     view.update(cx, |view, cx| view.open_rebase(head, cx));
-    wait(cx, &view, |view| view.rebase.is_some());
+    wait(cx, &view, |view| view.dialogs.rebase.is_some());
     frame(cx);
     cx.update_window(window, |_, window, cx| {
         view.update(cx, |view, cx| {
             view.set_action(0, keel_git::RebaseAction::Reword, window, cx);
-            let field = view.rebase.as_ref().unwrap().messages.values().next();
+            let field = view
+                .dialogs
+                .rebase
+                .as_ref()
+                .unwrap()
+                .messages
+                .values()
+                .next();
             field
                 .unwrap()
                 .clone()
@@ -652,7 +673,7 @@ async fn merges_resolves_a_conflict_and_rebases(cx: &mut TestAppContext) {
     });
     frame(cx);
     view.update(cx, |view, cx| {
-        view.as_list = true;
+        view.prefs.as_list = true;
         cx.notify();
     });
     frame(cx);
@@ -700,17 +721,17 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
 
     let file = PathBuf::from("f.txt");
     view.update(cx, |view, cx| view.select(file.clone(), Area::Unstaged, cx));
-    wait(cx, &view, |view| view.content.is_some());
+    wait(cx, &view, |view| view.shown.content.is_some());
     frame(cx);
     view.update(cx, |view, cx| view.show_blame(file.clone(), None, cx));
     wait(
         cx,
         &view,
-        |view| matches!(&view.inspect, Some(i) if matches!(&i.shown, Shown::Blame(Some(Ok(lines))) if lines.len() == 2)),
+        |view| matches!(&view.dialogs.inspect, Some(i) if matches!(&i.shown, Shown::Blame(Some(Ok(lines))) if lines.len() == 2)),
     );
     frame(cx);
     view.update(cx, |view, cx| view.show_file_history(file.clone(), cx));
-    wait(cx, &view, |view| view.content.is_some());
+    wait(cx, &view, |view| view.shown.content.is_some());
     frame(cx);
     // A refresh must not take the old version off the screen.
     view.update(cx, |view, cx| view.refresh(cx));
@@ -718,7 +739,7 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     frame(cx);
     view.update(cx, |view, cx| view.close_inspect(cx));
     wait(cx, &view, |view| {
-        view.selected.is_some() && view.content.is_some()
+        view.shown.selected.is_some() && view.shown.content.is_some()
     });
 
     view.update(cx, |view, cx| view.show_page(Page::Worktrees, cx));
@@ -787,7 +808,7 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
         let commit = view.commits()[0].clone();
         view.open_commit(commit.oid, commit.subject, cx);
     });
-    wait(cx, &view, |view| view.text.is_some());
+    wait(cx, &view, |view| view.shown.text.is_some());
     frame(cx);
     for listed in [false, true] {
         press(cx, "fold");
@@ -803,7 +824,7 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     let visual = &mut VisualTestContext::from_window(window, cx);
     let row = visual.debug_bounds("reflog-row-0").expect("no row");
     visual.simulate_click(row.center(), Modifiers::default());
-    wait(cx, &view, |view| view.text.is_some());
+    wait(cx, &view, |view| view.shown.text.is_some());
     frame(cx);
     assert!(find(cx, "reflog-branch"));
     let visual = &mut VisualTestContext::from_window(window, cx);
@@ -813,7 +834,10 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     );
     press(cx, "reflog-reset");
     view.update(cx, |view, _| {
-        assert!(matches!(view.confirm.take(), Some(Confirm::Reset { .. })));
+        assert!(matches!(
+            view.dialogs.confirm.take(),
+            Some(Confirm::Reset { .. })
+        ));
     });
     frame(cx);
     for listed in [false, true] {
@@ -865,7 +889,7 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     view.update(cx, |view, cx| view.show_page(Page::Files, cx));
     wait(cx, &view, |view| view.files() == [PathBuf::from("f.txt")]);
     view.update(cx, |view, cx| view.choose_file("f.txt".into(), cx));
-    wait(cx, &view, |view| view.content.is_some());
+    wait(cx, &view, |view| view.shown.content.is_some());
     frame(cx);
     // The bar has room for all, so nothing is left for its menu.
     assert!(find(cx, "sparse") && find(cx, "view-toggle"));
@@ -913,7 +937,7 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     view.update(cx, |view, cx| view.choose_rev(None, cx));
     wait(cx, &view, |view| view.files() == [PathBuf::from("f.txt")]);
     view.update(cx, |view, cx| view.choose_file("f.txt".into(), cx));
-    wait(cx, &view, |view| view.content.is_some());
+    wait(cx, &view, |view| view.shown.content.is_some());
     frame(cx);
     // Another page and back: the list and the chosen file are there at once,
     // also after a refresh that did not read them.
@@ -928,17 +952,17 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
         assert_eq!(view.files(), [PathBuf::from("f.txt")]);
         view.show_page(Page::Files, cx);
         assert_eq!(view.file, Some("f.txt".into()));
-        assert!(view.content.is_some() && view.file_view.is_some());
+        assert!(view.shown.content.is_some() && view.file_view.is_some());
     });
     frame(cx);
     cx.update(|cx| assert!(view.read(cx).file_view.is_some()));
     view.update(cx, |view, cx| view.show_file_history("f.txt".into(), cx));
-    wait(cx, &view, |view| view.content.is_some());
+    wait(cx, &view, |view| view.shown.content.is_some());
     view.update(cx, |view, cx| view.choose_revision(0, cx));
-    cx.update(|cx| assert!(view.read(cx).content.is_none()));
+    cx.update(|cx| assert!(view.read(cx).shown.content.is_none()));
     view.update(cx, |view, cx| view.close_inspect(cx));
     wait(cx, &view, |view| {
-        matches!(view.content, Some(Content::Source(..)))
+        matches!(view.shown.content, Some(Content::Source(..)))
     });
     frame(cx);
     view.update(cx, |view, cx| view.choose_file("f.txt".into(), cx));
@@ -961,20 +985,20 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     frame(cx);
     assert!(std::rc::Rc::ptr_eq(&built, &tree(cx)));
     view.update(cx, |view, cx| {
-        view.as_list = true;
+        view.prefs.as_list = true;
         cx.notify();
     });
     frame(cx);
     assert!(!std::rc::Rc::ptr_eq(&built, &tree(cx)));
     view.update(cx, |view, cx| view.choose_file("readme.md".into(), cx));
-    wait(cx, &view, |view| view.content.is_some());
+    wait(cx, &view, |view| view.shown.content.is_some());
     frame(cx);
     // The outline starts folded; the bar with the file's name opens it.
     cx.update_window(window, |_, window, cx| window.click("collapse", cx))
         .unwrap();
-    cx.update(|cx| assert!(!view.read(cx).outline_folded));
+    cx.update(|cx| assert!(!view.read(cx).rendering.outline_folded));
     view.update(cx, |view, cx| {
-        view.raw_markdown = true;
+        view.rendering.raw_markdown = true;
         cx.notify();
     });
     frame(cx);
@@ -984,11 +1008,11 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
         view.select("readme.md".into(), Area::Unstaged, cx);
     });
     wait(cx, &view, |view| {
-        matches!(view.content, Some(Content::Text(_, Some(_))))
+        matches!(view.shown.content, Some(Content::Text(_, Some(_))))
     });
     frame(cx);
     view.update(cx, |view, cx| {
-        view.rendered_diff = true;
+        view.rendering.rendered_diff = true;
         cx.notify();
     });
     frame(cx);
@@ -1001,8 +1025,8 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     git(&repo, &["commit", "-m", "Readme"]);
     std::fs::write(repo.join("readme.md"), format!("New.\n\n{long}")).unwrap();
     view.update(cx, |view, cx| {
-        view.selected = None;
-        view.text = None;
+        view.shown.selected = None;
+        view.shown.text = None;
         view.refresh(cx);
     });
     wait(cx, &view, |view| {
@@ -1014,17 +1038,17 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     view.update(cx, |view, cx| {
         view.select("readme.md".into(), Area::Unstaged, cx)
     });
-    wait(cx, &view, |view| view.text.is_some());
+    wait(cx, &view, |view| view.shown.text.is_some());
     for _ in 0..3 {
         cx.run_until_parked();
         frame(cx);
     }
     let lists = cx.update(|cx| {
-        let text = view.read(cx).text.as_ref().unwrap();
+        let text = view.read(cx).shown.text.as_ref().unwrap();
         text.preview.as_ref().unwrap().lists(cx).unwrap()
     });
     cx.update(|cx| {
-        let text = view.read(cx).text.as_ref().unwrap();
+        let text = view.read(cx).shown.text.as_ref().unwrap();
         assert!(text.preview.as_ref().unwrap().marks(cx, "New."));
     });
     // The wheel over the old side, with nothing else asking for a new frame.
@@ -1071,20 +1095,21 @@ async fn shows_the_past_of_a_file_and_manages_worktrees(cx: &mut TestAppContext)
     });
     wait(cx, &view, |view| {
         matches!(
-            view.content,
+            view.shown.content,
             Some(Content::Text(_, Some(Rendered::Schema(_))))
         )
     });
     frame(cx);
     cx.update(|cx| {
-        let Some(Content::Text(_, Some(Rendered::Schema(schema)))) = &view.read(cx).content else {
+        let Some(Content::Text(_, Some(Rendered::Schema(schema)))) = &view.read(cx).shown.content
+        else {
             panic!("no tree");
         };
         let rows = crate::view::xsd::rows(schema, &|_| false);
         let marked = |name: &str, mark| rows.iter().any(|r| r.name == name && r.mark == mark);
         assert!(marked("new", Mark::Added) && marked("old", Mark::Removed));
         // No sides to compare for a tree.
-        assert!(view.read(cx).text.as_ref().unwrap().preview.is_none());
+        assert!(view.read(cx).shown.text.as_ref().unwrap().preview.is_none());
     });
     remove_when_idle(cx, &root);
 }
@@ -1130,7 +1155,7 @@ async fn pull_asks_before_it_stashes(cx: &mut TestAppContext) {
     };
     view.update(cx, |view, cx| view.command(pull, cx));
     wait(cx, &view, |view| {
-        matches!(view.confirm, Some(Confirm::StashFirst(..)))
+        matches!(view.dialogs.confirm, Some(Confirm::StashFirst(..)))
     });
     view.update(cx, |view, cx| view.confirmed(cx));
     // Both sides changed the line: conflicts, and git keeps the stash.
@@ -1140,7 +1165,7 @@ async fn pull_asks_before_it_stashes(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| window.render_frame(cx))
         .unwrap();
     view.update(cx, |view, cx| {
-        view.confirm = None;
+        view.dialogs.confirm = None;
         view.git.take_side(&repo, "f.txt".as_ref(), true).unwrap();
         view.refresh(cx);
     });
@@ -1221,14 +1246,15 @@ async fn destructive_actions_wait_for_yes(cx: &mut TestAppContext) {
         wait(cx, &view, |view| {
             !view.busy
                 && view
+                    .shown
                     .text
                     .as_ref()
                     .is_some_and(|text| text.patch.ends_with(b"+mine\n"))
-                && view.selected == Some(("g.txt".into(), Area::Unstaged))
+                && view.shown.selected == Some(("g.txt".into(), Area::Unstaged))
         });
         frame(cx);
         view.update(cx, |view, cx| {
-            let diff = view.text.as_ref().unwrap();
+            let diff = view.shown.text.as_ref().unwrap();
             let range = DiffLineRange::new(diff.file.clone(), DiffSide::Modified, 1, 1);
             diff.state
                 .clone()
@@ -1260,7 +1286,7 @@ async fn destructive_actions_wait_for_yes(cx: &mut TestAppContext) {
             })
             .unwrap();
             cx.run_until_parked();
-            if cx.update(|cx| view.read(cx).confirm.is_some()) {
+            if cx.update(|cx| view.read(cx).dialogs.confirm.is_some()) {
                 break;
             }
             assert!(Instant::now() < deadline, "{button} did not ask");
@@ -1282,13 +1308,15 @@ async fn destructive_actions_wait_for_yes(cx: &mut TestAppContext) {
         let before = state();
         click(cx, button);
         view.update(cx, |view, cx| {
-            view.confirm = None;
+            view.dialogs.confirm = None;
             cx.notify();
         });
         assert_eq!(state(), before, "{button} acted without a yes");
         click(cx, button);
         view.update(cx, |view, cx| view.confirmed(cx));
-        wait(cx, &view, |view| !view.busy && view.confirm.is_none());
+        wait(cx, &view, |view| {
+            !view.busy && view.dialogs.confirm.is_none()
+        });
         assert_ne!(state(), before, "{button} did nothing");
     };
     wait(cx, &view, |view| view.changes().len() == 2);
@@ -1300,7 +1328,7 @@ async fn destructive_actions_wait_for_yes(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| {
         view.select("g.txt".into(), Area::Unstaged, cx)
     });
-    wait(cx, &view, |view| view.text.is_some());
+    wait(cx, &view, |view| view.shown.text.is_some());
     frame(cx);
     ask(cx, "discard-lines", &|| {
         std::fs::read_to_string(repo.join("g.txt")).unwrap()
@@ -1350,11 +1378,13 @@ async fn destructive_actions_wait_for_yes(cx: &mut TestAppContext) {
     click(cx, "delete");
     view.update(cx, |view, cx| view.confirmed(cx));
     wait(cx, &view, |view| {
-        !view.busy && matches!(view.confirm, Some(Confirm::DeleteBranch(_, true)))
+        !view.busy && matches!(view.dialogs.confirm, Some(Confirm::DeleteBranch(_, true)))
     });
     assert!(!topic().is_empty(), "not forced unasked");
     view.update(cx, |view, cx| view.confirmed(cx));
-    wait(cx, &view, |view| !view.busy && view.confirm.is_none());
+    wait(cx, &view, |view| {
+        !view.busy && view.dialogs.confirm.is_none()
+    });
     assert_eq!(topic(), "");
     wait(cx, &view, |view| view.selected_branch().is_none());
 
@@ -1397,11 +1427,13 @@ async fn destructive_actions_wait_for_yes(cx: &mut TestAppContext) {
     assert!(tree.join("new").exists());
     view.update(cx, |view, cx| view.confirmed(cx));
     wait(cx, &view, |view| {
-        !view.busy && matches!(view.confirm, Some(Confirm::RemoveWorktree(_, true)))
+        !view.busy && matches!(view.dialogs.confirm, Some(Confirm::RemoveWorktree(_, true)))
     });
     assert!(tree.join("new").exists(), "not forced unasked");
     view.update(cx, |view, cx| view.confirmed(cx));
-    wait(cx, &view, |view| !view.busy && view.confirm.is_none());
+    wait(cx, &view, |view| {
+        !view.busy && view.dialogs.confirm.is_none()
+    });
     assert!(!tree.exists());
 
     // In the middle of a merge: taking a side and aborting ask too.
@@ -1472,14 +1504,14 @@ async fn whole_files_only_for_deleted_and_new_ones(cx: &mut TestAppContext) {
     ] {
         view.update(cx, |view, cx| view.select(file.into(), area, cx));
         wait(cx, &view, |view| {
-            view.text.is_some() && view.selected == Some((file.into(), area))
+            view.shown.text.is_some() && view.shown.selected == Some((file.into(), area))
         });
         for select in [false, true] {
             cx.update_window(window, |_, window, cx| window.render_frame(cx))
                 .unwrap();
             if select {
                 view.update(cx, |view, cx| {
-                    let diff = view.text.as_ref().unwrap();
+                    let diff = view.shown.text.as_ref().unwrap();
                     let range = DiffLineRange::new(diff.file.clone(), side, 1, 1);
                     diff.state
                         .clone()
@@ -1531,7 +1563,7 @@ async fn hides_secret_values_until_they_are_revealed(cx: &mut TestAppContext) {
     };
     let diff = |cx: &mut TestAppContext| {
         cx.update(|cx| {
-            let text = view.read(cx).text.as_ref().unwrap();
+            let text = view.read(cx).shown.text.as_ref().unwrap();
             text.state.read(cx).files()[0]
                 .source_lines()
                 .map(|(_, line)| line.to_string())
@@ -1540,7 +1572,7 @@ async fn hides_secret_values_until_they_are_revealed(cx: &mut TestAppContext) {
     };
     let toggle = |cx: &mut TestAppContext, path: Option<&str>| {
         view.update(cx, |view, cx| {
-            view.revealed = path.map(PathBuf::from);
+            view.shown.revealed = path.map(PathBuf::from);
             view.sync_redaction(cx);
         });
     };
@@ -1548,7 +1580,7 @@ async fn hides_secret_values_until_they_are_revealed(cx: &mut TestAppContext) {
     wait(cx, &view, |view| view.changes().len() == 1);
 
     view.update(cx, |view, cx| view.step(1, cx));
-    wait(cx, &view, |view| view.text.is_some());
+    wait(cx, &view, |view| view.shown.text.is_some());
     frame(cx);
     assert!(!diff(cx).contains("secret"));
     toggle(cx, Some(".env"));
@@ -1557,7 +1589,7 @@ async fn hides_secret_values_until_they_are_revealed(cx: &mut TestAppContext) {
     // Editing needs the values shown, and hiding them again loses nothing.
     view.update(cx, |view, cx| view.set_editing(file.clone(), true, cx));
     frame(cx);
-    let editor = cx.update(|cx| view.read(cx).editors[&file].editor.clone());
+    let editor = cx.update(|cx| view.read(cx).edits.editors[&file].editor.clone());
     cx.update_window(window, |_, window, cx| {
         editor.update(cx, |state, cx| {
             state.replace_all("TOKEN=typed-secret\n", window, cx)
@@ -1570,7 +1602,7 @@ async fn hides_secret_values_until_they_are_revealed(cx: &mut TestAppContext) {
     assert!(view.update(cx, |view, cx| view.editor_view(cx).is_none()));
     assert!(!diff(cx).contains("secret"));
     view.update(cx, |view, cx| view.save_edit(file.clone(), false, cx));
-    wait(cx, &view, |view| view.text.is_some());
+    wait(cx, &view, |view| view.shown.text.is_some());
     let saved = std::fs::read_to_string(repo.join(".env")).unwrap();
     assert_eq!(saved, "TOKEN=typed-secret\n");
 
@@ -1579,7 +1611,7 @@ async fn hides_secret_values_until_they_are_revealed(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.show_page(Page::Files, cx));
     wait(cx, &view, |view| !view.files().is_empty());
     view.update(cx, |view, cx| view.choose_file(file.clone(), cx));
-    wait(cx, &view, |view| view.content.is_some());
+    wait(cx, &view, |view| view.shown.content.is_some());
     frame(cx);
     let shown = |cx: &mut TestAppContext| {
         cx.update(|cx| {
@@ -1646,7 +1678,15 @@ async fn counts_a_long_history_after_listing_it(cx: &mut TestAppContext) {
 
 /// Chooses for the first conflict of the file shown, as its buttons do.
 fn pick(cx: &mut TestAppContext, view: &Entity<RepoView>, choice: Option<DiffConflictResolution>) {
-    let state = cx.update(|cx| view.read(cx).conflict.as_ref().unwrap().state.clone());
+    let state = cx.update(|cx| {
+        view.read(cx)
+            .dialogs
+            .conflict
+            .as_ref()
+            .unwrap()
+            .state
+            .clone()
+    });
     state.update(cx, |state, cx| {
         let path = state.files()[0].path().clone();
         state.resolve_conflict(&path, 0, choice, cx);
@@ -1707,7 +1747,7 @@ async fn conflicted_view(
     let file = PathBuf::from(name);
     view.update(cx, |view, cx| view.select(file, Area::Unstaged, cx));
     wait(cx, &view, |view| {
-        view.versions.is_some() && view.content.is_some()
+        view.shown.versions.is_some() && view.shown.content.is_some()
     });
     (repo, view, window)
 }
@@ -1726,7 +1766,9 @@ async fn conflict_keeps_crlf_and_non_utf8_bytes(cx: &mut TestAppContext) {
     .await;
     pick(cx, &view, Some(DiffConflictResolution::Incoming));
     view.update(cx, |view, cx| view.resolve_file(cx));
-    wait(cx, &view, |view| !view.busy && view.conflict.is_none());
+    wait(cx, &view, |view| {
+        !view.busy && view.dialogs.conflict.is_none()
+    });
     assert_eq!(
         std::fs::read(repo.join("f.txt")).unwrap(),
         b"a\r\ntheirs\r\n.\r\n.\r\n.\r\n\xff\r\n"
@@ -1743,19 +1785,20 @@ async fn revealing_keeps_the_choices(cx: &mut TestAppContext) {
             .unwrap();
         cx.run_until_parked();
     };
-    let shown =
-        |cx: &mut TestAppContext| cx.update(|cx| view.read(cx).conflict.as_ref().unwrap().masked);
+    let shown = |cx: &mut TestAppContext| {
+        cx.update(|cx| view.read(cx).dialogs.conflict.as_ref().unwrap().masked)
+    };
     frame(cx);
     assert!(shown(cx).is_some());
     pick(cx, &view, Some(DiffConflictResolution::Current));
     view.update(cx, |view, cx| {
-        view.revealed = Some(".env".into());
+        view.shown.revealed = Some(".env".into());
         cx.notify();
     });
     frame(cx);
     assert!(shown(cx).is_none());
     cx.update(|cx| {
-        let choices = view.read(cx).conflict.as_ref().unwrap().choices(cx);
+        let choices = view.read(cx).dialogs.conflict.as_ref().unwrap().choices(cx);
         assert_eq!(choices, [Some(keel_git::Choice::Current)]);
     });
     remove_when_idle(cx, &repo);
@@ -1767,7 +1810,7 @@ async fn unclear_markers_show_no_conflict_view(cx: &mut TestAppContext) {
         conflicted_view(cx, "f.md", [b"base\n", b"Title\n=======\n", b"mine\n"]).await;
     cx.update(|cx| {
         let view = view.read(cx);
-        assert!(view.conflict.is_none());
+        assert!(view.dialogs.conflict.is_none());
         assert!(view.conflicted(&"f.md".into()));
     });
     remove_when_idle(cx, &repo);
@@ -1777,7 +1820,7 @@ async fn unclear_markers_show_no_conflict_view(cx: &mut TestAppContext) {
 fn open_three(cx: &mut TestAppContext, view: &Entity<RepoView>, window: gpui_kit::AnyWindowHandle) {
     view.update(cx, |view, cx| view.open_three(cx));
     wait(cx, view, |view| {
-        view.three_read.is_some() || view.three.is_some()
+        view.dialogs.three_read.is_some() || view.dialogs.three.is_some()
     });
     cx.update_window(window, |_, window, cx| window.render_frame(cx))
         .unwrap();
@@ -1817,9 +1860,11 @@ async fn merge_editor_saves_the_result_with_its_line_endings(cx: &mut TestAppCon
     accept(cx, &view, window, keel_git::Choice::Both);
     // The first press on close only warns.
     view.update(cx, |view, cx| assert!(view.close_three(cx)));
-    assert!(cx.update(|cx| view.read(cx).three.is_some()));
+    assert!(cx.update(|cx| view.read(cx).dialogs.three.is_some()));
     view.update(cx, |view, cx| view.three_save(cx));
-    wait(cx, &view, |view| !view.busy && view.conflict.is_none());
+    wait(cx, &view, |view| {
+        !view.busy && view.dialogs.conflict.is_none()
+    });
     assert_eq!(
         std::fs::read(repo.join("saved.txt")).unwrap(),
         b"\xef\xbb\xbfa\r\nmine\r\ntheirs\r\nz\r\n"
@@ -1848,8 +1893,11 @@ async fn merge_editor_asks_before_replacing_edits_and_keeps_newer_ones(cx: &mut 
     open_three(cx, &view, window);
     cx.update(|cx| {
         let view = view.read(cx);
-        assert!(matches!(view.confirm, Some(Confirm::MergeEditor(_))));
-        assert!(view.three.is_none());
+        assert!(matches!(
+            view.dialogs.confirm,
+            Some(Confirm::MergeEditor(_))
+        ));
+        assert!(view.dialogs.three.is_none());
     });
     view.update(cx, |view, cx| view.confirmed(cx));
     cx.update_window(window, |_, window, cx| window.render_frame(cx))
@@ -1860,13 +1908,13 @@ async fn merge_editor_asks_before_replacing_edits_and_keeps_newer_ones(cx: &mut 
     // Changed again while the editor is open: that wins.
     std::fs::write(repo.join("edited.txt"), b"newer\n").unwrap();
     view.update(cx, |view, cx| view.three_save(cx));
-    assert!(cx.update(|cx| view.read(cx).three.is_some()));
+    assert!(cx.update(|cx| view.read(cx).dialogs.three.is_some()));
     assert_eq!(std::fs::read(repo.join("edited.txt")).unwrap(), b"newer\n");
     view.update(cx, |view, cx| {
         view.close_three(cx);
         view.close_three(cx);
     });
-    assert!(cx.update(|cx| view.read(cx).three.is_none()));
+    assert!(cx.update(|cx| view.read(cx).dialogs.three.is_none()));
     remove_when_idle(cx, &repo);
 }
 
@@ -1874,19 +1922,19 @@ async fn merge_editor_asks_before_replacing_edits_and_keeps_newer_ones(cx: &mut 
 async fn merge_editor_opens_with_the_file_when_set_as_default(cx: &mut TestAppContext) {
     let (repo, view, window) =
         conflicted_view(cx, "auto.txt", [b"b\n", b"theirs\n", b"mine\n"]).await;
-    assert!(cx.update(|cx| view.read(cx).three_read.is_none()));
+    assert!(cx.update(|cx| view.read(cx).dialogs.three_read.is_none()));
     view.update(cx, |view, cx| {
-        view.merge_editor_default = true;
-        view.selected = None;
+        view.prefs.merge_editor_default = true;
+        view.shown.selected = None;
         view.select("auto.txt".into(), Area::Unstaged, cx);
     });
     wait(cx, &view, |view| {
-        view.three_read.is_some() || view.three.is_some()
+        view.dialogs.three_read.is_some() || view.dialogs.three.is_some()
     });
     cx.update_window(window, |_, window, cx| window.render_frame(cx))
         .unwrap();
     cx.run_until_parked();
-    assert!(cx.update(|cx| view.read(cx).three.is_some()));
+    assert!(cx.update(|cx| view.read(cx).dialogs.three.is_some()));
 
     // Closed stays closed, also across a refresh and a click on the same file.
     view.update(cx, |view, cx| {
@@ -1900,7 +1948,7 @@ async fn merge_editor_opens_with_the_file_when_set_as_default(cx: &mut TestAppCo
     }
     cx.update(|cx| {
         let view = view.read(cx);
-        assert!(view.three.is_none() && view.three_read.is_none());
+        assert!(view.dialogs.three.is_none() && view.dialogs.three_read.is_none());
     });
     remove_when_idle(cx, &repo);
 }
@@ -1944,7 +1992,7 @@ async fn a_refused_push_offers_to_pull_and_then_push(cx: &mut TestAppContext) {
     wait(cx, &view, |view| view.state.is_some());
     view.update(cx, |view, cx| view.push(false, cx));
     wait(cx, &view, |view| {
-        matches!(view.confirm, Some(Confirm::PullThenPush(_)))
+        matches!(view.dialogs.confirm, Some(Confirm::PullThenPush(_)))
     });
     view.update(cx, |view, cx| view.confirmed(cx));
     let ours = |cx: &mut TestAppContext| {

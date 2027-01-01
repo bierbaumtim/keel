@@ -118,7 +118,7 @@ impl RepoView {
                 self.button("delete-tag", t!("delete").into())
                     .icon(icon(Lucide::Trash))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.confirm = Some(Confirm::DeleteTag(delete.clone()));
+                        this.dialogs.confirm = Some(Confirm::DeleteTag(delete.clone()));
                         cx.notify();
                     }))
             }));

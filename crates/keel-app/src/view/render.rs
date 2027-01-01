@@ -338,20 +338,20 @@ impl Keel {
                 Btn::new(
                     "group",
                     click(cx, |this, _, cx| {
-                        this.grouped = !this.grouped;
+                        this.list.grouped = !this.list.grouped;
                         this.arrange(cx);
                     }),
                 )
                 .icon(icon(Lucide::Folder))
                 .text(t!("folders").to_string())
                 .tip(t!("group_by_folder").to_string())
-                .selected(self.grouped),
+                .selected(self.list.grouped),
             )
             .button(
                 Btn::new(
                     "attention",
                     click(cx, |this, _, cx| {
-                        this.attention = !this.attention;
+                        this.list.attention = !this.list.attention;
                         this.arrange(cx);
                     }),
                 )
@@ -359,12 +359,12 @@ impl Keel {
                 .text(t!("needs_attention").to_string())
                 .tip(t!("needs_attention_hint").to_string())
                 // A selected plain button hardly differs from the others.
-                .look(if self.attention {
+                .look(if self.list.attention {
                     Look::Primary
                 } else {
                     Look::Plain
                 })
-                .selected(self.attention),
+                .selected(self.list.attention),
             )
             .custom(
                 Some(MenuLine {
@@ -416,8 +416,8 @@ impl Keel {
                 Btn::new(
                     "switch",
                     click(cx, |this, window, cx| {
-                        if this.switching {
-                            this.switching = false;
+                        if this.switcher.open {
+                            this.switcher.open = false;
                             cx.notify();
                         } else {
                             this.open_switch(window, cx);
@@ -426,7 +426,7 @@ impl Keel {
                 )
                 .icon(icon(Lucide::GitBranch))
                 .text(t!("switch_branch").to_string())
-                .selected(self.switching)
+                .selected(self.switcher.open)
                 .disabled(!idle),
             )
             .custom_menu(lines, more);
@@ -462,7 +462,7 @@ impl Keel {
             });
         }
         bar.search(SearchField {
-            state: self.filter.clone(),
+            state: self.list.filter.clone(),
             icon: icon(Lucide::Search),
             label: t!("filter").to_string(),
         })
@@ -470,17 +470,17 @@ impl Keel {
 
     /// Which branch to switch to, shown once Switch branch is clicked.
     fn switch_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.switching {
+        if !self.switcher.open {
             return None;
         }
         let count = self.targets().len();
         let idle = self.running.is_none() && self.git().is_some() && count > 0;
-        let empty = self.branch.read(cx).value().trim().is_empty();
+        let empty = self.switcher.input.read(cx).value().trim().is_empty();
         let go = Btn::new(
             "switch-go",
             click(cx, |this, _, cx| {
-                let branch = this.branch.read(cx).value().trim().to_owned();
-                this.switching = false;
+                let branch = this.switcher.input.read(cx).value().trim().to_owned();
+                this.switcher.open = false;
                 this.run_checked(Action::Switch(branch), this.targets(), cx);
             }),
         )
@@ -494,7 +494,7 @@ impl Keel {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(div().w(px(260.)).child(Input::new(&self.branch)))
+                        .child(div().w(px(260.)).child(Input::new(&self.switcher.input)))
                         .child(go)
                         .child(
                             clickable("switch-close")
@@ -503,7 +503,7 @@ impl Keel {
                                 .tooltip(t!("cancel").to_string())
                                 .accessibility_label(t!("cancel").to_string())
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.switching = false;
+                                    this.switcher.open = false;
                                     cx.notify();
                                 })),
                         ),
@@ -515,12 +515,13 @@ impl Keel {
 
     /// Branches of any repository that match what is typed.
     fn suggestions(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let typed = self.branch.read(cx).value().to_lowercase();
+        let typed = self.switcher.input.read(cx).value().to_lowercase();
         if typed.is_empty() {
             return None;
         }
         let names: Vec<&String> = self
-            .branch_names
+            .switcher
+            .names
             .iter()
             .filter(|name| name.to_lowercase().contains(&typed))
             .collect();
@@ -539,7 +540,8 @@ impl Keel {
                         .label(name.clone())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let name = name.clone();
-                            this.branch
+                            this.switcher
+                                .input
                                 .update(cx, |input, cx| input.set_value(name, window, cx));
                             cx.notify();
                         }))
@@ -554,7 +556,7 @@ impl Keel {
                 .iter()
                 .all(|&index| self.rows.get(index).is_some_and(|row| row.checked));
         let column = |id: &'static str, label: String, column: Column, width: f32| {
-            let arrow = match self.sort {
+            let arrow = match self.list.sort {
                 (sorted, false) if sorted == column => " ▲",
                 (sorted, true) if sorted == column => " ▼",
                 _ => "",
@@ -564,8 +566,8 @@ impl Keel {
                 .cursor_pointer()
                 .child(format!("{label}{arrow}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let descending = this.sort.0 == column && !this.sort.1;
-                    this.sort = (column, descending);
+                    let descending = this.list.sort.0 == column && !this.list.sort.1;
+                    this.list.sort = (column, descending);
                     this.arrange(cx);
                 }))
         };
@@ -620,7 +622,8 @@ impl Keel {
     }
 
     pub(super) fn targets_visible(&self) -> Vec<usize> {
-        self.lines
+        self.list
+            .lines
             .iter()
             .filter_map(|line| match line {
                 Line::Repo(index) => Some(*index),
@@ -630,7 +633,7 @@ impl Keel {
     }
 
     fn line(&self, position: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(line) = self.lines.get(position) else {
+        let Some(line) = self.list.lines.get(position) else {
             return div().into_any_element();
         };
         let index = match line {
@@ -1114,15 +1117,15 @@ impl Keel {
                 .child(
                     uniform_list(
                         "repos",
-                        self.lines.len(),
+                        self.list.lines.len(),
                         cx.processor(|this, range: Range<usize>, _, cx| {
                             range
-                                .filter(|&position| position < this.lines.len())
+                                .filter(|&position| position < this.list.lines.len())
                                 .map(|position| this.line(position, cx))
                                 .collect()
                         }),
                     )
-                    .track_scroll(&self.overview_scroll)
+                    .track_scroll(&self.list.scroll)
                     .flex_1(),
                 )
                 .into_any_element()

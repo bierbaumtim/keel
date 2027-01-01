@@ -44,7 +44,7 @@ impl RepoView {
     /// The changed file on display.
     #[cfg(test)]
     pub(in crate::view) fn selection(&self) -> Option<std::path::PathBuf> {
-        self.selected.as_ref().map(|(path, _)| path.clone())
+        self.shown.selected.as_ref().map(|(path, _)| path.clone())
     }
 
     #[cfg(test)]
@@ -95,12 +95,12 @@ impl RepoView {
     /// The dialog to show; the one `escape` would close.
     pub(in crate::view) fn modal(&self) -> Option<RepoModal> {
         [
-            self.confirm.is_some().then_some(RepoModal::Confirm),
+            self.dialogs.confirm.is_some().then_some(RepoModal::Confirm),
             self.history.ask.is_some().then_some(RepoModal::Ask),
-            self.merge.is_some().then_some(RepoModal::Merge),
-            self.rebase.is_some().then_some(RepoModal::Rebase),
-            self.three.is_some().then_some(RepoModal::ThreeWay),
-            self.sparse.is_some().then_some(RepoModal::Sparse),
+            self.dialogs.merge.is_some().then_some(RepoModal::Merge),
+            self.dialogs.rebase.is_some().then_some(RepoModal::Rebase),
+            self.dialogs.three.is_some().then_some(RepoModal::ThreeWay),
+            self.dialogs.sparse.is_some().then_some(RepoModal::Sparse),
         ]
         .into_iter()
         .flatten()
@@ -125,24 +125,24 @@ impl RepoView {
     }
 
     pub(in crate::view) fn dialog_open(&self) -> bool {
-        self.confirm.is_some()
+        self.dialogs.confirm.is_some()
             || self.history.ask.is_some()
-            || self.merge.is_some()
-            || self.rebase.is_some()
-            || self.sparse.is_some()
-            || self.three.is_some()
+            || self.dialogs.merge.is_some()
+            || self.dialogs.rebase.is_some()
+            || self.dialogs.sparse.is_some()
+            || self.dialogs.three.is_some()
     }
 
     /// Closes what lies on top: a dialog, else the details on display.
     pub(in crate::view) fn escape(&mut self, cx: &mut Context<Self>) {
-        if self.confirm.take().is_some()
+        if self.dialogs.confirm.take().is_some()
             || self.close_three(cx)
             || self.history.ask.take().is_some()
-            || self.sparse.take().is_some()
+            || self.dialogs.sparse.take().is_some()
             || self.close_merge(cx).is_some()
-            || self.rebase.take().is_some()
+            || self.dialogs.rebase.take().is_some()
         {
-        } else if self.inspect.is_some() {
+        } else if self.dialogs.inspect.is_some() {
             self.close_inspect(cx);
         } else if self.history.opened.is_some() && self.history.page != Page::Stashes {
             self.close_opened(cx);
@@ -152,7 +152,7 @@ impl RepoView {
 
     /// Moves the selection of the list on the page.
     pub(in crate::view) fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        if self.dialog_open() || self.inspect.is_some() {
+        if self.dialog_open() || self.dialogs.inspect.is_some() {
             return;
         }
         match self.history.page {
@@ -166,7 +166,7 @@ impl RepoView {
                         _ => None,
                     })
                     .collect();
-                let current = self.selected.as_ref().and_then(|(path, area)| {
+                let current = self.shown.selected.as_ref().and_then(|(path, area)| {
                     files
                         .iter()
                         .position(|(_, of, file)| of == area && *file == path)
@@ -259,7 +259,7 @@ impl RepoView {
         if self.dialog_open() || self.history.page != Page::Changes {
             return;
         }
-        let Some((path, area)) = self.selected.clone() else {
+        let Some((path, area)) = self.shown.selected.clone() else {
             return;
         };
         let Some(change) = self.change(&path, area) else {

@@ -17,7 +17,7 @@ impl RepoView {
             // Git refuses unmerged branches; offer to insist.
             move |this, succeeded, _| {
                 if !succeeded && !force {
-                    this.confirm = Some(Confirm::DeleteBranch(again, true));
+                    this.dialogs.confirm = Some(Confirm::DeleteBranch(again, true));
                 }
             },
         );
@@ -161,7 +161,8 @@ impl RepoView {
                     Lucide::GitCompareArrows,
                     "Rebase",
                     click(cx, move |this, _, cx| {
-                        this.confirm = Some(Confirm::Rebase(base.clone(), base_name.clone()));
+                        this.dialogs.confirm =
+                            Some(Confirm::Rebase(base.clone(), base_name.clone()));
                         cx.notify();
                     }),
                 ));
@@ -203,7 +204,7 @@ impl RepoView {
             Lucide::Trash,
             t!("delete"),
             click(cx, move |this, _, cx| {
-                this.confirm = Some(Confirm::DeleteBranch(name.clone(), false));
+                this.dialogs.confirm = Some(Confirm::DeleteBranch(name.clone(), false));
                 cx.notify();
             }),
         ))
@@ -295,7 +296,7 @@ impl RepoView {
                 Lucide::Trash,
                 t!("delete"),
                 click(cx, move |this, _, cx| {
-                    this.confirm = Some(Confirm::RemoveRemote(removed.clone()));
+                    this.dialogs.confirm = Some(Confirm::RemoveRemote(removed.clone()));
                     cx.notify();
                 }),
             ))

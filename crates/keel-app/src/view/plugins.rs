@@ -248,7 +248,7 @@ impl Keel {
 
     fn start_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
         // Its secrets are being deleted: a run would write new ones.
-        if self.forgetting.contains(id) {
+        if self.host.forgetting.contains(id) {
             return;
         }
         // What the run before asked to save is not lost to this one.
@@ -288,7 +288,7 @@ impl Keel {
         loaded.hello = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(HELLO).await;
             this.update(cx, |this, cx| {
-                if let Some(loaded) = this.plugins.get_mut(&waited)
+                if let Some(loaded) = this.host.loaded.get_mut(&waited)
                     && loaded.name.is_empty()
                     && loaded.process.is_some()
                 {
@@ -297,13 +297,13 @@ impl Keel {
             })
             .ok();
         }));
-        self.plugins.insert(id.to_owned(), loaded);
+        self.host.loaded.insert(id.to_owned(), loaded);
         cx.notify();
     }
 
     fn stop_plugin(&mut self, id: &str, cx: &mut Context<Self>) {
         self.flush_save(id);
-        self.plugins.remove(id);
+        self.host.loaded.remove(id);
         self.set_menus(cx);
         cx.notify();
     }
@@ -370,7 +370,8 @@ impl Keel {
 
     /// What the plugins that run something say about it, for a question.
     pub(super) fn busy_messages(&self) -> Vec<String> {
-        self.plugins
+        self.host
+            .loaded
             .values()
             .filter(|loaded| loaded.busy > 0)
             .filter_map(|loaded| loaded.busy_message.clone())
@@ -379,7 +380,8 @@ impl Keel {
 
     /// The projects plugins run servers from, which a pull may change under them.
     pub(super) fn busy_plugin_paths(&self) -> Vec<PathBuf> {
-        self.plugins
+        self.host
+            .loaded
             .values()
             .flat_map(|loaded| loaded.busy_paths.iter().cloned())
             .collect()
@@ -387,13 +389,13 @@ impl Keel {
 
     /// The colour a page asked for.
     pub(super) fn plugin_tone(&self, id: &str, page: &str) -> Option<Tone> {
-        self.plugins.get(id)?.tone(page)
+        self.host.loaded.get(id)?.tone(page)
     }
 
     /// Fixed pages, and the sections with what the plugins list in them.
     pub(super) fn plugin_sidebar(&self) -> (Vec<(String, Tab)>, Vec<SidebarSection>) {
         let (mut plain, mut sections) = (Vec::new(), Vec::new());
-        let mut plugins: Vec<_> = self.plugins.iter().collect();
+        let mut plugins: Vec<_> = self.host.loaded.iter().collect();
         plugins.sort_by_key(|(id, _)| *id);
         for (id, loaded) in plugins {
             let tab = |page: &str| Tab::Plugin {
@@ -450,7 +452,7 @@ impl Keel {
     }
 
     pub(super) fn plugin_value(&self, id: &str, setting: &str) -> Value {
-        let loaded = self.plugins.get(id);
+        let loaded = self.host.loaded.get(id);
         let value = loaded.and_then(|loaded| loaded.content.settings.get(setting));
         value.cloned().unwrap_or_default()
     }
@@ -464,7 +466,7 @@ impl Keel {
         value: Value,
         cx: &mut Context<Self>,
     ) {
-        if let Some(loaded) = self.plugins.get_mut(id) {
+        if let Some(loaded) = self.host.loaded.get_mut(id) {
             loaded
                 .content
                 .settings
@@ -479,7 +481,8 @@ impl Keel {
 
     /// How many things plugins keep running, which quitting has to stop first.
     pub(super) fn busy_plugins(&self) -> usize {
-        self.plugins
+        self.host
+            .loaded
             .values()
             .map(|loaded| loaded.busy as usize)
             .sum()
@@ -487,11 +490,11 @@ impl Keel {
 
     /// Also waits for them to be gone, for quitting.
     pub(super) fn stop_plugins_now(&mut self) {
-        let ids: Vec<String> = self.plugins.keys().cloned().collect();
+        let ids: Vec<String> = self.host.loaded.keys().cloned().collect();
         for id in ids {
             self.flush_save(&id);
         }
-        for loaded in self.plugins.values_mut() {
+        for loaded in self.host.loaded.values_mut() {
             if let Some(process) = &mut loaded.process {
                 process.stop_now();
             }
@@ -504,7 +507,7 @@ impl Keel {
 
     /// Writes what the plugin asked to save and has not been written yet.
     fn flush_save(&mut self, id: &str) {
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         loaded.saver = None;
@@ -521,13 +524,13 @@ impl Keel {
     }
 
     fn plugin_name(&self, id: &str) -> String {
-        let loaded = self.plugins.get(id);
+        let loaded = self.host.loaded.get(id);
         loaded.map_or_else(|| id.to_owned(), |loaded| loaded.display_name(id))
     }
 
     /// Ends a run that cannot go on, and says why.
     fn fail(&mut self, id: &str, reason: String, cx: &mut Context<Self>) {
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         loaded.halt();
@@ -544,7 +547,7 @@ impl Keel {
 
     /// A plugin that does not read what is sent is stopped, not waited for.
     fn plugin_send(&mut self, id: &str, message: ToPlugin, cx: &mut Context<Self>) {
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         let Some(process) = &loaded.process else {
@@ -559,7 +562,8 @@ impl Keel {
     /// What the running plugins work on: the plugin's id and name with each task.
     pub(super) fn plugin_tasks(&self) -> Vec<(String, String, PluginTask)> {
         let mut running: Vec<_> = self
-            .plugins
+            .host
+            .loaded
             .iter()
             .filter(|(_, loaded)| loaded.process.is_some())
             .collect();
@@ -575,7 +579,11 @@ impl Keel {
     }
 
     pub(super) fn cancel_task(&mut self, plugin: &str, id: &str, cx: &mut Context<Self>) {
-        let tasks = self.plugins.get(plugin).map(|loaded| loaded.tasks.list());
+        let tasks = self
+            .host
+            .loaded
+            .get(plugin)
+            .map(|loaded| loaded.tasks.list());
         if tasks.is_some_and(|tasks| tasks.iter().any(|t| t.id == id && t.cancellable)) {
             self.plugin_send(plugin, ToPlugin::CancelTask { id: id.into() }, cx);
         }
@@ -583,9 +591,9 @@ impl Keel {
 
     /// Tells the running plugins of the language Keel is shown in now.
     pub(super) fn plugin_language(&mut self, language: &str, cx: &mut Context<Self>) {
-        let ids: Vec<String> = self.plugins.keys().cloned().collect();
+        let ids: Vec<String> = self.host.loaded.keys().cloned().collect();
         for id in ids {
-            if let Some(loaded) = self.plugins.get_mut(&id) {
+            if let Some(loaded) = self.host.loaded.get_mut(&id) {
                 // Also before the first: it may be on its way in the old one.
                 loaded.may_register = loaded.may_register.saturating_add(1);
             }
@@ -600,7 +608,7 @@ impl Keel {
     /// label (with the plugin's name if the setting asks for it).
     pub(super) fn plugin_sides(&self) -> Vec<(String, Page, String)> {
         let named = self.config.overview_plugin_label == Some(true);
-        let mut plugins: Vec<_> = self.plugins.iter().collect();
+        let mut plugins: Vec<_> = self.host.loaded.iter().collect();
         plugins.sort_by_key(|(id, _)| *id);
         plugins
             .into_iter()
@@ -622,14 +630,15 @@ impl Keel {
     }
 
     pub(super) fn plugin_title(&self, id: &str, page: &str) -> String {
-        let loaded = self.plugins.get(id);
+        let loaded = self.host.loaded.get(id);
         let title = loaded.and_then(|loaded| loaded.titles().find(|(found, _)| *found == page));
         title.map_or_else(|| page.to_owned(), |(_, title)| title.to_owned())
     }
 
     /// Each page of each running plugin, for the command center.
     pub(super) fn plugin_pages(&self) -> Vec<(String, Tab)> {
-        self.plugins
+        self.host
+            .loaded
             .iter()
             .flat_map(|(id, loaded)| {
                 loaded.titles().map(move |(page, title)| {
@@ -645,7 +654,8 @@ impl Keel {
 
     /// Title, plugin and command of each command of a running plugin.
     pub(super) fn plugin_commands(&self) -> Vec<(String, String, String)> {
-        self.plugins
+        self.host
+            .loaded
             .iter()
             .filter(|(_, loaded)| loaded.process.is_some())
             .flat_map(|(id, loaded)| {

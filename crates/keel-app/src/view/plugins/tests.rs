@@ -153,7 +153,7 @@ async fn survives_a_hostile_plugin_and_gives_up_on_it(cx: &mut TestAppContext) {
     });
     // A flood is read in slices, with a pause between them that is a timer.
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
-    while view.read_with(cx, |keel, _| keel.plugins["h"].process.is_some()) {
+    while view.read_with(cx, |keel, _| keel.host.loaded["h"].process.is_some()) {
         assert!(
             std::time::Instant::now() < deadline,
             "Keel is still listening"
@@ -163,7 +163,7 @@ async fn survives_a_hostile_plugin_and_gives_up_on_it(cx: &mut TestAppContext) {
         std::thread::sleep(Duration::from_millis(1));
     }
     view.read_with(cx, |keel, _| {
-        let loaded = &keel.plugins["h"];
+        let loaded = &keel.host.loaded["h"];
         let broken: String = rust_i18n::t!("plugin_broken").into();
         assert_eq!(loaded.error.as_deref(), Some(&*broken));
         assert_eq!(loaded.pages.len(), 50);
@@ -206,7 +206,7 @@ fn find<'a>(node: &'a Node, id: &str) -> Option<&'a Node> {
 
 /// A property of an element on a page, or in the dialog.
 fn property(keel: &Keel, cx: &gpui_kit::App, surface: &str, id: &str, name: &str) -> Option<Value> {
-    let loaded = keel.plugins.get("demo")?;
+    let loaded = keel.host.loaded.get("demo")?;
     let shown = if surface == DIALOG {
         &loaded.dialog.as_ref()?.surface
     } else {
@@ -275,7 +275,7 @@ async fn runs_a_plugin_with_a_page_a_dialog_and_stored_data(cx: &mut TestAppCont
     let used =
         |cx: &mut TestAppContext, surface: &str, node: &str, name: &'static str, value: Value| {
             view.update(cx, |keel, cx| {
-                let loaded = &keel.plugins["demo"];
+                let loaded = &keel.host.loaded["demo"];
                 let shown = if surface == DIALOG {
                     &loaded.dialog.as_ref().unwrap().surface
                 } else {
@@ -288,7 +288,7 @@ async fn runs_a_plugin_with_a_page_a_dialog_and_stored_data(cx: &mut TestAppCont
             });
             cx.run_until_parked();
         };
-    let open_dialog = |keel: &Keel| keel.plugins["demo"].dialog.is_some();
+    let open_dialog = |keel: &Keel| keel.host.loaded["demo"].dialog.is_some();
 
     used(cx, "notes", "add", "on_click", Value::Null);
     wait(cx, &view, open_dialog);
@@ -296,7 +296,7 @@ async fn runs_a_plugin_with_a_page_a_dialog_and_stored_data(cx: &mut TestAppCont
     // Confirmed without a name: it stays and says why.
     view.update(cx, |keel, cx| keel.confirm_plugin_dialog("demo", cx));
     wait(cx, &view, |keel| {
-        keel.plugins["demo"]
+        keel.host.loaded["demo"]
             .dialog
             .as_ref()
             .is_some_and(|d| !d.waiting)
@@ -396,14 +396,14 @@ async fn runs_a_plugin_with_a_page_a_dialog_and_stored_data(cx: &mut TestAppCont
     // Every builder of the SDK names what Keel knows.
     choose(cx, "gallery", true);
     wait(cx, &view, |keel| {
-        let surface = keel.plugins["demo"].surfaces.get("gallery");
+        let surface = keel.host.loaded["demo"].surfaces.get("gallery");
         surface.is_some()
     });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let gallery = loop {
         cx.run_until_parked();
         let tree = view.read_with(cx, |keel, cx| {
-            keel.plugins["demo"].surfaces["gallery"]
+            keel.host.loaded["demo"].surfaces["gallery"]
                 .0
                 .read(cx)
                 .tree()
@@ -428,7 +428,10 @@ async fn runs_a_plugin_with_a_page_a_dialog_and_stored_data(cx: &mut TestAppCont
     loop {
         cx.run_until_parked();
         let open = view.read_with(cx, |keel, cx| {
-            let tree = keel.plugins["demo"].surfaces["gallery"].0.read(cx).tree();
+            let tree = keel.host.loaded["demo"].surfaces["gallery"]
+                .0
+                .read(cx)
+                .tree();
             let item = find(tree?, "accordion")?.children.first()?;
             item.props.get("open").cloned()
         });
@@ -539,7 +542,7 @@ async fn refuses_another_major_version_and_reports_what_is_wrong(cx: &mut TestAp
     saved.save(&config).unwrap();
     let (_, view) = open(cx, config).await;
     let error = |keel: &Keel, id: &str| {
-        let loaded = keel.plugins.get(id);
+        let loaded = keel.host.loaded.get(id);
         loaded.and_then(|l| l.error.clone()).unwrap_or_default()
     };
     wait(cx, &view, |keel| {
@@ -549,7 +552,7 @@ async fn refuses_another_major_version_and_reports_what_is_wrong(cx: &mut TestAp
             && !error(keel, "missing").is_empty()
     });
     view.read_with(cx, |keel, _| {
-        assert!(keel.plugins["newer"].process.is_none());
+        assert!(keel.host.loaded["newer"].process.is_none());
         assert!(keel.plugin_commands().is_empty());
     });
     view.update(cx, |keel, _| keel.stop_plugins_now());
@@ -964,7 +967,9 @@ async fn fed(cx: &mut TestAppContext, name: &str) -> (std::path::PathBuf, Entity
     std::fs::create_dir_all(&root).unwrap();
     let (_, view) = open(cx, root.join("config.toml")).await;
     view.update(cx, |keel, _| {
-        keel.plugins.insert("x".into(), super::Loaded::default());
+        keel.host
+            .loaded
+            .insert("x".into(), super::Loaded::default());
     });
     (root, view)
 }
@@ -1052,7 +1057,7 @@ async fn only_the_answer_ends_the_wait_for_ok(cx: &mut TestAppContext) {
             },
         };
         let waits = |keel: &Keel| {
-            let dialog = keel.plugins["x"].dialog.as_ref().unwrap();
+            let dialog = keel.host.loaded["x"].dialog.as_ref().unwrap();
             dialog.waiting || dialog.busy
         };
         keel.plugin_message("x", shown(false), cx);
@@ -1073,9 +1078,9 @@ async fn only_the_answer_ends_the_wait_for_ok(cx: &mut TestAppContext) {
         keel.plugin_message("x", answered(), cx);
         assert!(waits(keel), "it says it is busy");
         keel.plugin_message("x", FromPlugin::CloseDialog { id: "b".into() }, cx);
-        assert!(keel.plugins["x"].dialog.is_some());
+        assert!(keel.host.loaded["x"].dialog.is_some());
         keel.plugin_message("x", FromPlugin::CloseDialog { id: "a".into() }, cx);
-        assert!(keel.plugins["x"].dialog.is_none());
+        assert!(keel.host.loaded["x"].dialog.is_none());
     });
     remove_when_idle(cx, &root);
 }
@@ -1088,10 +1093,12 @@ async fn forgets_the_surface_of_a_closed_page(cx: &mut TestAppContext) {
     let (window, view) = open(cx, root.join("config.toml")).await;
     cx.update_window(window, |_, window, cx| {
         view.update(cx, |keel, cx| {
-            keel.plugins.insert("x".into(), super::Loaded::default());
+            keel.host
+                .loaded
+                .insert("x".into(), super::Loaded::default());
             for page in ["p", "side"] {
                 let surface = Keel::new_surface("x", page, cx);
-                let loaded = keel.plugins.get_mut("x").unwrap();
+                let loaded = keel.host.loaded.get_mut("x").unwrap();
                 loaded.surfaces.insert(page.into(), surface);
             }
             keel.tabs.push(Tab::Plugin {
@@ -1099,7 +1106,7 @@ async fn forgets_the_surface_of_a_closed_page(cx: &mut TestAppContext) {
                 page: "p".into(),
             });
             keel.close_tab(keel.tabs.len() - 1, window, cx);
-            let left: Vec<_> = keel.plugins["x"].surfaces.keys().collect();
+            let left: Vec<_> = keel.host.loaded["x"].surfaces.keys().collect();
             assert_eq!(left, ["side"]);
         })
     })
@@ -1127,7 +1134,7 @@ async fn takes_one_more_register_after_a_change_of_language(cx: &mut TestAppCont
 /// Gives `x` a process that only keeps what is sent to it.
 fn listen(keel: &mut Keel) -> std::sync::mpsc::Receiver<ToPlugin> {
     let (process, sent) = crate::plugin::Process::to_channel();
-    keel.plugins.get_mut("x").unwrap().process = Some(process);
+    keel.host.loaded.get_mut("x").unwrap().process = Some(process);
     sent
 }
 
@@ -1203,7 +1210,7 @@ async fn asks_again_for_a_tree_whose_patch_does_not_fit(cx: &mut TestAppContext)
         keel.plugin_message("x", register, cx);
         let sent = listen(keel);
         let surface = Keel::new_surface("x", "p", cx);
-        let loaded = keel.plugins.get_mut("x").unwrap();
+        let loaded = keel.host.loaded.get_mut("x").unwrap();
         loaded.surfaces.insert("p".into(), surface);
         for _ in 0..2 {
             let patch = FromPlugin::Patch {
@@ -1218,7 +1225,7 @@ async fn asks_again_for_a_tree_whose_patch_does_not_fit(cx: &mut TestAppContext)
         }
         let asked: Vec<_> = sent.try_iter().collect();
         assert_eq!(asked, [ToPlugin::Show { page: "p".into() }]);
-        assert!(keel.plugins["x"].error.is_none());
+        assert!(keel.host.loaded["x"].error.is_none());
         sent
     });
     // The patch that came too soon is made up for.
@@ -1282,7 +1289,9 @@ async fn shows_running_tasks_in_the_status_bar(cx: &mut TestAppContext) {
         .unwrap()
     };
     let sent = view.update(cx, |keel, cx| {
-        keel.plugins.insert("x".into(), super::Loaded::default());
+        keel.host
+            .loaded
+            .insert("x".into(), super::Loaded::default());
         let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
         keel.plugin_message("x", register, cx);
         listen(keel)
@@ -1356,7 +1365,9 @@ async fn keeps_secrets_and_deletes_them_with_the_plugin(cx: &mut TestAppContext)
             secrets: Vec::new(),
             source: None,
         });
-        keel.plugins.insert("x".into(), super::Loaded::default());
+        keel.host
+            .loaded
+            .insert("x".into(), super::Loaded::default());
         let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
         keel.plugin_message("x", register, cx);
         let sent = listen(keel);
@@ -1454,7 +1465,7 @@ async fn cuts_lists_that_are_too_long(cx: &mut TestAppContext) {
             *of = sections;
         }
         keel.plugin_message("x", register, cx);
-        assert_eq!(keel.plugins["x"].pages.len(), MAX_LISTED);
+        assert_eq!(keel.host.loaded["x"].pages.len(), MAX_LISTED);
         let mut content = Content::default();
         for section in ["a", "b"] {
             let entries = (0..MAX_LISTED * 3 / 5)
@@ -1512,7 +1523,9 @@ async fn removing_waits_for_the_keychain_and_keeps_the_plugin_stopped(cx: &mut T
             secrets: vec!["old".into()],
             source: None,
         });
-        keel.plugins.insert("x".into(), super::Loaded::default());
+        keel.host
+            .loaded
+            .insert("x".into(), super::Loaded::default());
         let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
         keel.plugin_message("x", register, cx);
         listen(keel);
@@ -1536,7 +1549,9 @@ async fn removing_waits_for_the_keychain_and_keeps_the_plugin_stopped(cx: &mut T
         keel.setup = setup;
     });
     view.update(cx, |keel, cx| {
-        keel.plugins.insert("x".into(), super::Loaded::default());
+        keel.host
+            .loaded
+            .insert("x".into(), super::Loaded::default());
         let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
         keel.plugin_message("x", register, cx);
         listen(keel);
@@ -1544,7 +1559,7 @@ async fn removing_waits_for_the_keychain_and_keeps_the_plugin_stopped(cx: &mut T
     });
     remove(cx, &|keel, cx| {
         keel.start_plugin("x", cx);
-        assert!(!keel.plugins.contains_key("x"), "it is being removed");
+        assert!(!keel.host.loaded.contains_key("x"), "it is being removed");
     });
     view.read_with(cx, |keel, _| assert!(keel.config.plugins.is_empty()));
     assert!(vault.entries.lock().unwrap().is_empty());
@@ -1568,7 +1583,7 @@ async fn writes_no_secret_whose_name_cannot_be_saved(cx: &mut TestAppContext) {
         // A folder cannot be written as a file.
         keel.config_path = Some(root.clone());
         let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        keel.plugins.get_mut("x").unwrap().name = "X".into();
+        keel.host.loaded.get_mut("x").unwrap().name = "X".into();
         keel.plugin_message("x", register, cx);
         let sent = listen(keel);
         ask(keel, 1, SecretOp::Set, "token", cx);
@@ -1618,7 +1633,9 @@ async fn writes_the_secrets_asked_for_before_a_stop(cx: &mut TestAppContext) {
         ask(keel, 2, SecretOp::Set, "two", cx);
         keel.stop_plugin("x", cx);
         // The next run counts its requests from the start again.
-        keel.plugins.insert("x".into(), super::Loaded::default());
+        keel.host
+            .loaded
+            .insert("x".into(), super::Loaded::default());
         let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
         keel.plugin_message("x", register, cx);
         listen(keel)
@@ -1695,7 +1712,7 @@ async fn says_what_it_leaves_out(cx: &mut TestAppContext) {
             keel.plugin_message("x", notify, cx);
         }
         assert_eq!(refused(&sent), ["notify"]);
-        keel.plugins.get_mut("x").unwrap().picking = true;
+        keel.host.loaded.get_mut("x").unwrap().picking = true;
         keel.plugin_message("x", FromPlugin::PickFolder { id: "f".into() }, cx);
         assert_eq!(refused(&sent), ["pick_folder"]);
     });
@@ -1745,9 +1762,9 @@ async fn a_broken_plugin_keeps_nothing_open(cx: &mut TestAppContext) {
             tree: serde_json::from_value(json!({"id": "r", "kind": "div"})).unwrap(),
         };
         keel.plugin_message("x", dialog, cx);
-        assert!(keel.plugins["x"].dialog.is_some());
+        assert!(keel.host.loaded["x"].dialog.is_some());
         keel.plugin_output("x", Output::Broken, cx);
-        assert!(keel.plugins["x"].dialog.is_none());
+        assert!(keel.host.loaded["x"].dialog.is_none());
         assert_eq!(keel.busy_plugins(), 0);
     });
     remove_when_idle(cx, &root);
@@ -1763,7 +1780,9 @@ async fn keeps_a_long_task_list_on_the_screen(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| window.render_frame(cx))
         .unwrap();
     view.update(cx, |keel, cx| {
-        keel.plugins.insert("x".into(), super::Loaded::default());
+        keel.host
+            .loaded
+            .insert("x".into(), super::Loaded::default());
         let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
         keel.plugin_message("x", register, cx);
         // Only what a running plugin works on is listed.
@@ -1806,7 +1825,7 @@ async fn draws_25_sidebar_pages_of_a_plugin_and_opens_the_others(cx: &mut TestAp
         let (pages, _) = keel.plugin_sidebar();
         assert_eq!(pages.len() + listed(keel).len(), 25);
         // The others are reached from the plugin's own page.
-        assert!(keel.plugins["x"].has_page("e29"));
+        assert!(keel.host.loaded["x"].has_page("e29"));
         assert_eq!(keel.plugin_pages().len(), 31);
         assert_eq!(refused(&sent), ["sidebar"]);
     });
@@ -1889,7 +1908,7 @@ async fn a_folded_section_takes_no_room_in_the_sidebar(cx: &mut TestAppContext) 
     view.update(cx, |keel, cx| {
         let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
         keel.plugin_message("x", register, cx);
-        keel.plugins.get_mut("x").unwrap().sections =
+        keel.host.loaded.get_mut("x").unwrap().sections =
             vec![Section::new("s", "S").collapsible(), Section::new("t", "T")];
         let content = |section: &str, entries: usize, collapsed: bool| {
             let entries = (0..entries)
@@ -1958,7 +1977,8 @@ async fn sets_a_value_only_on_the_surface_named(cx: &mut TestAppContext) {
                 .0
                 .update(cx, |surface, cx| surface.set_tree(tree.unwrap(), cx))
                 .unwrap();
-            keel.plugins
+            keel.host
+                .loaded
                 .get_mut("x")
                 .unwrap()
                 .surfaces
@@ -1971,7 +1991,7 @@ async fn sets_a_value_only_on_the_surface_named(cx: &mut TestAppContext) {
         };
         keel.plugin_message("x", message, cx);
         let pending = |page: &str| {
-            let shown = &keel.plugins["x"].surfaces[page].0;
+            let shown = &keel.host.loaded["x"].surfaces[page].0;
             shown.read(cx).pending("name").cloned()
         };
         assert_eq!((pending("a"), pending("b")), (Some("".into()), None));
@@ -1985,7 +2005,7 @@ async fn refuses_a_0_1_plugin(cx: &mut TestAppContext) {
     view.update(cx, |keel, cx| {
         let old = r#"{"type":"register","protocol":"0.1","name":"Old"}"#;
         keel.plugin_message("x", serde_json::from_str(old).unwrap(), cx);
-        let error = keel.plugins["x"].error.clone().unwrap_or_default();
+        let error = keel.host.loaded["x"].error.clone().unwrap_or_default();
         assert!(error.contains("0.1") && error.contains(VERSION), "{error}");
         assert!(keel.plugin_pages().is_empty());
     });
@@ -2002,14 +2022,14 @@ async fn limits_what_a_plugin_can_flood_or_take(cx: &mut TestAppContext) {
         let taken = Command::new("c", "C").shortcut("secondary-c");
         let register = registering(Vec::new(), Vec::new(), Vec::new(), vec![taken.clone()]);
         keel.plugin_message("x", register, cx);
-        assert_eq!(keel.plugins["x"].commands[0].shortcut, None);
+        assert_eq!(keel.host.loaded["x"].commands[0].shortcut, None);
         let free = Command::new("d", "D").shortcut("secondary-shift-u");
         let content = Content {
             commands: Some(vec![taken, free]),
             ..Content::default()
         };
         keel.plugin_message("x", FromPlugin::Update(content), cx);
-        let keys: Vec<_> = keel.plugins["x"]
+        let keys: Vec<_> = keel.host.loaded["x"]
             .all_commands()
             .map(|command| command.shortcut.as_deref())
             .collect();
@@ -2046,12 +2066,12 @@ async fn does_not_stack_pickers_or_openings(cx: &mut TestAppContext) {
         let pages = vec![Page::new("p", "P")];
         let register = registering(pages, Vec::new(), Vec::new(), Vec::new());
         keel.plugin_message("x", register, cx);
-        keel.plugin_opens.clear();
+        keel.host.opens.clear();
         for _ in 0..2 {
             let page = FromPlugin::OpenPage { page: "p".into() };
             keel.plugin_message("x", page, cx);
         }
-        assert_eq!(keel.plugin_opens.len(), 1);
+        assert_eq!(keel.host.opens.len(), 1);
         keel.plugin_message("x", pick(), cx);
         keel.plugin_message("x", pick(), cx);
     });
@@ -2086,10 +2106,14 @@ async fn an_overview_side_is_chosen_by_plugin_and_falls_back_to_git(cx: &mut Tes
             Vec::new(),
         );
         keel.plugin_message("x", register, cx);
-        assert_eq!(keel.plugins["x"].settings.len(), 1);
+        assert_eq!(keel.host.loaded["x"].settings.len(), 1);
         keel.plugin_setting("x", "a", "w".into(), cx);
         assert_eq!(keel.plugin_value("x", "a"), "w");
-        let ids: Vec<&str> = keel.plugins["x"].overview.iter().map(|s| &*s.id).collect();
+        let ids: Vec<&str> = keel.host.loaded["x"]
+            .overview
+            .iter()
+            .map(|s| &*s.id)
+            .collect();
         assert_eq!(ids, ["side"]);
 
         let sides = vec![("x".to_owned(), Page::new("side", "Side"), "Side".to_owned())];
@@ -2125,7 +2149,7 @@ async fn a_newer_version_takes_the_place_of_the_old_one(cx: &mut TestAppContext)
     };
     saved.save(&config).unwrap();
     let (_, view) = open(cx, config.clone()).await;
-    wait(cx, &view, |keel| keel.plugins.contains_key("dotnet"));
+    wait(cx, &view, |keel| keel.host.loaded.contains_key("dotnet"));
     for tag in ["plugin/dotnet/v1.0.0", "plugin/dotnet/v1.1.0"] {
         let source = PluginSource {
             url: "u".into(),
@@ -2134,9 +2158,9 @@ async fn a_newer_version_takes_the_place_of_the_old_one(cx: &mut TestAppContext)
         };
         let program = root.join(tag).join("keel-dotnet");
         view.update(cx, |keel, cx| {
-            keel.plugin_updates.insert("dotnet".into(), tag.into());
+            keel.host.updates.insert("dotnet".into(), tag.into());
             keel.add_built_plugin(program.clone(), source.clone(), cx);
-            assert!(keel.plugin_updates.is_empty());
+            assert!(keel.host.updates.is_empty());
         });
         let now = Config::load(&config).unwrap().plugins;
         assert_eq!(

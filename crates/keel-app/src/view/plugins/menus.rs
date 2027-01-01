@@ -39,7 +39,7 @@ pub(in crate::view) fn bind(cx: &mut Context<Keel>) {
     let keel = cx.weak_entity();
     App::on_action(cx, move |_: &ShowSettings, cx| {
         let _ = keel.update(cx, |this, cx| {
-            this.plugin_opens.push(Tab::Settings);
+            this.host.opens.push(Tab::Settings);
             cx.notify();
         });
     });
@@ -50,7 +50,7 @@ pub(in crate::view) fn bind(cx: &mut Context<Keel>) {
                 return;
             }
             if choice.page {
-                this.plugin_opens.push(Tab::Plugin {
+                this.host.opens.push(Tab::Plugin {
                     plugin: choice.plugin.clone(),
                     page: choice.id.clone(),
                 });
@@ -126,7 +126,7 @@ impl Keel {
         self.quit_asked
             || self.confirm.is_some()
             || self.clone.is_some()
-            || self.plugin_install.is_some()
+            || self.host.install.is_some()
             || self.asking()
             || self.palette.is_some()
             || self
@@ -136,7 +136,7 @@ impl Keel {
 
     /// The command a key press stands for.
     pub(in crate::view) fn plugin_shortcut(&self, pressed: &Keystroke) -> Option<(String, String)> {
-        let running = self.plugins.iter().filter(|(_, l)| l.process.is_some());
+        let running = self.host.loaded.iter().filter(|(_, l)| l.process.is_some());
         running
             .flat_map(|(id, loaded)| loaded.all_commands().map(move |item| (id, item)))
             .find(|(_, item)| {
@@ -152,7 +152,8 @@ impl Keel {
     pub(in crate::view) fn set_menus(&mut self, cx: &mut Context<Self>) {
         let menus = || {
             let plugins: Vec<MenuItem> = self
-                .plugins
+                .host
+                .loaded
                 .iter()
                 .filter(|(_, l)| {
                     l.process.is_some()

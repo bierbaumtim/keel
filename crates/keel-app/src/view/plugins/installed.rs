@@ -41,7 +41,7 @@ impl Keel {
         entry.program = program;
         entry.source = Some(source);
         let enabled = entry.enabled;
-        self.plugin_updates.remove(id);
+        self.host.updates.remove(id);
         self.save();
         if enabled {
             self.start_plugin(id, cx);
@@ -187,7 +187,7 @@ impl Keel {
         let mut items: Vec<SettingItem> = entries
             .iter()
             .map(|entry| {
-                let status = match self.plugins.get(&entry.id) {
+                let status = match self.host.loaded.get(&entry.id) {
                     Some(Loaded {
                         error: Some(error), ..
                     }) => error.clone(),
@@ -197,7 +197,7 @@ impl Keel {
                     Some(_) => t!("plugin_starting").into(),
                     None => t!("plugin_stopped").into(),
                 };
-                Self::plugin_item(entry, status, self.plugin_updates.get(&entry.id), cx)
+                Self::plugin_item(entry, status, self.host.updates.get(&entry.id), cx)
             })
             .collect();
         let keel = cx.weak_entity();

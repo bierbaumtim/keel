@@ -108,7 +108,7 @@ impl RepoView {
             .button("drop", t!("delete").into())
             .icon(icon(Lucide::Trash))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.confirm = Some(Confirm::DropStash(dropped.clone()));
+                this.dialogs.confirm = Some(Confirm::DropStash(dropped.clone()));
                 cx.notify();
             }));
         let line = format!("{} · {}", stash.selector, age(stash.time));

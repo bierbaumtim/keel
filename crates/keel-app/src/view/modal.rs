@@ -113,9 +113,7 @@ impl Keel {
         [
             self.palette.is_some().then_some(Modal::Palette),
             self.clone.is_some().then_some(Modal::Clone),
-            self.plugin_install
-                .is_some()
-                .then_some(Modal::PluginInstall),
+            self.host.install.is_some().then_some(Modal::PluginInstall),
             self.cleanup.is_some().then_some(Modal::Cleanup),
             self.stash.is_some().then_some(Modal::Stash),
             repo,

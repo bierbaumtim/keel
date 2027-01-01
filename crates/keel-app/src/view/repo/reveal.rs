@@ -26,13 +26,14 @@ pub(super) fn diff_files(patch: &[u8], masked: Option<Rule>) -> Result<Vec<DiffF
 impl RepoView {
     /// The file the viewer is showing.
     fn viewed_path(&self) -> Option<PathBuf> {
-        if self.merge.is_some() {
+        if self.dialogs.merge.is_some() {
             return self.merge_path();
         }
-        self.inspect
+        self.dialogs
+            .inspect
             .as_ref()
             .map(|inspect| inspect.path.clone())
-            .or_else(|| self.selected.as_ref().map(|(path, _)| path.clone()))
+            .or_else(|| self.shown.selected.as_ref().map(|(path, _)| path.clone()))
             .or_else(|| self.history.shown_path())
             .or_else(|| self.file.clone())
     }
@@ -41,12 +42,12 @@ impl RepoView {
     /// old path of a renamed file.
     fn rule(&self, patch: Option<&[u8]>) -> Option<Rule> {
         let path = self.viewed_path();
-        path.and_then(|path| redact::rule(&path, &self.redact))
-            .or_else(|| redact::patch_rule(patch?, &self.redact))
+        path.and_then(|path| redact::rule(&path, &self.prefs.redact))
+            .or_else(|| redact::patch_rule(patch?, &self.prefs.redact))
     }
 
     fn is_revealed(&self, path: &Path) -> bool {
-        self.revealed.as_deref() == Some(path)
+        self.shown.revealed.as_deref() == Some(path)
     }
 
     /// How what is shown has to be masked now.
@@ -59,12 +60,12 @@ impl RepoView {
 
     /// The same for the diff or file already on screen.
     pub(super) fn hidden(&self) -> Option<Rule> {
-        self.masked(self.text.as_ref().map(|text| text.patch.as_slice()))
+        self.masked(self.shown.text.as_ref().map(|text| text.patch.as_slice()))
     }
 
     /// The same for the file chosen in the explorer.
     pub(super) fn hidden_file(&self, path: &Path) -> Option<Rule> {
-        redact::rule(path, &self.redact).filter(|_| !self.is_revealed(path))
+        redact::rule(path, &self.prefs.redact).filter(|_| !self.is_revealed(path))
     }
 
     /// Both versions of a file that can be rendered, unless values are hidden.
@@ -73,7 +74,7 @@ impl RepoView {
         masked: Option<Rule>,
         cx: &mut Context<Self>,
     ) -> Option<preview::Preview> {
-        match &self.content {
+        match &self.shown.content {
             Some(Content::Text(_, Some(Rendered::Markdown(sides)))) if masked.is_none() => {
                 Some(preview::Preview::new(sides, cx))
             }
@@ -84,12 +85,13 @@ impl RepoView {
     /// Ends revealing once another file is shown, and brings the diff on screen
     /// in line with it.
     pub(super) fn sync_redaction(&mut self, cx: &mut Context<Self>) {
-        if self.revealed.is_some() && self.revealed != self.viewed_path() {
-            self.revealed = None;
+        if self.shown.revealed.is_some() && self.shown.revealed != self.viewed_path() {
+            self.shown.revealed = None;
         }
         self.sync_conflict_redaction(cx);
         let masked = self.hidden();
         let Some(patch) = self
+            .shown
             .text
             .as_ref()
             .filter(|text| text.masked != masked)
@@ -99,7 +101,7 @@ impl RepoView {
         };
         let preview = self.preview(masked, cx);
         // It was parsed before, and masking changes no line.
-        if let (Some(text), Ok(files)) = (&mut self.text, diff_files(&patch, masked)) {
+        if let (Some(text), Ok(files)) = (&mut self.shown.text, diff_files(&patch, masked)) {
             text.state
                 .update(cx, |state, cx| state.set_files(files, cx));
             text.masked = masked;
@@ -109,12 +111,12 @@ impl RepoView {
 
     /// The button that shows the hidden values, on files that have any.
     pub(super) fn reveal_toggle(&self, cx: &Context<Self>) -> Option<Button> {
-        self.rule(self.text.as_ref().map(|text| text.patch.as_slice()))?;
+        self.rule(self.shown.text.as_ref().map(|text| text.patch.as_slice()))?;
         let path = self.viewed_path()?;
         let on = self.is_revealed(&path);
         let button = toggle("reveal", Lucide::Eye, t!("reveal_values").into(), on);
         Some(button.xsmall().on_click(cx.listener(move |this, _, _, cx| {
-            this.revealed = (!on).then(|| path.clone());
+            this.shown.revealed = (!on).then(|| path.clone());
             this.sync_redaction(cx);
             cx.notify();
         })))

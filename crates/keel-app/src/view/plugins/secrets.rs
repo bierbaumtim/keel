@@ -52,7 +52,7 @@ impl Keel {
             value,
         } = asked;
         let value = value.map(|value| value.0).unwrap_or_default();
-        let (Some(setup), Some(loaded)) = (&self.setup, self.plugins.get(id)) else {
+        let (Some(setup), Some(loaded)) = (&self.setup, self.host.loaded.get(id)) else {
             return;
         };
         let secrets = setup.secrets.clone();
@@ -76,9 +76,9 @@ impl Keel {
         }
         let plugin = id.to_owned();
         if op == SecretOp::Set {
-            self.writing.push((plugin.clone(), key.clone()));
+            self.host.writing.push((plugin.clone(), key.clone()));
         }
-        let Some(loaded) = self.plugins.get_mut(id) else {
+        let Some(loaded) = self.host.loaded.get_mut(id) else {
             return;
         };
         loaded.asking += 1;
@@ -102,7 +102,7 @@ impl Keel {
         work_off(secrets, cx);
         // Kept by Keel, not by the run: what a plugin asked for is finished
         // also when it is stopped, and answers come in the order asked.
-        let before = self.answering.remove(&plugin);
+        let before = self.host.answering.remove(&plugin);
         let answering = cx.spawn(async move |this, cx| {
             if let Some(before) = before {
                 before.await;
@@ -113,18 +113,19 @@ impl Keel {
             this.update(cx, |this, cx| {
                 if op == SecretOp::Set {
                     let written = this
+                        .host
                         .writing
                         .iter()
                         .position(|(p, k)| *p == plugin && *k == key);
                     if let Some(at) = written {
-                        this.writing.swap_remove(at);
+                        this.host.writing.swap_remove(at);
                     }
                 }
                 if op == SecretOp::Delete && result.is_ok() {
                     this.drop_secret_name(&plugin, &key);
                 }
                 // A later run counts its requests from the start: not for it.
-                let asked = this.plugins.get_mut(&plugin);
+                let asked = this.host.loaded.get_mut(&plugin);
                 if let Some(loaded) = asked.filter(|loaded| Rc::ptr_eq(&loaded.run, &run)) {
                     loaded.asking -= 1;
                     this.answer_secret(&plugin, request, result, cx);
@@ -132,7 +133,7 @@ impl Keel {
             })
             .ok();
         });
-        self.answering.insert(id.to_owned(), answering);
+        self.host.answering.insert(id.to_owned(), answering);
     }
 
     fn answer_secret(&mut self, id: &str, request: u64, result: Answer, cx: &mut Context<Self>) {
@@ -174,7 +175,7 @@ impl Keel {
 
     fn drop_secret_name(&mut self, id: &str, key: &str) {
         // A write of it is still on its way and needs the name.
-        if self.writing.iter().any(|(p, k)| p == id && k == key) {
+        if self.host.writing.iter().any(|(p, k)| p == id && k == key) {
             return;
         }
         if let Some(entry) = self.config.plugins.iter_mut().find(|p| p.id == id) {
@@ -197,7 +198,7 @@ impl Keel {
         cx: &mut Context<Self>,
         done: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
     ) {
-        if self.forgetting.contains(id) {
+        if self.host.forgetting.contains(id) {
             return;
         }
         let Some(setup) = &self.setup else {
@@ -211,7 +212,7 @@ impl Keel {
         };
         let secrets = setup.secrets.clone();
         let id = id.to_owned();
-        self.forgetting.insert(id.clone());
+        self.host.forgetting.insert(id.clone());
         self.stop_plugin(&id, cx);
         // After what is queued, whose names are all recorded already.
         let keys = self.secret_names(&id);
@@ -223,7 +224,7 @@ impl Keel {
                 return;
             };
             this.update(cx, |this, cx| {
-                this.forgetting.remove(&id);
+                this.host.forgetting.remove(&id);
                 match forgotten {
                     // Without names there is no secret to be left behind.
                     Err(error) if !keys.is_empty() => {

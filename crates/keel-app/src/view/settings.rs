@@ -471,7 +471,8 @@ impl Keel {
         cx: &mut Context<Self>,
     ) -> Vec<SettingPage> {
         let mut ids: Vec<String> = self
-            .plugins
+            .host
+            .loaded
             .iter()
             .filter(|(_, loaded)| loaded.has_settings())
             .map(|(id, _)| id.clone())
@@ -480,7 +481,7 @@ impl Keel {
         let mut pages = Vec::new();
         for id in ids {
             let (name, settings) = {
-                let Some(loaded) = self.plugins.get(&id) else {
+                let Some(loaded) = self.host.loaded.get(&id) else {
                     continue;
                 };
                 (loaded.display_name(&id), loaded.settings().to_vec())
@@ -554,7 +555,7 @@ impl Keel {
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
         let key = (id.to_owned(), setting.id.clone());
-        if let Some((input, _)) = self.plugin_inputs.get(&key) {
+        if let Some((input, _)) = self.host.inputs.get(&key) {
             return input.clone();
         }
         let value = self.plugin_value(id, &setting.id);
@@ -576,7 +577,7 @@ impl Keel {
                 }
             },
         );
-        self.plugin_inputs.insert(key, (input.clone(), changed));
+        self.host.inputs.insert(key, (input.clone(), changed));
         input
     }
 }

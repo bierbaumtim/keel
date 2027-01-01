@@ -399,10 +399,10 @@ impl RepoView {
             return self.close_inspect(cx);
         }
         // A blame or file history is closed; what it covered is kept.
-        if let Some(inspect) = self.inspect.take() {
-            self.content = None;
-            self.text = None;
-            self.selected = inspect.back.or(self.selected.take());
+        if let Some(inspect) = self.dialogs.inspect.take() {
+            self.shown.content = None;
+            self.shown.text = None;
+            self.shown.selected = inspect.back.or(self.shown.selected.take());
         }
         let mut left = Kept::default();
         self.swap_kept(&mut left);
@@ -412,7 +412,7 @@ impl RepoView {
             self.swap_kept(&mut kept);
         }
         // Drops an answer still on its way for the page that was left.
-        self.content_generation += 1;
+        self.shown.generation += 1;
         self.resume_page(cx);
         self.refresh(cx);
         if page == Page::Tags && self.history.hosted.is_none() {
@@ -424,7 +424,7 @@ impl RepoView {
     /// Picks up what a page was doing before its state was set aside.
     pub(super) fn resume_page(&mut self, cx: &mut Context<Self>) {
         // The diff may have been switched between split and unified since.
-        self.set_split(self.split, cx);
+        self.set_split(self.shown.split, cx);
         // Commits and stashes are read once, so ask again for what never came.
         // Changes and files are read again by the refresh.
         if let Some(opened) = &self.history.opened {
@@ -432,7 +432,7 @@ impl RepoView {
                 let (oid, title) = (opened.oid.clone(), opened.title.clone());
                 self.open_commit(oid, title, cx);
             } else if let Some(index) = opened.file
-                && self.content.is_none()
+                && self.shown.content.is_none()
             {
                 self.open_file(index, cx);
             }
@@ -442,25 +442,25 @@ impl RepoView {
     pub(super) fn swap_kept(&mut self, kept: &mut Kept) {
         swap(&mut self.scroll, &mut kept.scroll);
         swap(&mut self.history.opened, &mut kept.opened);
-        swap(&mut self.selected, &mut kept.selected);
+        swap(&mut self.shown.selected, &mut kept.selected);
         swap(&mut self.file, &mut kept.file);
         swap(&mut self.file_view, &mut kept.file_view);
-        swap(&mut self.content, &mut kept.content);
-        swap(&mut self.versions, &mut kept.versions);
-        swap(&mut self.text, &mut kept.text);
-        swap(&mut self.hex_rows, &mut kept.hex_rows);
-        swap(&mut self.zoom, &mut kept.zoom);
-        swap(&mut self.svg_as_text, &mut kept.svg_as_text);
+        swap(&mut self.shown.content, &mut kept.content);
+        swap(&mut self.shown.versions, &mut kept.versions);
+        swap(&mut self.shown.text, &mut kept.text);
+        swap(&mut self.shown.hex_rows, &mut kept.hex_rows);
+        swap(&mut self.shown.zoom, &mut kept.zoom);
+        swap(&mut self.shown.svg_as_text, &mut kept.svg_as_text);
     }
 
     /// Hides the details of the commit or stash on display.
     pub(super) fn close_opened(&mut self, cx: &mut Context<Self>) {
         self.history.opened = None;
         self.history.folded = false;
-        self.selected = None;
-        self.content = None;
-        self.text = None;
-        self.content_generation += 1;
+        self.shown.selected = None;
+        self.shown.content = None;
+        self.shown.text = None;
+        self.shown.generation += 1;
         cx.notify();
     }
 
@@ -522,9 +522,9 @@ impl RepoView {
             file: None,
             loading: true,
         });
-        self.content = None;
-        self.text = None;
-        self.content_generation += 1;
+        self.shown.content = None;
+        self.shown.text = None;
+        self.shown.generation += 1;
         let (git, repo) = (self.git.clone(), self.path.clone());
         let wanted = oid.clone();
         background(
@@ -585,10 +585,10 @@ impl RepoView {
         };
         if opened.file != Some(index) {
             opened.file = Some(index);
-            self.svg_as_text = false;
-            self.zoom = None;
-            self.content = None;
-            self.text = None;
+            self.shown.svg_as_text = false;
+            self.shown.zoom = None;
+            self.shown.content = None;
+            self.shown.text = None;
         }
         self.load(change, source, cx);
     }
@@ -867,7 +867,7 @@ impl RepoView {
                                     }),
                                 CommitAction::Merge => this.open_merge(oid, subject, cx),
                                 CommitAction::Rebase => {
-                                    this.confirm = Some(Confirm::Rebase(oid, subject));
+                                    this.dialogs.confirm = Some(Confirm::Rebase(oid, subject));
                                     cx.notify();
                                 }
                                 CommitAction::Interactive => this.open_rebase(oid, cx),
@@ -895,7 +895,7 @@ impl RepoView {
                                 subject: subject.clone(),
                             };
                             let _ = view.update(cx, |this, cx| {
-                                this.confirm = Some(confirm);
+                                this.dialogs.confirm = Some(confirm);
                                 cx.notify();
                             });
                         })
