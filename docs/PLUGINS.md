@@ -38,26 +38,57 @@ Nur `keel-app` hängt weiterhin von UI-Crates ab. Das private Repo hängt vom SD
 
 ## 3. Handshake und Kompatibilität
 
-Die Protokollversion ist unabhängig von der Version von `gpui-kit`. Keel beginnt, das Plugin meldet sich mit dem, was es beiträgt, und Keel übergibt die gespeicherten Daten. Meldet sich ein Plugin nicht binnen 10 Sekunden, wird es beendet.
+Die Protokollversion ist unabhängig von der Version von `gpui-kit`. Keel beginnt, das Plugin meldet mit `register`, was es hat, und Keel übergibt die gespeicherten Daten. Meldet sich ein Plugin nicht binnen 10 Sekunden, wird es beendet.
 
 ```json
-{"type":"hello","protocol":"0.1","language":"de"}
-{"type":"register","protocol":"0.1","name":"Demo","commands":[],"pages":[{"id":"notes","title":"Notes"}]}
+{"type":"hello","protocol":"0.2","language":"de"}
+{"type":"register","protocol":"0.2","name":"Demo","version":"1.0.0","sections":[{"id":"net","title":"Server","collapsible":true}],"pages":[{"id":"notes","title":"Notes"}],"overview":[],"settings":[],"commands":[]}
 {"type":"ready","data":null}
+{"type":"update","sections":{"net":{"entries":[{"id":"s:api","title":"Api","tone":"good","detail":":5000"}]}}}
 ```
+
+`register` beschreibt nur das Gerüst: Abschnitte der Seitenleiste, feste Seiten, Seiten der Übersicht, Einstellungsfelder und Befehle, die es immer gibt. Es gilt **einmal**; weitere werden ignoriert, ebenso alles davor. Die einzige Ausnahme: Nach `language` sendet das Plugin `register` und den Inhalt erneut.
+
+Was sich ändert, kommt mit `update`: je Abschnitt seine Einträge und ob er eingeklappt ist, Markierungen fester Seiten (`marks`), Werte der Einstellungen und vom Inhalt abhängige Befehle. Ein Schlüssel ersetzt den bisherigen Stand dieses Schlüssels, fehlende bleiben. Keel übernimmt höchstens alle 100 ms, der neueste Stand gewinnt. Ein nicht angemeldeter Abschnitt wird abgelehnt (`rejected`).
 
 | Fall | Verhalten |
 |---|---|
-| Plugin älter, gleiche Hauptversion | funktioniert |
-| Plugin neuer, gleiche Hauptversion | unbekannte Eigenschaften werden ignoriert, unbekannte Komponenten als Platzhalter gezeigt |
-| Andere Hauptversion | Plugin wird nicht geladen, Keel nennt den Grund |
+| Hauptversion 0: gleiche Nebenversion | funktioniert |
+| Hauptversion 0: andere Nebenversion | Plugin wird nicht geladen, Keel nennt den Grund |
+| Ab 1.0: Plugin älter, gleiche Hauptversion | funktioniert |
+| Ab 1.0: Plugin neuer, gleiche Hauptversion | unbekannte Eigenschaften und Nachrichten werden ignoriert, unbekannte Komponenten als Platzhalter gezeigt |
+| Ab 1.0: andere Hauptversion | Plugin wird nicht geladen |
 
 Regeln:
 
-1. Innerhalb einer Hauptversion kommen nur optionale Felder hinzu. Unbekannte Werte haben einen Rückfallwert.
+1. Ab 1.0 kommen innerhalb einer Hauptversion nur optionale Felder hinzu. Unbekannte Werte haben einen Rückfallwert.
 2. Der Generator vergleicht sein Ergebnis mit dem eingecheckten Stand und bricht ab, wenn eine Eigenschaft fehlt oder ihren Typ ändert.
-3. Dann wird entschieden: die alte Eigenschaft in Keel auf die neue Methode abbilden, oder die Hauptversion erhöhen.
-4. Tests spielen gespeicherte Nachrichten älterer Versionen gegen das aktuelle Keel ab und prüfen, dass es jede genannte Komponente und Eigenschaft noch gibt.
+3. Dann wird entschieden: die alte Eigenschaft in Keel auf die neue Methode abbilden, oder die Version erhöhen.
+4. Tests spielen gespeicherte Nachrichten veröffentlichter, noch unterstützter Versionen gegen das aktuelle Keel ab und prüfen, dass es jede genannte Komponente und Eigenschaft noch gibt.
+
+### Ablehnungen im SDK
+
+`Plugin::rejected(what, reason, cx)` bekommt jede Ablehnung, z. B. um sie zu protokollieren. Ohne eigene Methode schreibt das SDK sie nach stderr, das Keel nur zeigt, wenn das Plugin endet.
+
+### Listen und Bäume
+
+Von `items` (auch je Ebene eines Baums) zeigt Keel höchstens 10.000 und meldet mit `rejected`, wenn es kürzt. Kommen neue `items`, bleiben die Auswahl und die geöffneten Ordner erhalten: Keel erkennt sie am `key`. Ändert das Plugin selbst `expanded` eines Ordners, gilt das.
+
+### Seitenleiste
+
+Von jedem Plugin zeigt die Seitenleiste höchstens 25 Seiten: erst die festen `pages`, dann die Einträge der Abschnitte. Ein gefalteter Abschnitt verbraucht davon nichts, und die Überschriften bleiben. Die übrigen gibt es weiterhin; das Plugin führt sie auf einer eigenen Seite oder im Overview auf und öffnet sie mit `open_page`.
+
+### Lange Texte
+
+Von einem Titel, einer Detailzeile (Aufgaben, Seitenleiste, Übersicht) oder einem Hinweis (`notify`) zeigt Keel die ersten 1.000 Zeichen und meldet das mit `rejected`. Eine Aufgabe mit längerer `id` lehnt es ab.
+
+### Geheimnisse
+
+Ein Plugin fragt mit `secret { request, op, key, value }` (`get`, `set`, `delete`; im SDK `Context::secret_get`, `secret_set`, `secret_delete`) und bekommt genau eine Antwort `secret_result`. Mehrere auf einmal liest `secret { request, op: "get_many", keys }` (`Context::secret_get_many`, höchstens 100 Schlüssel); die Antwort nennt in `values` die gefundenen. Was angefragt ist, führt Keel auch dann zu Ende, wenn das Plugin gestoppt oder Keel beendet wird. Keel legt unter einer zufälligen ID je Plugin ab, die nur Keel kennt: Ein Plugin kann die Einträge eines anderen nicht benennen. Ein Schlüssel hat 1 bis 128 Zeichen aus Buchstaben, Ziffern, `-`, `_` und `.`, ein Wert höchstens 2560 Byte in UTF-16, ein Plugin höchstens 100 Einträge.
+
+Beim Entfernen eines Plugins löscht Keel seine Geheimnisse; geht das nicht, bleibt es abgeschaltet in der Liste. Eine neuere Version aus derselben Quelle behält sie, ein anderes Programm mit nur demselben Dateinamen nicht.
+
+**Kein Schutz** vor anderen Programmen desselben Nutzers: Sie können den Schlüsselbund lesen, auch andere Plugins an Keel vorbei, denn es gibt keine Sandbox.
 
 ### Datenablage
 
@@ -77,6 +108,24 @@ v_flex()
     .child(label(&self.status))
     .child(button("deploy").label("Deploy").on_click(Msg::Deploy))
 ```
+
+### Stand eines Baums
+
+Jede `view` und jeder `patch` trägt eine `version`, die je Oberfläche zählt. Ein Ereignis nennt die Version, in der es geschah; das SDK findet damit den Handler von damals (die letzten 8 Bäume) und trifft so das angeklickte Element, auch wenn die Liste sich inzwischen geändert hat.
+
+Passt ein `patch` nicht zum Baum in Keel, fordert Keel die Seite mit `show` neu an (höchstens einmal pro Sekunde). Wird ein Tab geschlossen, sendet Keel `hide`; bis zum nächsten `show` wird die Seite nicht gezeichnet.
+
+### Werte von Feldern
+
+Ein Feld beginnt mit dem `value` des Baums. Danach hält Keel, was der Nutzer eingibt; ein neues `value` ändert nichts. Das Plugin setzt oder leert ein Feld ausdrücklich mit `set_value { surface, node, value }` (`Context::set_value`); `surface` ist die Seite, die Übersichtsseite oder `dialog`. Nur dort ändert sich das Feld.
+
+### Lange Arbeit
+
+`task { id, title, detail, progress, cancellable }` trägt eine Arbeit in Keels Liste ein; dieselbe ID aktualisiert sie, `task_done` nimmt sie heraus (`Context::task`, `task_done`). Keel zeigt in der Statuszeile die Zahl der laufenden Aufgaben, ein Klick die Liste; der Knopf einer abbrechbaren sendet `cancel_task` (`Plugin::cancel_task`). Höchstens 10 sind je Plugin offen. Je Plugin zählt eine Fortschrittsmeldung alle 100 ms; das SDK taktet selbst, der letzte Stand kommt immer an, Beginn und Ende gehen sofort durch. Endet ein Plugin, verschwinden seine Aufgaben.
+
+### Sprache und Ablehnungen
+
+Ändert der Nutzer Keels Sprache, sendet Keel `language`; das SDK ruft `Plugin::language` auf und meldet alles erneut. Tut Keel etwas nicht, was das Plugin verlangt, sendet es `rejected { what, reason }` (englisch, für Autoren; das SDK schreibt es nach stderr): `open_url`, `copy`, `open_page`, `open_repo`, `update` und `style`.
 
 ### Makro
 
@@ -133,7 +182,7 @@ Das Plugin hängt eine Nachricht an ein Element. Die Nachricht bleibt im Plugin:
 
 Bei `on_ok` und `on_cancel` eines Dialogs heißt `true`: schließen. GPUI braucht die Antwort sofort im UI-Thread. Auf das Plugin zu warten, würde Keel einfrieren.
 
-- **OK:** Keel gibt immer `false` zurück, sendet das Ereignis und zeigt einen Spinner. Das Plugin prüft und antwortet mit `close_dialog` oder einer Fehlermeldung.
+- **OK:** Keel gibt immer `false` zurück, sendet das Ereignis und zeigt einen Spinner. Das Plugin prüft und antwortet mit `close_dialog` oder, wenn der Dialog bleibt, mit `dialog_answered`; beides macht das SDK. Jeder Dialog hat eine ID (`Dialog::new("id", ..)`), die Antworten und Ereignisse einem Dialog zuordnet. `Dialog::busy(true)` zeigt den Spinner weiter.
 - **Abbrechen und Escape:** schließen immer sofort in Keel, auch wenn das Plugin hängt.
 
 Andere Handler mit Rückgabewert lässt der Generator aus.
@@ -152,6 +201,8 @@ Tabelle, Eingabefeld, Auswahlliste, Liste und Dialog kann der Generator nicht er
 | Code beim Zeichnen (Tabellenzellen, eigene Tooltips) | Inhalt wird vorab mitgeschickt |
 | Sehr lange Listen | später: Keel fragt nur die sichtbaren Zeilen ab |
 | Eigenes Zeichnen (`canvas`) | nicht unterstützt |
+| Tiefe eines Baums | höchstens 60 Ebenen; sonst zeigt Keel statt der Seite den Grund |
+| Größe eines Baums | höchstens 10 000 Elemente; sonst ebenso |
 
 Code-Editor oder Commit-Graph eines Plugins sind damit nicht sinnvoll umsetzbar.
 
@@ -164,7 +215,7 @@ Code-Editor oder Commit-Graph eines Plugins sind damit nicht sinnvoll umsetzbar.
 ## 7. Regeln aus dem Projekt
 
 - Ein Plugin startet nur durch eine ausdrückliche Handlung des Nutzers: Er trägt es ein oder aktiviert es.
-- Keel speichert keine Zugangsdaten. Braucht ein Plugin Zugangsdaten, nutzt es vorhandene Anmeldungen oder den Schlüsselbund des Systems. Das ist die einzige Ausnahme von der Ablage an einem Ort. Passwortfelder sind maskiert, ihr Inhalt wird nie protokolliert.
+- Keel speichert Zugangsdaten nur für Plugins und nur im Schlüsselbund des Systems, je Plugin getrennt (Abschnitt „Geheimnisse“). Vorhandene Anmeldungen gehen vor. Das ist die einzige Ausnahme von der Ablage an einem Ort. Passwortfelder sind maskiert, ihr Inhalt wird nie protokolliert.
 - Texte aus Plugins stehen nicht in `app.yml`. Keels eigene neue Texte (Platzhalter, Ablehnungsgrund) stehen dort mit `en` und `de`.
 
 ## 8. Phasen
@@ -178,14 +229,14 @@ Code-Editor oder Commit-Graph eines Plugins sind damit nicht sinnvoll umsetzbar.
 
 ## 9. Stand der Umsetzung
 
-Protokollversion 0.1, die erste veröffentlichte. Vor der Veröffentlichung hießen die Stände 1.0 bis 1.2.
+Protokollversion 0.2. 0.1 war die erste veröffentlichte; Plugins dafür müssen neu gebaut werden. Vor der Veröffentlichung hießen die Stände 1.0 bis 1.2.
 
 ### Menüs, Tasten, Ziehen
 
 | Funktion | Plugin | Verhalten in Keel |
 |---|---|---|
-| Menüleiste | ergibt sich aus Seiten und Befehlen | Menü „Plugins“ mit einem Untermenü je Plugin; unter Windows in der Titelleiste |
-| Tastenkürzel | `Item::new(..).shortcut("secondary-shift-u")` | gilt in Keels Fenster; braucht Cmd oder Strg; was Keel oder ein Eingabefeld schon belegt, wird nicht vergeben und beim Anmelden gemeldet |
+| Menüleiste | ergibt sich aus Seiten, Einträgen und Befehlen | Menü „Plugins“ mit einem Untermenü je Plugin; unter Windows in der Titelleiste |
+| Tastenkürzel | `Command::new(..).shortcut("secondary-shift-u")` | gilt in Keels Fenster; braucht Cmd oder Strg; was Keel oder ein Eingabefeld schon belegt, wird nicht vergeben und beim Anmelden gemeldet |
 | Kontextmenü | `.menu(Einträge, Msg)` an Box, Text, Tabelle | bei Tabellen mit dem Schlüssel der Zeile |
 | Ziehen und Ablegen | `.draggable(Schlüssel)`, `.on_drop(Msg)` | nur innerhalb desselben Plugins |
 | Dateien von außen | `.on_drop_files(Msg)` | Keel fügt sie dann nicht als Repository hinzu |
@@ -193,15 +244,15 @@ Protokollversion 0.1, die erste veröffentlichte. Vor der Veröffentlichung hie�
 
 ### Seitenleiste: Abschnitte falten
 
-`Item::section_collapsed(bool)` an den Seiten eines Abschnitts zeigt in Keel einen Pfeil am Abschnittskopf. Ein Klick sendet `section { section, collapsed }`; das Plugin merkt sich den Zustand (`Plugin::section`) und meldet ihn beim nächsten `register`. Gilt ein Abschnitt in mehreren Plugins, entscheidet die erste Seite mit Angabe, und die Nachricht geht an alle Plugins, die ihn falten können.
+Ein Abschnitt mit `collapsible` hat in Keel einen Pfeil am Kopf. Ein Klick sendet `section { section, collapsed }`; das Plugin merkt sich den Zustand (`Plugin::section`) und meldet ihn in `Plugin::content`. Abschnitte gehören je einem Plugin.
 
 ### Übersicht: Seiten eines Plugins
 
-`Plugin::overview()` (im `register` das Feld `overview`) liefert Einträge, die Keel neben Git im Umschalter der Übersicht zeigt. `title` ist die Beschriftung, `detail` eine kurze Zahl dahinter. Gezeichnet wird wie eine Seite (`show`, `view(id)`, Ereignisse); die ID darf keine ID einer Seite sein, sonst verwirft Keel den Eintrag. Ohne laufendes Plugin zeigt die Übersicht Git; die Wahl bleibt gespeichert (eine für alle Plugins, `overview_side` in der Konfiguration). Die Einstellung „Plugin im Umschalter der Übersicht nennen“ stellt „Plugin: Titel“ voran; Standard ist nur der Titel.
+`Plugin::overview()` (im `register` das Feld `overview`) liefert Seiten, die Keel neben Git im Umschalter der Übersicht zeigt. `title` ist die Beschriftung; eine kurze Zahl dahinter kommt als `marks` mit `update`. Gezeichnet wird wie eine Seite (`show`, `view(id)`, Ereignisse); die ID darf keine ID einer Seite sein, sonst verwirft Keel den Eintrag. Ohne laufendes Plugin zeigt die Übersicht Git; die Wahl bleibt gespeichert (eine für alle Plugins, `overview_side` in der Konfiguration). Die Einstellung „Plugin im Umschalter der Übersicht nennen“ stellt „Plugin: Titel“ voran; Standard ist nur der Titel.
 
 ### Einstellungen eines Plugins
 
-`Plugin::settings()` (im `register` das Feld `settings`) beschreibt Einstellungen als `Setting::text`, `number` oder `flag` mit aktuellem Wert. Keel zeigt sie als eigene Seite unter dem Namen des Plugins in den Einstellungen; eine Änderung kommt als `setting { id, value }` (`Plugin::setting`). Das Plugin behält den Wert (`save`). Ein Plugin hat keinen eigenen Einstellungsdialog.
+`Plugin::settings()` (im `register` das Feld `settings`) beschreibt Einstellungen als `Field::text`, `number` oder `flag`; die aktuellen Werte stehen in `Plugin::content`. Keel zeigt sie als eigene Seite unter dem Namen des Plugins in den Einstellungen; eine Änderung kommt als `setting { id, value }` (`Plugin::setting`). Das Plugin behält den Wert (`save`). Ein Plugin hat keinen eigenen Einstellungsdialog.
 
 ### Leisten und Schachtelung
 
@@ -229,7 +280,7 @@ Das Programm `keel-dotnet` (Crate `keel-dotnet`, `src/main.rs`) ersetzt das eing
 
 | Ergänzung | Zweck |
 |---|---|
-| `Item.tone`, `detail`, `section`, `action` | Seiten in der Seitenleiste mit Farbpunkt, Kurztext (Port), Abschnitt und Knopf (Start/Stopp); der Punkt steht auch im Tab |
+| `Entry` mit `tone`, `detail`, `action` in einem `Section` | Einträge in der Seitenleiste mit Farbpunkt, Kurztext (Port), Abschnitt und Knopf (Start/Stopp); der Punkt steht auch im Tab |
 | `log` mit `spans` (`colored_log`) | farbige Konsole |
 | `open_url`, `copy`, `pick_folder` / `folder` | Browser, Zwischenablage, Ordnerauswahl. `open_url` nur `http(s)`, höchstens einmal pro Sekunde |
 | `busy { count, paths }` | Das Plugin meldet, was läuft. Keel fragt vor dem Beenden und gibt dem Plugin bis zu 30 Sekunden, und es warnt vor Pull und Wechsel unter einem laufenden Server |

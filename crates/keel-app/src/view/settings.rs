@@ -10,6 +10,7 @@ use gpui_kit::component::setting::{
 };
 use gpui_kit::component::v_flex;
 use gpui_kit::*;
+use keel_plugin_protocol::FieldKind;
 use rust_i18n::t;
 
 use super::Keel;
@@ -366,6 +367,7 @@ impl Keel {
                     // Their texts are in the language left.
                     keel.fields.clear();
                     keel.choices.clear();
+                    keel.plugin_language(&value, cx);
                     keel.save();
                     cx.notify();
                 })
@@ -469,7 +471,8 @@ impl Keel {
         cx: &mut Context<Self>,
     ) -> Vec<SettingPage> {
         let mut ids: Vec<String> = self
-            .plugins
+            .host
+            .loaded
             .iter()
             .filter(|(_, loaded)| loaded.has_settings())
             .map(|(id, _)| id.clone())
@@ -478,7 +481,7 @@ impl Keel {
         let mut pages = Vec::new();
         for id in ids {
             let (name, settings) = {
-                let Some(loaded) = self.plugins.get(&id) else {
+                let Some(loaded) = self.host.loaded.get(&id) else {
                     continue;
                 };
                 (loaded.display_name(&id), loaded.settings().to_vec())
@@ -501,15 +504,15 @@ impl Keel {
                     }
                 };
                 let label = setting.label.clone();
-                let mut item = match setting.kind.as_str() {
-                    "flag" => SettingItem::new(
+                let mut item = match setting.kind {
+                    FieldKind::Flag => SettingItem::new(
                         label,
                         SettingField::checkbox(
                             move |cx| current(cx).as_bool().unwrap_or(false),
                             move |checked, cx| store(checked.into(), cx),
                         ),
                     ),
-                    "number" => {
+                    FieldKind::Number => {
                         let options = NumberFieldOptions {
                             min: setting.min.unwrap_or(0.),
                             max: setting.max.unwrap_or(1e9),
@@ -524,7 +527,7 @@ impl Keel {
                             ),
                         )
                     }
-                    _ => {
+                    FieldKind::Text | FieldKind::Unknown => {
                         let input = self.plugin_input(&id, &setting, window, cx);
                         let field = SettingField::render(move |_, _, _| {
                             div().w(px(260.)).child(Input::new(&input))
@@ -547,15 +550,16 @@ impl Keel {
     fn plugin_input(
         &mut self,
         id: &str,
-        setting: &keel_plugin_protocol::Setting,
+        setting: &keel_plugin_protocol::Field,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
         let key = (id.to_owned(), setting.id.clone());
-        if let Some((input, _)) = self.plugin_inputs.get(&key) {
+        if let Some((input, _)) = self.host.inputs.get(&key) {
             return input.clone();
         }
-        let value = setting.value.as_str().unwrap_or_default().to_owned();
+        let value = self.plugin_value(id, &setting.id);
+        let value = value.as_str().unwrap_or_default().to_owned();
         let placeholder = setting.placeholder.clone().unwrap_or_default();
         let input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -573,7 +577,7 @@ impl Keel {
                 }
             },
         );
-        self.plugin_inputs.insert(key, (input.clone(), changed));
+        self.host.inputs.insert(key, (input.clone(), changed));
         input
     }
 }

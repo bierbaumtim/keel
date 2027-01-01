@@ -81,6 +81,31 @@ fn floating(page: AnyElement, cx: &App) -> AnyElement {
     panel(cx).size_full().child(page).into_any_element()
 }
 
+/// The file on display, and what can be done with it.
+struct ViewedFile {
+    path: PathBuf,
+    area: Area,
+    /// Git knows it from before: it has a history and can be blamed.
+    past: bool,
+    /// The commit it is shown as of, unless it is a change of the working tree.
+    revision: Option<String>,
+    editable: bool,
+    /// The file being edited, and whether it has unsaved text.
+    editing: Option<(PathBuf, bool)>,
+    svg: bool,
+    preview: bool,
+    /// A text diff is on screen.
+    text: bool,
+    /// Rendered Markdown has two sides to show next to each other.
+    sides: bool,
+    /// Lines of the diff can be staged or unstaged, or also discarded.
+    by_line: bool,
+    discardable: bool,
+    /// The outline of rendered Markdown can be shown.
+    outlined: bool,
+    unsaved_hidden: bool,
+}
+
 impl RepoView {
     fn entries(&self) -> Vec<Entry> {
         let mut entries = Vec::new();
@@ -113,18 +138,18 @@ impl RepoView {
     /// key typed into the commit field draws the page again.
     pub(super) fn ensure_change_rows(&mut self) -> Rc<Vec<Entry>> {
         if let Some((as_list, rows)) = &self.change_rows
-            && *as_list == self.as_list
+            && *as_list == self.prefs.as_list
         {
             return rows.clone();
         }
         let rows = Rc::new(self.entries());
-        self.change_rows = Some((self.as_list, rows.clone()));
+        self.change_rows = Some((self.prefs.as_list, rows.clone()));
         rows
     }
 
     /// The files of a list, as a tree or one below the other.
     pub(super) fn tree_rows(&self, list: List, paths: &[&Path]) -> Vec<tree::Row> {
-        tree::rows(paths, self.as_list, &|path| {
+        tree::rows(paths, self.prefs.as_list, &|path| {
             self.closed.contains(&(list, path.to_path_buf())) != (list == List::Files)
         })
     }
@@ -170,15 +195,15 @@ impl RepoView {
 
     /// Switches all file lists between tree and list.
     pub(super) fn view_btn(&self, cx: &mut Context<Self>) -> Btn {
-        let (label, glyph) = match self.as_list {
+        let (label, glyph) = match self.prefs.as_list {
             true => (t!("view_tree"), Lucide::ListTree),
             false => (t!("view_list"), Lucide::List),
         };
         Btn::new(
             "view-toggle",
             click(cx, |this, _, cx| {
-                this.as_list = !this.as_list;
-                cx.emit(ListMode(this.as_list));
+                this.prefs.as_list = !this.prefs.as_list;
+                cx.emit(ListMode(this.prefs.as_list));
                 cx.notify();
             }),
         )
@@ -262,7 +287,7 @@ impl RepoView {
             Lucide::CloudDownload,
             t!("fetch").into(),
             click(cx, |this, _, cx| {
-                let prune = this.prune;
+                let prune = this.prefs.prune;
                 this.run(Action::Fetch { prune }, cx)
             }),
         );
@@ -307,12 +332,12 @@ impl RepoView {
         if let Some(text) = running {
             bar = bar.custom(None, move |_, _| loading(text.clone()).into_any_element());
         }
-        let (view, default, busy) = (cx.entity(), self.pull_mode, self.busy);
+        let (view, default, busy) = (cx.entity(), self.prefs.pull_mode, self.busy);
         let pull_menu = MenuLine {
             title: t!("pull").to_string(),
             disabled: busy,
             click: click(cx, |this, _, cx| {
-                let mode = this.pull_mode;
+                let mode = this.prefs.pull_mode;
                 this.run(Action::PullHere { mode, stash: false }, cx)
             }),
         };
@@ -355,7 +380,7 @@ impl RepoView {
                     Lucide::CloudUpload,
                     t!("force_push").into(),
                     click(cx, |this, _, cx| {
-                        this.confirm = Some(Confirm::ForcePush);
+                        this.dialogs.confirm = Some(Confirm::ForcePush);
                         cx.notify();
                     }),
                 )
@@ -395,7 +420,7 @@ impl RepoView {
                     .when(text, |button| button.label(t!("pull").to_string()))
                     .on_click(move |_, _, cx| {
                         pull.update(cx, |this, cx| {
-                            let mode = this.pull_mode;
+                            let mode = this.prefs.pull_mode;
                             this.run(Action::PullHere { mode, stash: false }, cx)
                         });
                     }),
@@ -461,10 +486,15 @@ impl RepoView {
                     Area::Unstaged => change.unstaged,
                 };
                 let selected = self
+                    .shown
                     .selected
                     .as_ref()
                     .is_some_and(|(path, of)| *path == change.path && *of == area);
-                let dirty = self.editors.get(&change.path).is_some_and(|e| e.dirty);
+                let dirty = self
+                    .edits
+                    .editors
+                    .get(&change.path)
+                    .is_some_and(|e| e.dirty);
                 let (path, moved, discarded) =
                     (change.path.clone(), change.clone(), change.clone());
                 let conflicted = kind == Some(Kind::Conflicted);
@@ -494,7 +524,8 @@ impl RepoView {
                             .off_if(self.busy)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.confirm = Some(Confirm::Discard(vec![discarded.clone()]));
+                                this.dialogs.confirm =
+                                    Some(Confirm::Discard(vec![discarded.clone()]));
                                 cx.notify();
                             }))
                     }))
@@ -573,7 +604,7 @@ impl RepoView {
                         Checkbox::new("signoff")
                             .cursor_pointer()
                             .label("Sign-off")
-                            .checked(self.signoff.unwrap_or(self.signoff_default))
+                            .checked(self.signoff.unwrap_or(self.prefs.signoff_default))
                             .on_click(cx.listener(|this, checked, _, cx| {
                                 this.signoff = Some(*checked);
                                 cx.notify();
@@ -591,16 +622,13 @@ impl RepoView {
             )
     }
 
-    /// Actions for the diff, above it.
-    pub(super) fn viewer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let staging = self.selected.clone();
+    fn viewed_file(&self) -> Option<ViewedFile> {
+        let staging = self.shown.selected.clone();
         let shown = staging
             .as_ref()
             .map(|(path, _)| path.clone())
             .or_else(|| self.history.shown_path());
-        let Some(path) = shown else {
-            return div();
-        };
+        let path = shown?;
         // Files of a commit or stash can only be looked at.
         let area = staging.as_ref().map_or(Area::Staged, |(_, area)| *area);
         let change = staging.as_ref().and_then(|_| self.change(&path, area));
@@ -611,38 +639,32 @@ impl RepoView {
         let untracked = change
             .as_ref()
             .is_some_and(|change| change.unstaged == Some(Kind::Untracked));
-        let lines = self.selected_lines(cx);
         let svg = matches!(
-            &self.content,
+            &self.shown.content,
             Some(Content::Pictures { patch: Some(_), .. })
         );
-        let text = self.text.is_some()
-            && (matches!(self.content, Some(Content::Text(..))) || self.svg_as_text);
-        let action = match area {
-            Area::Staged => Apply::Unstage,
-            Area::Unstaged => Apply::Stage,
-        };
-
+        let text = self.shown.text.is_some()
+            && (matches!(self.shown.content, Some(Content::Text(..))) || self.shown.svg_as_text);
         let editing = self
             .editing()
             .map(|(path, editing)| (path.clone(), editing.dirty));
         let editable = area == Area::Unstaged
             && self.hidden().is_none()
-            && matches!(self.content, Some(Content::Text(..)))
+            && matches!(self.shown.content, Some(Content::Text(..)))
             && change.as_ref().is_some_and(|change| self.can_edit(change));
-        let edit_path = path.clone();
         let hidden = self.hidden().is_some();
         let unsaved_hidden = hidden && editing.as_ref().is_some_and(|(_, dirty)| *dirty);
         // While editing, the diff and what acts on it are not on screen. With
         // hidden values the editors are not either.
         let editors = editing.is_some() && !hidden;
         let preview =
-            !editors && !hidden && matches!(self.content, Some(Content::Text(_, Some(_))));
-        let text = text && !editors && !(preview && self.rendered_diff);
+            !editors && !hidden && matches!(self.shown.content, Some(Content::Text(_, Some(_))));
+        let text = text && !editors && !(preview && self.rendering.rendered_diff);
         // Only rendered Markdown has two sides to show next to each other.
         let sides = preview
-            && self.rendered_diff
+            && self.rendering.rendered_diff
             && self
+                .shown
                 .text
                 .as_ref()
                 .is_some_and(|text| text.preview.is_some());
@@ -671,198 +693,254 @@ impl RepoView {
             .then(|| self.history.shown_revision())
             .flatten()
             .map(|(rev, _)| rev);
-        let (of_history, of_blame) = (path.clone(), path.clone());
-
         let outlined = !editors
             && !hidden
-            && self.rendered_diff
+            && self.rendering.rendered_diff
             && matches!(
-                self.content,
+                self.shown.content,
                 Some(Content::Text(_, Some(Rendered::Markdown(_))))
             );
+        let discardable = text && by_line && area == Area::Unstaged && !untracked;
+        let by_line = text && by_line && !whole;
+        Some(ViewedFile {
+            path,
+            area,
+            past,
+            revision,
+            editable,
+            editing,
+            svg,
+            preview,
+            text,
+            sides,
+            by_line,
+            discardable,
+            outlined,
+            unsaved_hidden,
+        })
+    }
 
+    /// Actions for the diff, above it.
+    pub(super) fn viewer_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let Some(file) = self.viewed_file() else {
+            return div();
+        };
         h_flex()
             .gap_2()
-            .children(outlined.then(|| self.outline_toggle(cx)))
+            .children(file.outlined.then(|| self.outline_toggle(cx)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .child(path.display().to_string()),
+                    .child(file.path.display().to_string()),
             )
-            .children(unsaved_hidden.then(|| {
+            .children(file.unsaved_hidden.then(|| {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(t!("unsaved_hidden").to_string())
             }))
             .children(self.reveal_toggle(cx))
-            .children(past.then(|| {
-                clickable("file-history")
-                    .icon(icon(Lucide::RotateCcwClock))
-                    .xsmall()
-                    .ghost()
-                    .label(t!("file_history").to_string())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.show_file_history(of_history.clone(), cx);
-                    }))
-            }))
-            .children(past.then(|| {
-                clickable("blame")
-                    .icon(icon(Lucide::UserSearch))
-                    .xsmall()
-                    .ghost()
-                    .label("Blame")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.show_blame(of_blame.clone(), revision.clone(), cx);
-                    }))
-            }))
-            .children((editable || editing.is_some()).then(|| {
-                let on = editing.is_some();
-                toggle("edit", Lucide::Pencil, t!("edit").into(), editing.is_some())
-                    .xsmall()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_editing(edit_path.clone(), !on, cx);
-                    }))
-            }))
-            .children(editing.iter().filter(|(_, dirty)| *dirty).map(|(path, _)| {
-                let (save, drop) = (path.clone(), path.clone());
-                h_flex()
-                    .gap_2()
-                    .child(
-                        clickable("save")
-                            .icon(icon(Lucide::Save))
-                            .small()
-                            .primary()
-                            .label(t!("save").to_string())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.save_edit(save.clone(), false, cx);
-                            })),
-                    )
-                    .child(
-                        clickable("drop-edits")
-                            .icon(icon(Lucide::Undo2))
-                            .small()
-                            .ghost()
-                            .label(t!("drop_edits").to_string())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.confirm = Some(Confirm::DropEdits(drop.clone()));
-                                cx.notify();
-                            })),
-                    )
-            }))
-            .children(svg.then(|| {
-                toggle(
-                    "svg-text",
-                    Lucide::Code,
-                    t!("as_text").into(),
-                    self.svg_as_text,
-                )
-                .small()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.svg_as_text = !this.svg_as_text;
-                    cx.notify();
+            .map(|row| self.past_buttons(row, &file, cx))
+            .map(|row| self.edit_buttons(row, &file, cx))
+            .map(|row| self.view_buttons(row, &file, cx))
+            .map(|row| self.line_buttons(row, &file, cx))
+    }
+
+    /// History and blame.
+    fn past_buttons(&self, row: Div, file: &ViewedFile, cx: &mut Context<Self>) -> Div {
+        let (of_history, of_blame) = (file.path.clone(), file.path.clone());
+        let (past, revision) = (file.past, file.revision.clone());
+        row.children(past.then(|| {
+            clickable("file-history")
+                .icon(icon(Lucide::RotateCcwClock))
+                .xsmall()
+                .ghost()
+                .label(t!("file_history").to_string())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.show_file_history(of_history.clone(), cx);
                 }))
-            }))
-            .children(preview.then(|| self.preview_toggle(cx).small()))
-            .children((text && !sides).then(|| {
-                let jump = |id: &'static str, symbol, tip: String, forward: bool| {
-                    clickable(id)
-                        .icon(icon(symbol))
+        }))
+        .children(past.then(|| {
+            clickable("blame")
+                .icon(icon(Lucide::UserSearch))
+                .xsmall()
+                .ghost()
+                .label("Blame")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.show_blame(of_blame.clone(), revision.clone(), cx);
+                }))
+        }))
+    }
+
+    /// Switching to the editor, saving and dropping what was typed.
+    fn edit_buttons(&self, row: Div, file: &ViewedFile, cx: &mut Context<Self>) -> Div {
+        let edit_path = file.path.clone();
+        let (editable, editing) = (file.editable, &file.editing);
+        row.children((editable || editing.is_some()).then(|| {
+            let on = editing.is_some();
+            toggle("edit", Lucide::Pencil, t!("edit").into(), editing.is_some())
+                .xsmall()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_editing(edit_path.clone(), !on, cx);
+                }))
+        }))
+        .children(editing.iter().filter(|(_, dirty)| *dirty).map(|(path, _)| {
+            let (save, drop) = (path.clone(), path.clone());
+            h_flex()
+                .gap_2()
+                .child(
+                    clickable("save")
+                        .icon(icon(Lucide::Save))
                         .small()
-                        .ghost()
-                        .tooltip(tip)
+                        .primary()
+                        .label(t!("save").to_string())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(diff) = &this.text {
-                                diff.state.update(cx, |state, cx| match forward {
-                                    true => state.next_change(cx),
-                                    false => state.previous_change(cx),
-                                });
-                            }
-                        }))
-                };
-                h_flex()
-                    .child(jump(
-                        "previous-change",
-                        Lucide::ArrowUp,
-                        t!("previous_change").into(),
-                        false,
-                    ))
-                    .child(jump(
-                        "next-change",
-                        Lucide::ArrowDown,
-                        t!("next_change").into(),
-                        true,
-                    ))
-            }))
-            .children((text || sides).then(|| {
-                toggle(
-                    "split",
-                    Lucide::Columns2,
-                    t!("side_by_side").into(),
-                    self.split,
+                            this.save_edit(save.clone(), false, cx);
+                        })),
                 )
-                .small()
-                .on_click(cx.listener(|this, _, _, cx| this.set_split(!this.split, cx)))
-            }))
-            .children((sides && self.split).then(|| {
-                toggle(
-                    "sync-scroll",
-                    Lucide::Link,
-                    t!("sync_scroll").into(),
-                    self.sync_scroll,
-                )
-                .small()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.sync_scroll = !this.sync_scroll;
-                    cx.notify();
-                }))
-            }))
-            .children((text && by_line && !whole).then(|| {
-                let lines = lines.clone();
-                clickable("lines")
-                    .small()
-                    .icon(icon(match area {
-                        Area::Staged => Lucide::Minus,
-                        Area::Unstaged => Lucide::Plus,
-                    }))
-                    .label(match area {
-                        Area::Staged => t!("unstage_lines", n = lines.len()).to_string(),
-                        Area::Unstaged => t!("stage_lines", n = lines.len()).to_string(),
-                    })
-                    .off_if(self.busy || lines.is_empty())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.apply_lines(lines.clone(), action, cx);
-                    }))
-            }))
-            .children(
-                (text && by_line && area == Area::Unstaged && !untracked).then(|| {
-                    clickable("discard-lines")
+                .child(
+                    clickable("drop-edits")
                         .icon(icon(Lucide::Undo2))
                         .small()
                         .ghost()
-                        .label(t!("discard_lines").to_string())
-                        .off_if(self.busy || lines.is_empty())
+                        .label(t!("drop_edits").to_string())
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(diff) = &this.text {
-                                this.confirm =
-                                    Some(Confirm::DiscardLines(diff.patch.clone(), lines.clone()));
-                                cx.notify();
-                            }
-                        }))
-                }),
+                            this.dialogs.confirm = Some(Confirm::DropEdits(drop.clone()));
+                            cx.notify();
+                        })),
+                )
+        }))
+    }
+
+    /// How the file is shown.
+    fn view_buttons(&self, row: Div, file: &ViewedFile, cx: &mut Context<Self>) -> Div {
+        let (svg, preview, text, sides) = (file.svg, file.preview, file.text, file.sides);
+        row.children(svg.then(|| {
+            toggle(
+                "svg-text",
+                Lucide::Code,
+                t!("as_text").into(),
+                self.shown.svg_as_text,
             )
+            .small()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.shown.svg_as_text = !this.shown.svg_as_text;
+                cx.notify();
+            }))
+        }))
+        .children(preview.then(|| self.preview_toggle(cx).small()))
+        .children((text && !sides).then(|| {
+            let jump = |id: &'static str, symbol, tip: String, forward: bool| {
+                clickable(id)
+                    .icon(icon(symbol))
+                    .small()
+                    .ghost()
+                    .tooltip(tip)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(diff) = &this.shown.text {
+                            diff.state.update(cx, |state, cx| match forward {
+                                true => state.next_change(cx),
+                                false => state.previous_change(cx),
+                            });
+                        }
+                    }))
+            };
+            h_flex()
+                .child(jump(
+                    "previous-change",
+                    Lucide::ArrowUp,
+                    t!("previous_change").into(),
+                    false,
+                ))
+                .child(jump(
+                    "next-change",
+                    Lucide::ArrowDown,
+                    t!("next_change").into(),
+                    true,
+                ))
+        }))
+        .children((text || sides).then(|| {
+            toggle(
+                "split",
+                Lucide::Columns2,
+                t!("side_by_side").into(),
+                self.shown.split,
+            )
+            .small()
+            .on_click(cx.listener(|this, _, _, cx| this.set_split(!this.shown.split, cx)))
+        }))
+        .children((sides && self.shown.split).then(|| {
+            toggle(
+                "sync-scroll",
+                Lucide::Link,
+                t!("sync_scroll").into(),
+                self.rendering.sync_scroll,
+            )
+            .small()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.rendering.sync_scroll = !this.rendering.sync_scroll;
+                cx.notify();
+            }))
+        }))
+    }
+
+    /// Staging, unstaging and discarding the selected lines.
+    fn line_buttons(&self, row: Div, file: &ViewedFile, cx: &mut Context<Self>) -> Div {
+        let lines = self.selected_lines(cx);
+        let area = file.area;
+        let action = match area {
+            Area::Staged => Apply::Unstage,
+            Area::Unstaged => Apply::Stage,
+        };
+        let (by_line, discardable) = (file.by_line, file.discardable);
+        row.children(by_line.then(|| {
+            let lines = lines.clone();
+            clickable("lines")
+                .small()
+                .icon(icon(match area {
+                    Area::Staged => Lucide::Minus,
+                    Area::Unstaged => Lucide::Plus,
+                }))
+                .label(match area {
+                    Area::Staged => t!("unstage_lines", n = lines.len()).to_string(),
+                    Area::Unstaged => t!("stage_lines", n = lines.len()).to_string(),
+                })
+                .off_if(self.busy || lines.is_empty())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.apply_lines(lines.clone(), action, cx);
+                }))
+        }))
+        .children(discardable.then(|| {
+            clickable("discard-lines")
+                .icon(icon(Lucide::Undo2))
+                .small()
+                .ghost()
+                .label(t!("discard_lines").to_string())
+                .off_if(self.busy || lines.is_empty())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(diff) = &this.shown.text {
+                        this.dialogs.confirm =
+                            Some(Confirm::DiscardLines(diff.patch.clone(), lines.clone()));
+                        cx.notify();
+                    }
+                }))
+        }))
     }
 
     /// Folds the outline of a rendered Markdown file away and back.
     pub(super) fn outline_toggle(&self, cx: &Context<Self>) -> AnyElement {
         let toggle = cx.listener(|this, _, _, cx| {
-            this.outline_folded = !this.outline_folded;
+            this.rendering.outline_folded = !this.rendering.outline_folded;
             cx.notify();
         });
-        fold_button(self.outline_folded, &self.outline_peek, toggle)
+        fold_button(
+            self.rendering.outline_folded,
+            &self.rendering.outline_peek,
+            toggle,
+        )
     }
 
     /// Switches the diff to the rendered file and back.
@@ -871,25 +949,26 @@ impl RepoView {
             "rendered-diff",
             Lucide::Eye,
             t!("preview").into(),
-            self.rendered_diff,
+            self.rendering.rendered_diff,
         )
         .on_click(cx.listener(|this, _, _, cx| {
-            this.rendered_diff = !this.rendered_diff;
+            this.rendering.rendered_diff = !this.rendering.rendered_diff;
             cx.notify();
         }))
     }
 
     fn diff(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(text) = &self.text else {
+        let Some(text) = &self.shown.text else {
             return nothing(Lucide::Equal, t!("no_difference")).into_any_element();
         };
         let area = self
+            .shown
             .selected
             .as_ref()
             .map_or(Area::Staged, |(_, area)| *area);
         let editing = self.editing().is_some();
         let by_hunk = !editing
-            && self.selected.as_ref().is_some_and(|(path, area)| {
+            && self.shown.selected.as_ref().is_some_and(|(path, area)| {
                 self.change(path, *area).is_some_and(|change| {
                     change.original.is_none() && change.unstaged != Some(Kind::Conflicted)
                 })
@@ -963,7 +1042,7 @@ impl RepoView {
             .map(|(width, height)| format!("{width} × {height} · "))
             .unwrap_or_default();
         let image = img(picture.image.clone());
-        let image = match (self.zoom, picture.dimensions) {
+        let image = match (self.shown.zoom, picture.dimensions) {
             (Some(zoom), Some((width, height))) => image
                 .w(px(width as f32 * zoom))
                 .h(px(height as f32 * zoom))
@@ -996,13 +1075,13 @@ impl RepoView {
     ) -> AnyElement {
         let zoom = |id: &'static str, label: &str, value: Option<f32>| {
             let button = clickable(id).xsmall().label(label.to_owned());
-            let button = if self.zoom == value {
+            let button = if self.shown.zoom == value {
                 button.primary()
             } else {
                 button
             };
             button.on_click(cx.listener(move |this, _, _, cx| {
-                this.zoom = value;
+                this.shown.zoom = value;
                 cx.notify();
             }))
         };
@@ -1029,7 +1108,7 @@ impl RepoView {
 
     /// A hex dump; of a changed file both versions in one, the differences lit.
     fn hex(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Content::Binary { old, new }) = &self.content else {
+        let Some(Content::Binary { old, new }) = &self.shown.content else {
             return div().into_any_element();
         };
         let size = |bytes: &Arc<Vec<u8>>| file_size(bytes.len());
@@ -1042,7 +1121,7 @@ impl RepoView {
             (Some(one), None) | (None, Some(one)) => (size(one), one.clone(), one.clone()),
             (None, None) => return div().into_any_element(),
         };
-        let rows = self.hex_rows.clone();
+        let rows = self.shown.hex_rows.clone();
         let count = match rows.len() {
             0 => new.len().div_ceil(16),
             compared => compared,
@@ -1085,8 +1164,8 @@ impl RepoView {
     }
 
     pub(super) fn viewer(&self, cx: &mut Context<Self>) -> AnyElement {
-        match &self.content {
-            None if self.selected.is_some()
+        match &self.shown.content {
+            None if self.shown.selected.is_some()
                 || self.file.is_some()
                 || self.history.shown_path().is_some() =>
             {
@@ -1094,7 +1173,7 @@ impl RepoView {
             }
             None => nothing(Lucide::FileDiff, t!("pick_file")).into_any_element(),
             Some(Content::Message(message)) => self.note(message.clone(), cx),
-            Some(Content::Pictures { .. }) if self.svg_as_text => self.diff(cx),
+            Some(Content::Pictures { .. }) if self.shown.svg_as_text => self.diff(cx),
             Some(Content::Pictures { old, new, .. }) => {
                 self.pictures(old.as_ref(), new.as_ref(), cx)
             }
@@ -1103,13 +1182,13 @@ impl RepoView {
             }
             Some(Content::Binary { .. }) => self.hex(cx),
             Some(Content::Text(_, Some(sides)))
-                if self.rendered_diff && self.hidden().is_none() =>
+                if self.rendering.rendered_diff && self.hidden().is_none() =>
             {
                 self.rendered(sides, cx)
             }
             Some(Content::Text(..)) => self.diff(cx),
             Some(Content::Source(_, Some(rendered)))
-                if !self.raw_markdown && self.hidden().is_none() =>
+                if !self.rendering.raw_markdown && self.hidden().is_none() =>
             {
                 match rendered {
                     Rendered::Schema(schema) => self.schema_tree(schema, cx),
@@ -1117,7 +1196,10 @@ impl RepoView {
                         let name = self.file.as_deref().unwrap_or_else(|| Path::new(""));
                         let text = text.clone().unwrap_or_default();
                         let id = name.display().to_string();
-                        let (folded, peek) = (self.outline_folded, self.outline_peek.clone());
+                        let (folded, peek) = (
+                            self.rendering.outline_folded,
+                            self.rendering.outline_peek.clone(),
+                        );
                         Outlined::new(id, text, folded, peek).into_any_element()
                     }
                 }
@@ -1134,12 +1216,12 @@ impl RepoView {
     }
 
     pub(super) fn confirm_dialog(&self, dialog: Dialog, cx: &mut Context<Self>) -> Dialog {
-        let Some(confirm) = &self.confirm else {
+        let Some(confirm) = &self.dialogs.confirm else {
             return dialog;
         };
         let text = Self::confirm_text(confirm);
         let leave = |this: &mut Self, cx: &mut Context<Self>| {
-            this.confirm = None;
+            this.dialogs.confirm = None;
             cx.notify();
         };
         let actions = vec![

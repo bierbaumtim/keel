@@ -116,9 +116,10 @@ impl Keel {
             cx.notify();
             return;
         }
-        let closed = self.tabs.remove(index);
-        if let Tab::Repo(path) = closed {
-            self.repo_tabs.remove(&path);
+        match self.tabs.remove(index) {
+            Tab::Repo(path) => drop(self.repo_tabs.remove(&path)),
+            Tab::Plugin { plugin, page } => self.hide_plugin_page(&plugin, &page, cx),
+            _ => {}
         }
         if self.active > index || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1);
@@ -277,13 +278,13 @@ impl Keel {
         let (signoff, prune) = (self.config.signoff, self.config.prune);
         let merge_editor = self.config.merge_editor.unwrap_or(false);
         view.update(cx, |view, _| {
-            view.pull_mode = mode;
-            view.prune = prune;
-            view.signoff_default = signoff.unwrap_or(false);
-            view.merge_editor_default = merge_editor;
+            view.prefs.pull_mode = mode;
+            view.prefs.prune = prune;
+            view.prefs.signoff_default = signoff.unwrap_or(false);
+            view.prefs.merge_editor_default = merge_editor;
             view.set_wrap(wrap.unwrap_or(false));
-            view.redact.clone_from(&self.config.redact_patterns);
-            view.as_list = as_list;
+            view.prefs.redact.clone_from(&self.config.redact_patterns);
+            view.prefs.as_list = as_list;
         });
         view.into_any_element()
     }
@@ -380,7 +381,7 @@ impl Keel {
     /// A page of a plugin with what it asks for: a dot, a short text, a button.
     fn plugin_sidebar_item(
         &self,
-        item: keel_plugin_protocol::Item,
+        item: keel_plugin_protocol::Entry,
         tab: Tab,
         plugin: String,
         shown: Option<&Tab>,
@@ -432,7 +433,7 @@ impl Keel {
                     .icon(lucide(section.icon.as_deref()));
                 let folded = section.collapsed == Some(true);
                 if let Some(folded) = section.collapsed {
-                    let name = section.name.clone();
+                    let (plugin, id) = (section.plugin.clone(), section.id.clone());
                     header = header
                         .cursor_pointer()
                         .suffix(move |_, _| {
@@ -443,14 +444,15 @@ impl Keel {
                             })
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.plugin_fold(&name, !folded, cx);
+                            this.plugin_fold(&plugin, &id, !folded, cx);
                         }));
                 }
                 let items: Vec<_> = section
                     .pages
                     .into_iter()
                     .filter(|_| !folded)
-                    .map(|(item, tab, plugin)| {
+                    .map(|(item, tab)| {
+                        let plugin = section.plugin.clone();
                         self.plugin_sidebar_item(item, tab, plugin, shown, cx)
                     })
                     .collect();
@@ -722,7 +724,7 @@ impl Keel {
             }))
             .children(self.tabs.iter().enumerate().map(|(index, tab)| {
                 let title = self.tab_title(tab);
-                let health = self.tab_health(tab, cx);
+                let health = self.tab_health(tab);
                 // Said as well, as the colour alone does not reach everyone.
                 let spoken = match health {
                     Some(Tone::Good) => format!("{title}, {}", t!("health_good")),
@@ -773,15 +775,15 @@ impl Keel {
                         .accessibility_label(label),
                 )
         };
-        let reading = self.refreshing.len();
+        let reading = self.reading.refreshing.len();
         let running = match &self.running {
             Some(running) => Some(counted(t!("running").into(), running.done, running.total)),
             None if line.as_ref().is_some_and(|line| line.busy) => Some(loading(t!("running"))),
             // A single read is over too soon to be worth a bar.
-            None if reading > 0 && self.reads > 1 => Some(counted(
+            None if reading > 0 && self.reading.asked > 1 => Some(counted(
                 t!("reading_repos").into(),
-                self.reads.saturating_sub(reading),
-                self.reads,
+                self.reading.asked.saturating_sub(reading),
+                self.reading.asked,
             )),
             None => None,
         };
@@ -818,6 +820,7 @@ impl Keel {
                     }))
             }))
             .children(running)
+            .children(self.task_indicator(cx))
             .child(
                 div()
                     .id("status-message")
@@ -860,8 +863,8 @@ impl Render for Keel {
         let asking = self.modals.iter().any(|(m, _)| *m == Modal::Passphrase);
         self.ensure_passphrase_field(asking, window, cx);
         self.sync_modals(window, cx);
-        if !self.plugin_opens.is_empty() {
-            let tabs = std::mem::take(&mut self.plugin_opens);
+        if !self.host.opens.is_empty() {
+            let tabs = std::mem::take(&mut self.host.opens);
             let keel = cx.weak_entity();
             window.defer(cx, move |window, cx| {
                 let _ = keel.update(cx, |this, cx| {

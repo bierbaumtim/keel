@@ -10,7 +10,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size, h_flex,
 };
@@ -244,6 +244,41 @@ pub struct Choice {
 enum Moved {
     Line(MenuLine, bool),
     Choice(Choice),
+}
+
+impl Moved {
+    fn add_to(
+        &self,
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        match self {
+            Moved::Line(entry, checked) => {
+                let click = entry.click.clone();
+                let item = PopupMenuItem::new(entry.title.clone())
+                    .checked(*checked)
+                    .disabled(entry.disabled)
+                    .on_click(move |_, window, cx| click(window, cx));
+                menu.item(item)
+            }
+            Moved::Choice(choice) => {
+                let choice = choice.clone();
+                let title = choice.title.clone();
+                menu.submenu(title, window, cx, move |sub, _, _| {
+                    choice.options.iter().fold(sub, |sub, option| {
+                        let (pick, value) = (choice.pick.clone(), option.clone());
+                        let on = choice.selected.as_ref() == Some(option);
+                        sub.item(
+                            PopupMenuItem::new(option.clone())
+                                .checked(on)
+                                .on_click(move |_, window, cx| pick(value.clone(), window, cx)),
+                        )
+                    })
+                })
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -560,6 +595,116 @@ fn keep_text(
     }
 }
 
+/// A name of an element of the bar `id`.
+fn part(id: &SharedString, what: &str, at: usize) -> SharedString {
+    SharedString::from(format!("{id} {what} {at}"))
+}
+
+/// Draws out of sight both forms of what can shrink, and keeps their widths:
+/// both are always measured, so that neither has to be guessed.
+fn measure_forms(forms: Vec<AnyElement>, fit: Entity<Fit>) -> impl IntoElement {
+    h_flex()
+        .absolute()
+        .top_0()
+        .left_0()
+        .h_0()
+        .overflow_hidden()
+        .invisible()
+        .children(forms)
+        .on_children_prepainted(move |children, _, cx| {
+            let forms: Vec<Pixels> = children.iter().map(|b| b.size.width).collect();
+            fit.update(cx, |fit, cx| {
+                if fit.forms != forms {
+                    fit.forms = forms;
+                    cx.notify();
+                }
+            });
+        })
+}
+
+/// Keeps how wide the bar is.
+fn measure_room(fit: Entity<Fit>) -> impl IntoElement {
+    gpui_kit::canvas(
+        move |bounds, _, cx| {
+            fit.update(cx, |fit, cx| {
+                if fit.room != bounds.size.width {
+                    fit.room = bounds.size.width;
+                    cx.notify();
+                }
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// The button with what does not fit in the bar.
+fn overflow_menu(id: SharedString, size: Size, hidden: Vec<Moved>) -> impl IntoElement {
+    DropdownButton::new(part(&id, "more", 0))
+        .with_size(size)
+        .button(
+            clickable(part(&id, "more button", 0))
+                .ghost()
+                .tooltip("…")
+                .icon(Icon::empty().path("icons/ellipsis.svg")),
+        )
+        .dropdown_menu(move |menu, window, cx| {
+            hidden
+                .iter()
+                .fold(menu, |menu, moved| moved.add_to(menu, window, cx))
+        })
+}
+
+/// Adds the search to the row, in whatever shape it has now.
+fn search_slot(
+    row: Div,
+    field: &SearchField,
+    mode: Mode,
+    fit: &Entity<Fit>,
+    id: &SharedString,
+    size: Size,
+) -> Div {
+    match mode {
+        Mode::SearchField => row.child(div().w(px(SEARCH)).flex_shrink_0().child(field.input())),
+        Mode::Wide => {
+            let close = fit.clone();
+            row.child(div().flex_1().min_w_0().child(field.input()))
+                .child(
+                    clickable(part(id, "close", 0))
+                        .with_size(size)
+                        .ghost()
+                        .icon(Icon::empty().path("icons/x.svg"))
+                        .on_click(move |_, _, cx| {
+                            close.update(cx, |fit, cx| {
+                                fit.expanded = false;
+                                cx.notify();
+                            });
+                        }),
+                )
+        }
+        Mode::Button => {
+            let (open, state) = (fit.clone(), field.state.clone());
+            row.child(
+                clickable(part(id, "search", 1))
+                    .with_size(size)
+                    .ghost()
+                    .icon(field.icon.clone())
+                    .tooltip(field.label.clone())
+                    .accessibility_label(field.label.clone())
+                    .on_click(move |_, window, cx| {
+                        open.update(cx, |fit, cx| {
+                            fit.expanded = true;
+                            cx.notify();
+                        });
+                        state.update(cx, |state, cx| state.focus(window, cx));
+                    }),
+            )
+        }
+        Mode::None => row,
+    }
+}
+
 impl RenderOnce for ActionBar {
     fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let fit = window.use_keyed_state(self.id.clone(), cx, |_, _| Fit::default());
@@ -688,49 +833,22 @@ impl RenderOnce for ActionBar {
                 let widths = children.iter().map(|b| b.size.width).collect();
                 measure(hidden_at, widths, cx);
             });
-        // Both forms are always measured, so that neither has to be guessed.
-        // Ids of their own keep what they remember, as an open menu, apart from
-        // the bar.
         let forms = (!shrinking.is_empty()).then(|| {
-            let fit = fit.clone();
             let items = shrinking.iter().flat_map(|(_, full, short)| [full, short]);
-            h_flex()
-                .absolute()
-                .top_0()
-                .left_0()
-                .h_0()
-                .overflow_hidden()
-                .invisible()
-                .children(items.enumerate().map(|(n, item)| {
+            let drawn: Vec<AnyElement> = items
+                .enumerate()
+                .map(|(n, item)| {
+                    // Ids of their own keep what they remember, as an open menu,
+                    // apart from the bar.
                     div()
                         .id(name("form", n))
                         .flex_shrink_0()
                         .child(item.element(true, size, window, cx))
-                }))
-                .on_children_prepainted(move |children, _, cx| {
-                    let forms: Vec<Pixels> = children.iter().map(|b| b.size.width).collect();
-                    fit.update(cx, |fit, cx| {
-                        if fit.forms != forms {
-                            fit.forms = forms;
-                            cx.notify();
-                        }
-                    });
+                        .into_any_element()
                 })
+                .collect();
+            measure_forms(drawn, fit.clone())
         });
-        let sized = fit.clone();
-        let room_probe = gpui_kit::canvas(
-            move |bounds, _, cx| {
-                sized.update(cx, |fit, cx| {
-                    if fit.room != bounds.size.width {
-                        fit.room = bounds.size.width;
-                        cx.notify();
-                    }
-                });
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
 
         let mut row = h_flex()
             .relative()
@@ -742,7 +860,7 @@ impl RenderOnce for ActionBar {
             .gap(gap)
             .items_center()
             .when(text, |row| row.text_sm())
-            .child(room_probe)
+            .child(measure_room(fit.clone()))
             .child(probe)
             .children(forms);
 
@@ -790,91 +908,10 @@ impl RenderOnce for ActionBar {
             row = row.child(div().flex_1());
         }
         if !hidden.is_empty() {
-            row = row.child(
-                DropdownButton::new(name("more", 0))
-                    .with_size(size)
-                    .button(
-                        clickable(name("more button", 0))
-                            .ghost()
-                            .tooltip("…")
-                            .icon(Icon::empty().path("icons/ellipsis.svg")),
-                    )
-                    .dropdown_menu(move |mut menu, window, cx| {
-                        for moved in &hidden {
-                            match moved {
-                                Moved::Line(entry, checked) => {
-                                    let click = entry.click.clone();
-                                    let item = PopupMenuItem::new(entry.title.clone())
-                                        .checked(*checked)
-                                        .disabled(entry.disabled)
-                                        .on_click(move |_, window, cx| click(window, cx));
-                                    menu = menu.item(item);
-                                }
-                                Moved::Choice(choice) => {
-                                    let choice = choice.clone();
-                                    let title = choice.title.clone();
-                                    menu = menu.submenu(title, window, cx, move |mut sub, _, _| {
-                                        for option in &choice.options {
-                                            let (pick, value) =
-                                                (choice.pick.clone(), option.clone());
-                                            let on = choice.selected.as_ref() == Some(option);
-                                            sub = sub.item(
-                                                PopupMenuItem::new(option.clone())
-                                                    .checked(on)
-                                                    .on_click(move |_, window, cx| {
-                                                        pick(value.clone(), window, cx)
-                                                    }),
-                                            );
-                                        }
-                                        sub
-                                    });
-                                }
-                            }
-                        }
-                        menu
-                    }),
-            );
+            row = row.child(overflow_menu(id.clone(), size, hidden));
         }
-        match (&field, plan.search) {
-            (Some(field), Mode::SearchField) => {
-                row = row.child(div().w(px(SEARCH)).flex_shrink_0().child(field.input()));
-            }
-            (Some(field), Mode::Wide) => {
-                let close = fit.clone();
-                row = row
-                    .child(div().flex_1().min_w_0().child(field.input()))
-                    .child(
-                        clickable(name("close", 0))
-                            .with_size(size)
-                            .ghost()
-                            .icon(Icon::empty().path("icons/x.svg"))
-                            .on_click(move |_, _, cx| {
-                                close.update(cx, |fit, cx| {
-                                    fit.expanded = false;
-                                    cx.notify();
-                                });
-                            }),
-                    );
-            }
-            (Some(field), Mode::Button) => {
-                let (open, state) = (fit.clone(), field.state.clone());
-                row = row.child(
-                    clickable(name("search", 1))
-                        .with_size(size)
-                        .ghost()
-                        .icon(field.icon.clone())
-                        .tooltip(field.label.clone())
-                        .accessibility_label(field.label.clone())
-                        .on_click(move |_, window, cx| {
-                            open.update(cx, |fit, cx| {
-                                fit.expanded = true;
-                                cx.notify();
-                            });
-                            state.update(cx, |state, cx| state.focus(window, cx));
-                        }),
-                );
-            }
-            _ => {}
+        if let Some(field) = &field {
+            row = search_slot(row, field, plan.search, &fit, &id, size);
         }
         row
     }

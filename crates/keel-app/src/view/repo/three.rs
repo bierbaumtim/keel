@@ -119,9 +119,9 @@ impl RepoView {
                     Ok(three) => {
                         let allowed = three.untouched(&disk);
                         if !allowed {
-                            this.confirm = Some(Confirm::MergeEditor(path.clone()));
+                            this.dialogs.confirm = Some(Confirm::MergeEditor(path.clone()));
                         }
-                        this.three_read = Some(Read {
+                        this.dialogs.three_read = Some(Read {
                             path,
                             disk,
                             three,
@@ -137,11 +137,14 @@ impl RepoView {
 
     /// Opens the selected file by itself, once, if the settings say so.
     pub(super) fn follow_merge_default(&mut self, cx: &mut Context<Self>) {
-        let selected = self.selected.as_ref().map(|(path, _)| path.clone());
+        let selected = self.shown.selected.as_ref().map(|(path, _)| path.clone());
         if self.auto_merged != selected {
             self.auto_merged = None;
         }
-        if self.merge_editor_default && self.auto_merged.is_none() && self.merge_editor_offered() {
+        if self.prefs.merge_editor_default
+            && self.auto_merged.is_none()
+            && self.merge_editor_offered()
+        {
             self.auto_merged = selected;
             self.open_three(cx);
         }
@@ -149,10 +152,15 @@ impl RepoView {
 
     /// Builds the editors for what was read.
     pub(super) fn ensure_three(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.three_read.as_ref().is_some_and(|read| read.allowed) {
+        if !self
+            .dialogs
+            .three_read
+            .as_ref()
+            .is_some_and(|read| read.allowed)
+        {
             return;
         }
-        let Some(read) = self.three_read.take() else {
+        let Some(read) = self.dialogs.three_read.take() else {
             return;
         };
         let parsed = Document::decode(&read.disk).zip(Columns::new(&read.three.parts));
@@ -201,7 +209,7 @@ impl RepoView {
         });
         // The conflict acted on goes by the cursor.
         let moved = cx.observe(&editors[1], |_, _, cx| cx.notify());
-        self.three = Some(Three {
+        self.dialogs.three = Some(Three {
             path: read.path,
             disk: read.disk,
             document,
@@ -220,7 +228,7 @@ impl RepoView {
     }
 
     fn three_typed(&mut self, cx: &mut Context<Self>) {
-        let Some(three) = &mut self.three else {
+        let Some(three) = &mut self.dialogs.three else {
             return;
         };
         let text = three.editors[1].read(cx).value();
@@ -247,7 +255,7 @@ impl RepoView {
     }
 
     fn three_go(&mut self, block: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(three) = &self.three else {
+        let Some(three) = &self.dialogs.three else {
             return;
         };
         three.current.set(block);
@@ -259,7 +267,7 @@ impl RepoView {
     }
 
     fn three_step(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(three) = &self.three else {
+        let Some(three) = &self.dialogs.three else {
             return;
         };
         let count = three.columns.borrow().blocks();
@@ -275,7 +283,7 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(three) = &self.three else {
+        let Some(three) = &self.dialogs.three else {
             return;
         };
         three.columns.borrow_mut().accept(block, choice);
@@ -290,7 +298,7 @@ impl RepoView {
     }
 
     pub(super) fn three_save(&mut self, cx: &mut Context<Self>) {
-        let Some(three) = &mut self.three else {
+        let Some(three) = &mut self.dialogs.three else {
             return;
         };
         if self.busy || !three.columns.borrow().resolved() {
@@ -309,7 +317,7 @@ impl RepoView {
         {
             Ok(Saved::Written) => {
                 let path = three.path.clone();
-                self.three = None;
+                self.dialogs.three = None;
                 if let Some(change) = self.change(&path, Area::Unstaged) {
                     self.stage(vec![change], cx);
                 }
@@ -322,7 +330,7 @@ impl RepoView {
 
     /// Closes, after a second press if that throws work away.
     pub(super) fn close_three(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(three) = &mut self.three else {
+        let Some(three) = &mut self.dialogs.three else {
             return false;
         };
         let columns = three.columns.borrow();
@@ -331,7 +339,7 @@ impl RepoView {
         if worked && !three.closing {
             three.closing = true;
         } else {
-            self.three = None;
+            self.dialogs.three = None;
         }
         cx.notify();
         true
@@ -340,7 +348,7 @@ impl RepoView {
     /// The toolbar and the three columns.
     pub(super) fn three_body(&mut self, cx: &mut Context<Self>) -> Div {
         let (current, incoming) = self.labels_of_sides();
-        let Some(three) = &mut self.three else {
+        let Some(three) = &mut self.dialogs.three else {
             return div();
         };
         // Scrolled together, whichever was moved.
@@ -467,14 +475,14 @@ impl RepoView {
         cx: &mut Context<Self>,
     ) -> Dialog {
         // The buttons need the line height, which the first frame brings.
-        if let Some(three) = &self.three
+        if let Some(three) = &self.dialogs.three
             && three.editors[1].read(cx).line_height().is_none()
         {
             window.request_animation_frame();
         }
         let size = window.viewport_size();
         let body = self.three_body(cx).h(size.height * 0.75);
-        let Some(three) = &self.three else {
+        let Some(three) = &self.dialogs.three else {
             return dialog;
         };
         let title = t!(
@@ -516,7 +524,7 @@ impl RepoView {
 impl RepoView {
     /// Where the first line of the first conflict was drawn in each column.
     pub(in crate::view) fn three_conflict_tops(&self, cx: &App) -> Option<[Pixels; 3]> {
-        let three = self.three.as_ref()?;
+        let three = self.dialogs.three.as_ref()?;
         let columns = three.columns.borrow();
         let mut tops = [px(0.); 3];
         for (index, column) in COLUMNS.into_iter().enumerate() {

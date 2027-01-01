@@ -1,3 +1,6 @@
+//! Drawing the overview: its toolbar, the list of repositories and the panel of
+//! the focused one.
+
 use super::bar::{ActionBar, Btn, Look, MenuLine, SearchField, click};
 use super::style::OffIf as _;
 use super::style::nothing;
@@ -32,6 +35,129 @@ const FETCHED_WIDTH: f32 = 110.;
 const ROW_HEIGHT: f32 = 30.;
 /// Changed files listed in the detail panel.
 const FILES: usize = 100;
+
+type KeelAction = fn(&mut Keel, &mut Window, &mut Context<Keel>);
+
+/// An entry of a menu of the bar that acts on the window.
+fn menu_entry(view: &Entity<Keel>, title: String, what: KeelAction) -> PopupMenuItem {
+    let view = view.clone();
+    PopupMenuItem::new(title)
+        .on_click(move |_, window, cx| view.update(cx, |this, cx| what(this, window, cx)))
+}
+
+/// The button of the bar a menu hangs on.
+fn menu_button(id: &'static str, glyph: Icon, label: String) -> Button {
+    clickable(id)
+        .icon(glyph)
+        .tooltip(label.clone())
+        .accessibility_label(label)
+}
+
+/// Adding folders, or a repository that is not in one yet.
+fn add_menu(
+    view: Entity<Keel>,
+    scanning: bool,
+    no_git: bool,
+) -> impl Fn(bool, &mut Window, &mut App) -> AnyElement + 'static {
+    move |text, _, _| {
+        let (main, menu) = (view.clone(), view.clone());
+        let button = menu_button("add", icon(Lucide::FolderPlus), t!("add").into())
+            .primary()
+            .when(text, |button| button.label(t!("add").to_string()))
+            .on_click(move |_, _, cx| main.update(cx, |this, cx| this.pick_folders(cx)));
+        DropdownButton::new("add-menu")
+            .with_size(Size::Medium)
+            .disabled(scanning)
+            .button(button)
+            .dropdown_menu(move |items, _, _| {
+                let entry = |title: String, what: KeelAction| {
+                    menu_entry(&menu, title, what).disabled(no_git)
+                };
+                items
+                    .item(entry(t!("add_folders").into(), |this, _, cx| {
+                        this.pick_folders(cx)
+                    }))
+                    .item(entry(t!("clone_action").into(), Keel::open_clone))
+                    .item(entry(t!("add_remote_action").into(), Keel::open_remote))
+                    .item(entry(t!("init_action").into(), Keel::pick_init_folder))
+            })
+            .into_any_element()
+    }
+}
+
+/// Reading the states again, or the scanned folders.
+fn refresh_menu(
+    view: Entity<Keel>,
+    no_rescan: bool,
+) -> impl Fn(&mut Window, &mut App) -> AnyElement + 'static {
+    move |_, _| {
+        let (main, menu) = (view.clone(), view.clone());
+        let button = menu_button("refresh", icon(Lucide::RefreshCw), t!("refresh").into())
+            .on_click(move |_, _, cx| main.update(cx, |this, cx| this.refresh_all(cx)));
+        DropdownButton::new("refresh-menu")
+            .with_size(Size::Medium)
+            .button(button)
+            .dropdown_menu(move |items, _, _| {
+                let rescan = menu_entry(&menu, t!("rescan").into(), |this, _, cx| this.rescan(cx));
+                items.item(rescan.disabled(no_rescan))
+            })
+            .into_any_element()
+    }
+}
+
+/// Fetching, and whether that prunes.
+fn fetch_menu(
+    view: Entity<Keel>,
+    prune: bool,
+    idle: bool,
+) -> impl Fn(bool, &mut Window, &mut App) -> AnyElement + 'static {
+    move |text, _, _| {
+        let (main, menu) = (view.clone(), view.clone());
+        let button = menu_button("fetch", icon(Lucide::CloudDownload), t!("fetch").into())
+            .when(text, |button| button.label(t!("fetch").to_string()))
+            .on_click(move |_, _, cx| {
+                main.update(cx, |this, cx| {
+                    let prune = this.config.prune;
+                    this.run(Action::Fetch { prune }, this.targets(), true, cx);
+                })
+            });
+        DropdownButton::new("fetch-menu")
+            .with_size(Size::Medium)
+            .disabled(!idle)
+            .button(button)
+            .dropdown_menu(move |items, _, _| {
+                let toggle = menu_entry(&menu, t!("fetch_prune").into(), |this, _, cx| {
+                    this.config.prune = !this.config.prune;
+                    this.save();
+                    cx.notify();
+                });
+                items.item(toggle.checked(prune))
+            })
+            .into_any_element()
+    }
+}
+
+/// The actions that have no button of their own.
+fn more_menu(
+    view: Entity<Keel>,
+    entries: [(String, KeelAction); 2],
+    idle: bool,
+) -> impl Fn(&mut Window, &mut App) -> AnyElement + 'static {
+    move |_, _| {
+        let (menu, entries) = (view.clone(), entries.clone());
+        let ellipsis = Icon::empty().path("icons/ellipsis.svg");
+        DropdownButton::new("more-menu")
+            .with_size(Size::Medium)
+            .disabled(!idle)
+            .button(menu_button("more", ellipsis, t!("more_actions").into()))
+            .dropdown_menu(move |items, _, _| {
+                entries.iter().fold(items, |items, (title, what)| {
+                    items.item(menu_entry(&menu, title.clone(), *what))
+                })
+            })
+            .into_any_element()
+    }
+}
 
 fn cell(width: f32) -> Div {
     div()
@@ -169,160 +295,22 @@ impl Keel {
         let no_roots = self.config.scan_roots.is_empty();
         let view = cx.entity();
 
-        let add = {
-            let view = view.clone();
-            move |text: bool, _: &mut Window, _: &mut App| {
-                let (main, menu) = (view.clone(), view.clone());
-                DropdownButton::new("add-menu")
-                    .with_size(Size::Medium)
-                    .disabled(scanning)
-                    .button(
-                        clickable("add")
-                            .primary()
-                            .icon(icon(Lucide::FolderPlus))
-                            .tooltip(t!("add").to_string())
-                            .accessibility_label(t!("add").to_string())
-                            .when(text, |button| button.label(t!("add").to_string()))
-                            .on_click(move |_, _, cx| main.update(cx, |this, cx| this.pick_folders(cx))),
-                    )
-                    .dropdown_menu(move |menu_, _, _| {
-                        let item = |title: String, what: fn(&mut Keel, &mut Window, &mut Context<Keel>)| {
-                            let view = menu.clone();
-                            PopupMenuItem::new(title)
-                                .disabled(no_git)
-                                .on_click(move |_, window, cx| {
-                                    view.update(cx, |this, cx| what(this, window, cx))
-                                })
-                        };
-                        menu_
-                            .item(item(t!("add_folders").to_string(), |this, _, cx| {
-                                this.pick_folders(cx)
-                            }))
-                            .item(item(t!("clone_action").to_string(), Keel::open_clone))
-                            .item(item(t!("add_remote_action").to_string(), Keel::open_remote))
-                            .item(item(t!("init_action").to_string(), Keel::pick_init_folder))
-                    })
-                    .into_any_element()
-            }
-        };
-        let refresh = {
-            let view = view.clone();
-            move |_: &mut Window, _: &mut App| {
-                let (main, menu) = (view.clone(), view.clone());
-                DropdownButton::new("refresh-menu")
-                    .with_size(Size::Medium)
-                    .button(
-                        clickable("refresh")
-                            .icon(icon(Lucide::RefreshCw))
-                            .tooltip(t!("refresh").to_string())
-                            .accessibility_label(t!("refresh").to_string())
-                            .on_click(move |_, _, cx| {
-                                main.update(cx, |this, cx| this.refresh_all(cx))
-                            }),
-                    )
-                    .dropdown_menu(move |menu_, _, _| {
-                        let view = menu.clone();
-                        menu_.item(
-                            PopupMenuItem::new(t!("rescan").to_string())
-                                .disabled(scanning || no_roots)
-                                .on_click(move |_, _, cx| {
-                                    view.update(cx, |this, cx| this.rescan(cx))
-                                }),
-                        )
-                    })
-                    .into_any_element()
-            }
-        };
-        let fetch = {
-            let (view, prune) = (view.clone(), self.config.prune);
-            move |text: bool, _: &mut Window, _: &mut App| {
-                let (main, menu) = (view.clone(), view.clone());
-                DropdownButton::new("fetch-menu")
-                    .with_size(Size::Medium)
-                    .disabled(!idle)
-                    .button(
-                        clickable("fetch")
-                            .icon(icon(Lucide::CloudDownload))
-                            .tooltip(t!("fetch").to_string())
-                            .accessibility_label(t!("fetch").to_string())
-                            .when(text, |button| button.label(t!("fetch").to_string()))
-                            .on_click(move |_, _, cx| {
-                                main.update(cx, |this, cx| {
-                                    let prune = this.config.prune;
-                                    this.run(Action::Fetch { prune }, this.targets(), true, cx);
-                                })
-                            }),
-                    )
-                    .dropdown_menu(move |menu_, _, _| {
-                        let view = menu.clone();
-                        menu_.item(
-                            PopupMenuItem::new(t!("fetch_prune").to_string())
-                                .checked(prune)
-                                .on_click(move |_, _, cx| {
-                                    view.update(cx, |this, cx| {
-                                        this.config.prune = !this.config.prune;
-                                        this.save();
-                                        cx.notify();
-                                    })
-                                }),
-                        )
-                    })
-                    .into_any_element()
-            }
-        };
-        let more = {
-            let view = view.clone();
-            move |_: &mut Window, _: &mut App| {
-                let menu = view.clone();
-                DropdownButton::new("more-menu")
-                    .with_size(Size::Medium)
-                    .disabled(!idle)
-                    .button(
-                        clickable("more")
-                            .icon(Icon::empty().path("icons/ellipsis.svg"))
-                            .tooltip(t!("more_actions").to_string())
-                            .accessibility_label(t!("more_actions").to_string()),
-                    )
-                    .dropdown_menu(move |menu_, _, _| {
-                        let (a, b) = (menu.clone(), menu.clone());
-                        menu_
-                            .item(
-                                PopupMenuItem::new(t!("update_submodules").to_string()).on_click(
-                                    move |_, _, cx| {
-                                        a.update(cx, |this, cx| {
-                                            this.run(
-                                                Action::UpdateSubmodules,
-                                                this.targets(),
-                                                true,
-                                                cx,
-                                            )
-                                        })
-                                    },
-                                ),
-                            )
-                            .item(
-                                PopupMenuItem::new(t!("cleanup_branches").to_string()).on_click(
-                                    move |_, _, cx| b.update(cx, |this, cx| this.open_cleanup(cx)),
-                                ),
-                            )
-                    })
-                    .into_any_element()
-            }
-        };
-        let lines = vec![
-            MenuLine {
-                title: t!("update_submodules").to_string(),
-                disabled: !idle,
-                click: click(cx, |this, _, cx| {
-                    this.run(Action::UpdateSubmodules, this.targets(), true, cx);
-                }),
-            },
-            MenuLine {
-                title: t!("cleanup_branches").to_string(),
-                disabled: !idle,
-                click: click(cx, |this, _, cx| this.open_cleanup(cx)),
-            },
+        let more_entries: [(String, KeelAction); 2] = [
+            (t!("update_submodules").into(), |this, _, cx| {
+                this.run(Action::UpdateSubmodules, this.targets(), true, cx);
+            }),
+            (t!("cleanup_branches").into(), |this, _, cx| {
+                this.open_cleanup(cx);
+            }),
         ];
+        let lines = more_entries
+            .iter()
+            .map(|(title, what)| MenuLine {
+                title: title.clone(),
+                disabled: !idle,
+                click: click(cx, *what),
+            })
+            .collect();
 
         let mut bar = ActionBar::new("repo-actions")
             .size(Size::Medium)
@@ -332,26 +320,26 @@ impl Keel {
                     disabled: scanning,
                     click: click(cx, |this, _, cx| this.pick_folders(cx)),
                 },
-                add,
+                add_menu(view.clone(), scanning, no_git),
             )
             .button(
                 Btn::new(
                     "group",
                     click(cx, |this, _, cx| {
-                        this.grouped = !this.grouped;
+                        this.list.grouped = !this.list.grouped;
                         this.arrange(cx);
                     }),
                 )
                 .icon(icon(Lucide::Folder))
                 .text(t!("folders").to_string())
                 .tip(t!("group_by_folder").to_string())
-                .selected(self.grouped),
+                .selected(self.list.grouped),
             )
             .button(
                 Btn::new(
                     "attention",
                     click(cx, |this, _, cx| {
-                        this.attention = !this.attention;
+                        this.list.attention = !this.list.attention;
                         this.arrange(cx);
                     }),
                 )
@@ -359,12 +347,12 @@ impl Keel {
                 .text(t!("needs_attention").to_string())
                 .tip(t!("needs_attention_hint").to_string())
                 // A selected plain button hardly differs from the others.
-                .look(if self.attention {
+                .look(if self.list.attention {
                     Look::Primary
                 } else {
                     Look::Plain
                 })
-                .selected(self.attention),
+                .selected(self.list.attention),
             )
             .custom(
                 Some(MenuLine {
@@ -372,7 +360,7 @@ impl Keel {
                     disabled: false,
                     click: click(cx, |this, _, cx| this.refresh_all(cx)),
                 }),
-                refresh,
+                refresh_menu(view.clone(), scanning || no_roots),
             )
             .spacer()
             .custom(None, move |_, cx| {
@@ -398,7 +386,7 @@ impl Keel {
                         this.run(Action::Fetch { prune }, this.targets(), true, cx);
                     }),
                 },
-                fetch,
+                fetch_menu(view.clone(), self.config.prune, idle),
             )
             .button(
                 Btn::new(
@@ -416,8 +404,8 @@ impl Keel {
                 Btn::new(
                     "switch",
                     click(cx, |this, window, cx| {
-                        if this.switching {
-                            this.switching = false;
+                        if this.switcher.open {
+                            this.switcher.open = false;
                             cx.notify();
                         } else {
                             this.open_switch(window, cx);
@@ -426,10 +414,10 @@ impl Keel {
                 )
                 .icon(icon(Lucide::GitBranch))
                 .text(t!("switch_branch").to_string())
-                .selected(self.switching)
+                .selected(self.switcher.open)
                 .disabled(!idle),
             )
-            .custom_menu(lines, more);
+            .custom_menu(lines, more_menu(view, more_entries, idle));
         if picked > 0 {
             bar = bar.button(
                 Btn::new(
@@ -462,7 +450,7 @@ impl Keel {
             });
         }
         bar.search(SearchField {
-            state: self.filter.clone(),
+            state: self.list.filter.clone(),
             icon: icon(Lucide::Search),
             label: t!("filter").to_string(),
         })
@@ -470,17 +458,17 @@ impl Keel {
 
     /// Which branch to switch to, shown once Switch branch is clicked.
     fn switch_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.switching {
+        if !self.switcher.open {
             return None;
         }
         let count = self.targets().len();
         let idle = self.running.is_none() && self.git().is_some() && count > 0;
-        let empty = self.branch.read(cx).value().trim().is_empty();
+        let empty = self.switcher.input.read(cx).value().trim().is_empty();
         let go = Btn::new(
             "switch-go",
             click(cx, |this, _, cx| {
-                let branch = this.branch.read(cx).value().trim().to_owned();
-                this.switching = false;
+                let branch = this.switcher.input.read(cx).value().trim().to_owned();
+                this.switcher.open = false;
                 this.run_checked(Action::Switch(branch), this.targets(), cx);
             }),
         )
@@ -494,7 +482,7 @@ impl Keel {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(div().w(px(260.)).child(Input::new(&self.branch)))
+                        .child(div().w(px(260.)).child(Input::new(&self.switcher.input)))
                         .child(go)
                         .child(
                             clickable("switch-close")
@@ -503,7 +491,7 @@ impl Keel {
                                 .tooltip(t!("cancel").to_string())
                                 .accessibility_label(t!("cancel").to_string())
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.switching = false;
+                                    this.switcher.open = false;
                                     cx.notify();
                                 })),
                         ),
@@ -515,12 +503,13 @@ impl Keel {
 
     /// Branches of any repository that match what is typed.
     fn suggestions(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let typed = self.branch.read(cx).value().to_lowercase();
+        let typed = self.switcher.input.read(cx).value().to_lowercase();
         if typed.is_empty() {
             return None;
         }
         let names: Vec<&String> = self
-            .branch_names
+            .switcher
+            .names
             .iter()
             .filter(|name| name.to_lowercase().contains(&typed))
             .collect();
@@ -539,7 +528,8 @@ impl Keel {
                         .label(name.clone())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             let name = name.clone();
-                            this.branch
+                            this.switcher
+                                .input
                                 .update(cx, |input, cx| input.set_value(name, window, cx));
                             cx.notify();
                         }))
@@ -554,7 +544,7 @@ impl Keel {
                 .iter()
                 .all(|&index| self.rows.get(index).is_some_and(|row| row.checked));
         let column = |id: &'static str, label: String, column: Column, width: f32| {
-            let arrow = match self.sort {
+            let arrow = match self.list.sort {
                 (sorted, false) if sorted == column => " ▲",
                 (sorted, true) if sorted == column => " ▼",
                 _ => "",
@@ -564,8 +554,8 @@ impl Keel {
                 .cursor_pointer()
                 .child(format!("{label}{arrow}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let descending = this.sort.0 == column && !this.sort.1;
-                    this.sort = (column, descending);
+                    let descending = this.list.sort.0 == column && !this.list.sort.1;
+                    this.list.sort = (column, descending);
                     this.arrange(cx);
                 }))
         };
@@ -620,7 +610,8 @@ impl Keel {
     }
 
     pub(super) fn targets_visible(&self) -> Vec<usize> {
-        self.lines
+        self.list
+            .lines
             .iter()
             .filter_map(|line| match line {
                 Line::Repo(index) => Some(*index),
@@ -630,7 +621,7 @@ impl Keel {
     }
 
     fn line(&self, position: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(line) = self.lines.get(position) else {
+        let Some(line) = self.list.lines.get(position) else {
             return div().into_any_element();
         };
         let index = match line {
@@ -1114,15 +1105,15 @@ impl Keel {
                 .child(
                     uniform_list(
                         "repos",
-                        self.lines.len(),
+                        self.list.lines.len(),
                         cx.processor(|this, range: Range<usize>, _, cx| {
                             range
-                                .filter(|&position| position < this.lines.len())
+                                .filter(|&position| position < this.list.lines.len())
                                 .map(|position| this.line(position, cx))
                                 .collect()
                         }),
                     )
-                    .track_scroll(&self.overview_scroll)
+                    .track_scroll(&self.list.scroll)
                     .flex_1(),
                 )
                 .into_any_element()

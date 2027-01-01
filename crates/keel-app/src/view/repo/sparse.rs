@@ -1,5 +1,6 @@
 //! Choosing which folders and files are checked out.
 
+use keel_git::SparseFile;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -24,7 +25,7 @@ const ROW: f32 = 24.;
 #[derive(Default)]
 pub(super) struct Sparse {
     /// Every tracked file; `None` until git has listed them.
-    files: Option<Result<Vec<(PathBuf, bool)>, String>>,
+    files: Option<Result<Vec<SparseFile>, String>>,
     /// Of each folder, how many of its files are marked and how many it has.
     counts: HashMap<PathBuf, (usize, usize)>,
     /// The tree as shown; built again when a folder is opened or closed.
@@ -38,9 +39,9 @@ fn above(path: &Path) -> impl Iterator<Item = &Path> {
         .filter(|folder| !folder.as_os_str().is_empty())
 }
 
-fn count(files: &[(PathBuf, bool)]) -> HashMap<PathBuf, (usize, usize)> {
+fn count(files: &[SparseFile]) -> HashMap<PathBuf, (usize, usize)> {
     let mut counts: HashMap<PathBuf, (usize, usize)> = HashMap::new();
-    for (path, wanted) in files {
+    for SparseFile { path, wanted } in files {
         for folder in above(path) {
             let (marked, all) = counts.entry(folder.to_path_buf()).or_default();
             *marked += usize::from(*wanted);
@@ -60,14 +61,14 @@ fn tick(id: impl Into<ElementId>, marked: usize, all: usize) -> Checkbox {
 
 impl RepoView {
     pub(in crate::view) fn open_sparse(&mut self, cx: &mut Context<Self>) {
-        self.sparse = Some(Sparse::default());
+        self.dialogs.sparse = Some(Sparse::default());
         self.closed.retain(|(list, _)| *list != List::Sparse);
         let (git, repo) = (self.git.clone(), self.path.clone());
         background(
             cx,
             move || git.sparse_files(&repo),
             |this, files, cx| {
-                if let Some(sparse) = &mut this.sparse {
+                if let Some(sparse) = &mut this.dialogs.sparse {
                     sparse.counts = files.as_deref().map(count).unwrap_or_default();
                     sparse.files = Some(files);
                     this.sparse_rows();
@@ -80,27 +81,29 @@ impl RepoView {
 
     /// Lays out the tree; its folders start closed.
     pub(super) fn sparse_rows(&mut self) {
-        let Some(sparse) = &self.sparse else { return };
+        let Some(sparse) = &self.dialogs.sparse else {
+            return;
+        };
         let Some(Ok(files)) = &sparse.files else {
             return;
         };
-        let paths: Vec<&Path> = files.iter().map(|(path, _)| path.as_path()).collect();
+        let paths: Vec<&Path> = files.iter().map(|file| file.path.as_path()).collect();
         let rows = tree::rows(&paths, false, &|path| {
             !self.closed.contains(&(List::Sparse, path.to_path_buf()))
         });
-        if let Some(sparse) = &mut self.sparse {
+        if let Some(sparse) = &mut self.dialogs.sparse {
             sparse.rows = Rc::new(rows);
         }
     }
 
     /// Marks or unmarks the files `chosen` picks.
     fn mark(&mut self, wanted: bool, chosen: impl Fn(&Path) -> bool, cx: &mut Context<Self>) {
-        if let Some(sparse) = &mut self.sparse
+        if let Some(sparse) = &mut self.dialogs.sparse
             && let Some(Ok(files)) = &mut sparse.files
         {
-            for (path, marked) in files.iter_mut() {
-                if chosen(path) {
-                    *marked = wanted;
+            for file in files.iter_mut() {
+                if chosen(&file.path) {
+                    file.wanted = wanted;
                 }
             }
             sparse.counts = count(files);
@@ -112,7 +115,7 @@ impl RepoView {
         if self.busy {
             return;
         }
-        let Some(Ok(files)) = self.sparse.take().and_then(|sparse| sparse.files) else {
+        let Some(Ok(files)) = self.dialogs.sparse.take().and_then(|sparse| sparse.files) else {
             return;
         };
         self.act(
@@ -123,7 +126,7 @@ impl RepoView {
     }
 
     fn sparse_row(&self, position: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let sparse = self.sparse.as_ref()?;
+        let sparse = self.dialogs.sparse.as_ref()?;
         let row = sparse.rows.get(position)?;
         let line = h_flex()
             .id(("sparse", position))
@@ -160,8 +163,8 @@ impl RepoView {
                     .into_any_element()
             }
             Node::File(index) => {
-                let (file, marked) = sparse.files.as_ref()?.as_ref().ok()?.get(*index)?;
-                let (file, marked) = (file.clone(), *marked);
+                let listed = sparse.files.as_ref()?.as_ref().ok()?.get(*index)?;
+                let (file, marked) = (listed.path.clone(), listed.wanted);
                 line.child(div().w(px(14.)))
                     .child(tick(("sparse-file", position), usize::from(marked), 1))
                     .child(row.label.clone())
@@ -174,7 +177,7 @@ impl RepoView {
     }
 
     pub(super) fn sparse_dialog(&self, dialog: Dialog, cx: &mut Context<Self>) -> Dialog {
-        let Some(sparse) = &self.sparse else {
+        let Some(sparse) = &self.dialogs.sparse else {
             return dialog;
         };
         let mut marked = 0;
@@ -185,7 +188,7 @@ impl RepoView {
                 .child(error.clone())
                 .into_any_element(),
             Some(Ok(files)) => {
-                marked = files.iter().filter(|(_, wanted)| *wanted).count();
+                marked = files.iter().filter(|file| file.wanted).count();
                 let all = files.len();
                 v_flex()
                     .gap_2()
@@ -223,7 +226,7 @@ impl RepoView {
             )
             .child(body);
         let leave = |this: &mut Self, cx: &mut Context<Self>| {
-            this.sparse = None;
+            this.dialogs.sparse = None;
             cx.notify();
         };
         let actions = vec![

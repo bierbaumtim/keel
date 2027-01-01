@@ -18,7 +18,7 @@ pub enum Msg {
 #[derive(Default)]
 pub struct Starter {
     names: Vec<String>,
-    /// What is typed; Keel reports it and draws what the view says.
+    /// What is typed; Keel reports each change.
     draft: String,
     letters: Option<usize>,
     /// Counts the changes of `names`, to recognise a result that came too late.
@@ -42,6 +42,7 @@ impl Starter {
         }
         self.names.push(name.to_owned());
         self.draft.clear();
+        cx.set_value("items", "name", "");
         self.revision += 1;
         self.letters = None;
         cx.save(json!(self.names));
@@ -74,13 +75,16 @@ impl Plugin for Starter {
         "Starter".into()
     }
 
-    fn pages(&self) -> Vec<Item> {
-        vec![Item::new("items", self.tr("Names", "Namen"))]
+    fn language(&mut self, language: &str) {
+        self.german = language.starts_with("de");
+    }
+
+    fn pages(&self) -> Vec<Page> {
+        vec![Page::new("items", self.tr("Names", "Namen"))]
     }
 
     /// The data may be from an older version or damaged: keep what can be read.
-    fn load(&mut self, data: Value, cx: &mut Context<Msg>) {
-        self.german = cx.language().starts_with("de");
+    fn load(&mut self, data: Value, _cx: &mut Context<Msg>) {
         self.names = data
             .as_array()
             .into_iter()

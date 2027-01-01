@@ -46,7 +46,7 @@ Releases: `vX.X.X` (Keel), `protocol/vX.X.X` (protocol and SDK, same version), `
 - Run git through `keel_git::Git`, with arguments as a list, never through a shell. Reject names from outside that start with `-`.
 - Parse only machine-readable git output (`--porcelain`, `-z`, `--format`), never translated messages.
 - Status and other background reads use `core.fsmonitor=false` and `--no-optional-locks`: a scanned repository's config must not start programs.
-- Keel stores no credentials. An SSH passphrase is passed through, never stored or logged. Credentials in URLs are redacted.
+- Keel stores credentials only for plugins and only in the system keychain, apart for each plugin. An SSH passphrase is passed through, never stored or logged. Credentials in URLs are redacted.
 - Push forces only with `--force-with-lease`. Merge and rebase never autostash. Pull and branch switch stash only after the user confirms it in a dialog.
 
 ## Working in this repository

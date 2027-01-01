@@ -55,7 +55,7 @@ pub use extra::Request;
 #[cfg(test)]
 impl RepoView {
     pub(super) fn ask_to_reset_hard(&mut self, cx: &mut gpui_kit::Context<Self>) {
-        self.confirm = Some(Confirm::Reset {
+        self.dialogs.confirm = Some(Confirm::Reset {
             mode: keel_git::Reset::Hard,
             oid: "HEAD".into(),
             subject: String::new(),
@@ -110,10 +110,15 @@ impl EventEmitter<Finished> for RepoView {}
 /// Something in the repository changed; others may want to read it again.
 pub struct Changed;
 
-/// Commits with their places in the graph.
-/// Commits, their graph, how many lanes it is wide, and how many commits
-/// there are in all.
-type Graphed = (Vec<Commit>, Vec<graph::Row>, usize, usize);
+/// The commits of the history as they were read.
+struct Graphed {
+    commits: Vec<Commit>,
+    /// Their lines in the graph; none for search results.
+    rows: Vec<graph::Row>,
+    lanes: usize,
+    /// How many there are in all.
+    total: usize,
+}
 
 #[derive(Debug)]
 struct State {
@@ -186,33 +191,24 @@ enum Confirm {
     RemoveWorktree(PathBuf, bool),
 }
 
-pub struct RepoView {
-    /// The cache of a repository somewhere else: no working tree, only read.
-    remote: bool,
-    /// The branch or tag (full ref name) whose files the explorer shows;
-    /// `None` is the default branch of a copy, else the working tree.
-    rev: Option<String>,
+/// What the overview and the settings decide for every repository tab.
+pub(super) struct Prefs {
     /// As chosen in the overview.
-    pub pull_mode: PullMode,
+    pub(super) pull_mode: PullMode,
     /// From the settings, like `pull_mode`.
-    pub signoff_default: bool,
+    pub(super) signoff_default: bool,
     /// Selecting a conflicted file opens the merge editor.
-    pub merge_editor_default: bool,
-    /// The file the merge editor last opened by itself, so that a refresh
-    /// does not bring it back.
-    auto_merged: Option<PathBuf>,
-    pub prune: bool,
-    pub wrap: bool,
+    pub(super) merge_editor_default: bool,
+    pub(super) prune: bool,
+    pub(super) wrap: bool,
     /// More file name patterns whose values are hidden, from the settings.
-    pub redact: Vec<String>,
-    /// The file whose hidden values are shown.
-    revealed: Option<PathBuf>,
-    /// The stashes there were before a pull that set changes aside; a new one
-    /// left behind could not be restored cleanly.
-    stashed_before: Option<Vec<String>>,
-    git: Git,
-    path: PathBuf,
-    state: Option<State>,
+    pub(super) redact: Vec<String>,
+    /// File lists show whole paths instead of a tree.
+    pub(super) as_list: bool,
+}
+
+/// The selected file and how it is looked at.
+struct ShownFile {
     selected: Option<(PathBuf, Area)>,
     content: Option<Content>,
     /// Of the selected file, read along with its content.
@@ -220,36 +216,33 @@ pub struct RepoView {
     /// Whether the two sides of the conflicted file last read have it.
     sides: Option<(PathBuf, (bool, bool))>,
     text: Option<TextDiff>,
-    /// Outdated answers of slow reads are dropped.
     generation: u64,
-    /// When the last [`RepoView::refresh`] began.
-    refreshed: Instant,
-    content_generation: u64,
     split: bool,
     svg_as_text: bool,
     /// The rows comparing two binary versions.
     hex_rows: std::sync::Arc<Vec<(usize, viewer::Side)>>,
     /// `None` fits pictures into the space there is.
     zoom: Option<f32>,
-    message: Entity<TextareaState>,
-    amend: bool,
-    /// `None` until ticked or unticked here.
-    signoff: Option<bool>,
-    busy: bool,
-    /// Result of the last action.
-    output: String,
+    /// The file whose hidden values are shown.
+    revealed: Option<PathBuf>,
+}
+
+/// How files that can be rendered are looked at.
+struct Rendering {
+    /// Markdown, schemas and APIs are shown as their text, not rendered.
+    raw_markdown: bool,
+    /// Diffs of those show the rendered file instead.
+    rendered_diff: bool,
+    /// The outline of rendered Markdown is hidden.
+    outline_folded: bool,
+    outline_peek: Entity<super::peek::Peek>,
+    /// Whether the two rendered sides scroll together.
+    sync_scroll: bool,
+}
+
+/// What each dialog of the repository holds while it is open.
+struct Dialogs {
     confirm: Option<Confirm>,
-    history: history::History,
-    /// Files switched to editing.
-    edit_files: HashSet<PathBuf>,
-    /// Restored unsaved text that no editor holds yet.
-    drafts: HashMap<PathBuf, crate::config::Draft>,
-    editors: HashMap<PathBuf, edit::Editing>,
-    /// File lists show whole paths instead of a tree.
-    pub as_list: bool,
-    closed: tree::Closed,
-    /// Nodes of schema trees opened or closed by hand, by file.
-    toggled: HashSet<(PathBuf, String)>,
     merge: Option<merge::MergeDialog>,
     rebase: Option<merge::Rebase>,
     /// The dialog that chooses what is checked out.
@@ -258,6 +251,51 @@ pub struct RepoView {
     three: Option<three::Three>,
     conflict: Option<merge::Conflict>,
     inspect: Option<extra::Inspect>,
+}
+
+/// The files being edited.
+struct Edits {
+    /// Files switched to editing.
+    files: HashSet<PathBuf>,
+    /// Restored unsaved text that no editor holds yet.
+    drafts: HashMap<PathBuf, crate::config::Draft>,
+    editors: HashMap<PathBuf, edit::Editing>,
+}
+
+pub struct RepoView {
+    /// The cache of a repository somewhere else: no working tree, only read.
+    remote: bool,
+    /// The branch or tag (full ref name) whose files the explorer shows;
+    /// `None` is the default branch of a copy, else the working tree.
+    rev: Option<String>,
+    pub(super) prefs: Prefs,
+    /// The file the merge editor last opened by itself, so that a refresh
+    /// does not bring it back.
+    auto_merged: Option<PathBuf>,
+    shown: ShownFile,
+    /// The stashes there were before a pull that set changes aside; a new one
+    /// left behind could not be restored cleanly.
+    stashed_before: Option<Vec<String>>,
+    git: Git,
+    path: PathBuf,
+    state: Option<State>,
+    /// Outdated answers of slow reads are dropped.
+    generation: u64,
+    /// When the last [`RepoView::refresh`] began.
+    refreshed: Instant,
+    message: Entity<TextareaState>,
+    amend: bool,
+    /// `None` until ticked or unticked here.
+    signoff: Option<bool>,
+    busy: bool,
+    /// Result of the last action.
+    output: String,
+    dialogs: Dialogs,
+    history: history::History,
+    edits: Edits,
+    closed: tree::Closed,
+    /// Nodes of schema trees opened or closed by hand, by file.
+    toggled: HashSet<(PathBuf, String)>,
     /// The file chosen in the explorer, and the editor showing it.
     file: Option<PathBuf>,
     /// With how it was masked when it was made.
@@ -268,15 +306,7 @@ pub struct RepoView {
     change_rows: Option<(bool, std::rc::Rc<Vec<render::Entry>>)>,
     /// The explorer's tree, and whether it was built as a list.
     file_rows: Option<(bool, std::rc::Rc<Vec<tree::Row>>)>,
-    /// Markdown, schemas and APIs are shown as their text, not rendered.
-    raw_markdown: bool,
-    /// Diffs of those show the rendered file instead.
-    rendered_diff: bool,
-    /// The outline of rendered Markdown is hidden.
-    outline_folded: bool,
-    outline_peek: Entity<super::peek::Peek>,
-    /// Whether the two rendered sides scroll together.
-    sync_scroll: bool,
+    rendering: Rendering,
     /// The pending message last put into the commit field.
     prefilled: Option<String>,
     _message_events: Subscription,
@@ -300,8 +330,13 @@ fn graphed(git: &Git, path: &Path, query: &history::Query) -> Result<Graphed, St
         .max()
         .unwrap_or_default()
         + 1;
-    let read = commits.len();
-    Ok((commits, rows, lanes, read))
+    let total = commits.len();
+    Ok(Graphed {
+        commits,
+        rows,
+        lanes,
+        total,
+    })
 }
 
 /// Runs blocking git work on its own thread and hands the result back.
@@ -335,60 +370,70 @@ impl RepoView {
         let mut this = Self {
             remote,
             rev: None,
-            pull_mode: PullMode::FfOnly,
-            signoff_default: false,
-            merge_editor_default: false,
+            prefs: Prefs {
+                pull_mode: PullMode::FfOnly,
+                signoff_default: false,
+                merge_editor_default: false,
+                prune: true,
+                wrap: false,
+                redact: Vec::new(),
+                as_list: false,
+            },
             auto_merged: None,
-            prune: true,
-            wrap: false,
-            redact: Vec::new(),
-            revealed: None,
+            shown: ShownFile {
+                selected: None,
+                content: None,
+                versions: None,
+                sides: None,
+                text: None,
+                generation: 0,
+                split: false,
+                svg_as_text: false,
+                hex_rows: Default::default(),
+                zoom: None,
+                revealed: None,
+            },
             stashed_before: None,
             git,
             path,
             state: None,
-            selected: None,
-            content: None,
-            versions: None,
-            sides: None,
-            text: None,
             generation: 0,
             refreshed: Instant::now(),
-            content_generation: 0,
-            split: false,
-            svg_as_text: false,
-            hex_rows: Default::default(),
-            zoom: None,
             message,
             amend: false,
             signoff: None,
             busy: false,
             output: String::new(),
-            confirm: None,
+            dialogs: Dialogs {
+                confirm: None,
+                merge: None,
+                rebase: None,
+                sparse: None,
+                three_read: None,
+                three: None,
+                conflict: None,
+                inspect: None,
+            },
             history: history::History::new(window, cx),
-            edit_files: HashSet::new(),
-            drafts: HashMap::new(),
-            editors: HashMap::new(),
-            as_list: false,
+            edits: Edits {
+                files: HashSet::new(),
+                drafts: HashMap::new(),
+                editors: HashMap::new(),
+            },
             closed: Default::default(),
             toggled: HashSet::new(),
-            merge: None,
-            rebase: None,
-            sparse: None,
-            conflict: None,
-            three_read: None,
-            three: None,
-            inspect: None,
             file: None,
             file_view: None,
             file_rows: None,
             change_rows: None,
             scroll: UniformListScrollHandle::new(),
-            raw_markdown: false,
-            rendered_diff: false,
-            outline_folded: true,
-            outline_peek: cx.new(|_| Default::default()),
-            sync_scroll: true,
+            rendering: Rendering {
+                raw_markdown: false,
+                rendered_diff: false,
+                outline_folded: true,
+                outline_peek: cx.new(|_| Default::default()),
+                sync_scroll: true,
+            },
             prefilled: None,
             _message_events: events,
         };
@@ -418,8 +463,8 @@ impl RepoView {
 
     /// Whether the file viewer wraps long lines.
     pub fn set_wrap(&mut self, wrap: bool) {
-        if self.wrap != wrap {
-            self.wrap = wrap;
+        if self.prefs.wrap != wrap {
+            self.prefs.wrap = wrap;
             // Built again when it is next drawn.
             self.file_view = None;
         }
@@ -510,7 +555,7 @@ impl RepoView {
                     {
                         this.rev = None;
                         this.file = None;
-                        this.content = None;
+                        this.shown.content = None;
                         this.file_rows = None;
                     }
                     // A deleted branch must not stay selected for the graph.
@@ -519,8 +564,8 @@ impl RepoView {
                 if let Ok(stashes) = &state.stashes
                     && this.history.retain_opened(stashes)
                 {
-                    this.content = None;
-                    this.text = None;
+                    this.shown.content = None;
+                    this.shown.text = None;
                 }
                 if this.state.as_ref().map(|old| &old.changes) != Some(&state.changes) {
                     this.change_rows = None;
@@ -535,14 +580,14 @@ impl RepoView {
                     state.sparse = state.sparse.or(old.sparse);
                 }
                 this.state = Some(state);
-                if this.selected.is_none()
-                    && this.merge.is_none()
-                    && let Some(file) = this.drafts.keys().next().cloned()
+                if this.shown.selected.is_none()
+                    && this.dialogs.merge.is_none()
+                    && let Some(file) = this.edits.drafts.keys().next().cloned()
                 {
                     this.select(file, Area::Unstaged, cx);
                 }
                 // The selected file may have moved to the other list or be gone.
-                let kept = this.selected.take().and_then(|(path, area)| {
+                let kept = this.shown.selected.take().and_then(|(path, area)| {
                     let other = match area {
                         Area::Staged => Area::Unstaged,
                         Area::Unstaged => Area::Staged,
@@ -556,8 +601,8 @@ impl RepoView {
                     Some((path, area)) => this.select(path, area, cx),
                     // A commit or stash on display stays as it is.
                     None if this.history.opened.is_some()
-                        || this.inspect.is_some()
-                        || this.merge.is_some() => {}
+                        || this.dialogs.inspect.is_some()
+                        || this.dialogs.merge.is_some() => {}
                     // The explorer follows its file as it changes.
                     None if this.file.is_some() => {
                         if let Some(path) = this.file.clone() {
@@ -565,8 +610,8 @@ impl RepoView {
                         }
                     }
                     None => {
-                        this.content = None;
-                        this.text = None;
+                        this.shown.content = None;
+                        this.shown.text = None;
                     }
                 }
                 this.sync_editors();
@@ -591,12 +636,12 @@ impl RepoView {
                 }
                 // Fewer than asked for are all of them.
                 let mut uncounted = false;
-                if let Ok((read, _, _, total)) = &mut commits
-                    && read.len() >= query.limit
+                if let Ok(graphed) = &mut commits
+                    && graphed.commits.len() >= query.limit
                 {
                     // Until counted again, the same list has as many as before,
                     // so that the pager stays.
-                    *total = (*total).max(this.history.total_of(&query));
+                    graphed.total = graphed.total.max(this.history.total_of(&query));
                     uncounted = true;
                 }
                 this.history.listed = Some((query.refs.clone(), query.search.clone()));
@@ -619,9 +664,9 @@ impl RepoView {
                 // Without a count the list stays as it is.
                 if this.generation == generation
                     && let Ok(count) = count
-                    && let Some(Ok((.., total))) = &mut this.history.commits
+                    && let Some(Ok(graphed)) = &mut this.history.commits
                 {
-                    *total = count;
+                    graphed.total = count;
                     cx.notify();
                 }
             },
@@ -648,7 +693,7 @@ impl RepoView {
             .collect();
         if area == Area::Unstaged {
             // An open editor must stay reachable, whatever git says.
-            for path in self.editors.keys() {
+            for path in self.edits.editors.keys() {
                 if !listed.iter().any(|change| &change.path == path) {
                     listed.push(Cow::Owned(Change {
                         path: path.clone(),
@@ -675,20 +720,20 @@ impl RepoView {
             return;
         };
         let selected = Some((path, area));
-        if self.selected != selected {
-            self.svg_as_text = false;
-            self.zoom = None;
-            self.content = None;
-            self.versions = None;
-            self.text = None;
+        if self.shown.selected != selected {
+            self.shown.svg_as_text = false;
+            self.shown.zoom = None;
+            self.shown.content = None;
+            self.shown.versions = None;
+            self.shown.text = None;
         }
-        self.selected = selected;
+        self.shown.selected = selected;
         self.load(change, Source::Work(area), cx);
     }
 
     fn load(&mut self, change: Change, source: Source, cx: &mut Context<Self>) {
-        self.content_generation += 1;
-        let generation = self.content_generation;
+        self.shown.generation += 1;
+        let generation = self.shown.generation;
         let (git, repo) = (self.git.clone(), self.path.clone());
         background(
             cx,
@@ -700,9 +745,9 @@ impl RepoView {
                 (viewer::load(&git, &repo, &change, &source), sides)
             },
             move |this, ((content, versions), sides), cx| {
-                if this.content_generation == generation {
+                if this.shown.generation == generation {
                     this.follow(versions);
-                    this.sides = sides;
+                    this.shown.sides = sides;
                     this.follow_conflict(cx);
                     this.show(content, cx);
                     this.follow_merge_default(cx);
@@ -719,19 +764,21 @@ impl RepoView {
             _ => None,
         };
         if !matches!(
-            (&self.content, &content),
+            (&self.shown.content, &content),
             (Some(Content::Source(old, _)), Content::Source(new, _)) if old == new
         ) {
             self.file_view = None;
         }
         // Keep the view, and with it the scroll position, if nothing changed.
-        let same = matches!((&self.text, &patch), (Some(old), Some(new)) if &old.patch == new);
+        let same =
+            matches!((&self.shown.text, &patch), (Some(old), Some(new)) if &old.patch == new);
         if let Content::Binary { old, new } = &content {
-            self.hex_rows = std::sync::Arc::new(viewer::hex_rows(old.as_deref(), new.as_deref()));
+            self.shown.hex_rows =
+                std::sync::Arc::new(viewer::hex_rows(old.as_deref(), new.as_deref()));
         }
-        self.content = Some(content);
+        self.shown.content = Some(content);
         if !same {
-            self.text = None;
+            self.shown.text = None;
             if let Some(patch) = patch.filter(|patch| !patch.is_empty()) {
                 let masked = self.masked(Some(&patch));
                 match reveal::diff_files(&patch, masked) {
@@ -744,7 +791,7 @@ impl RepoView {
                         // The line actions follow the selection.
                         let events = cx.subscribe(&state, |_, _, _: &DiffEvent, cx| cx.notify());
                         let preview = self.preview(masked, cx);
-                        self.text = Some(TextDiff {
+                        self.shown.text = Some(TextDiff {
                             preview,
                             state,
                             masked,
@@ -755,7 +802,7 @@ impl RepoView {
                             _events: events,
                         });
                     }
-                    Err(error) => self.content = Some(Content::Message(error)),
+                    Err(error) => self.shown.content = Some(Content::Message(error)),
                 }
             }
         }
@@ -763,7 +810,7 @@ impl RepoView {
     }
 
     fn mode(&self) -> DiffMode {
-        if self.split {
+        if self.shown.split {
             DiffMode::Split
         } else {
             DiffMode::Unified
@@ -771,9 +818,9 @@ impl RepoView {
     }
 
     fn set_split(&mut self, split: bool, cx: &mut Context<Self>) {
-        self.split = split;
+        self.shown.split = split;
         let mode = self.mode();
-        if let Some(text) = &self.text {
+        if let Some(text) = &self.shown.text {
             text.state.update(cx, |state, cx| state.set_mode(mode, cx));
         }
         cx.notify();
@@ -781,7 +828,7 @@ impl RepoView {
 
     /// The changed lines the user has selected in the diff.
     fn selected_lines(&self, cx: &App) -> Vec<Line> {
-        let Some(text) = &self.text else {
+        let Some(text) = &self.shown.text else {
             return Vec::new();
         };
         let Some(range) = text.state.read(cx).selected_lines() else {
@@ -893,7 +940,7 @@ impl RepoView {
     }
 
     fn apply_lines(&mut self, lines: Vec<Line>, action: Apply, cx: &mut Context<Self>) {
-        let Some(text) = &self.text else { return };
+        let Some(text) = &self.shown.text else { return };
         let patch = text.patch.clone();
         self.apply_patch(patch, lines, action, cx);
     }
@@ -920,7 +967,7 @@ impl RepoView {
         if self.busy {
             return;
         }
-        match self.confirm.take() {
+        match self.dialogs.confirm.take() {
             Some(Confirm::Discard(changes)) => self.act(
                 cx,
                 move |git, repo| git.discard(repo, &changes).map(|()| String::new()),
@@ -968,7 +1015,7 @@ impl RepoView {
                 |_, _, _| {},
             ),
             Some(Confirm::MergeEditor(_)) => {
-                if let Some(read) = &mut self.three_read {
+                if let Some(read) = &mut self.dialogs.three_read {
                     read.allowed = true;
                 }
                 cx.notify();
@@ -979,9 +1026,9 @@ impl RepoView {
             Some(Confirm::RemoveWorktree(path, force)) => self.remove_worktree(path, force, cx),
             Some(Confirm::Overwrite(path)) => self.save_edit(path, true, cx),
             Some(Confirm::DropEdits(path)) => {
-                self.editors.remove(&path);
-                self.drafts.remove(&path);
-                self.edit_files.remove(&path);
+                self.edits.editors.remove(&path);
+                self.edits.drafts.remove(&path);
+                self.edits.files.remove(&path);
                 self.refresh(cx);
             }
             Some(Confirm::RemoveRemote(name)) => self.act(
@@ -997,7 +1044,7 @@ impl RepoView {
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let message = self.message.read(cx).value().to_string();
         let amend = self.amend;
-        let signoff = self.signoff.unwrap_or(self.signoff_default);
+        let signoff = self.signoff.unwrap_or(self.prefs.signoff_default);
         let handle = window.window_handle();
         self.act(
             cx,
@@ -1034,7 +1081,7 @@ impl RepoView {
     fn push(&mut self, force: bool, cx: &mut Context<Self>) {
         let behind = Arc::new(AtomicBool::new(false));
         let seen = behind.clone();
-        let mode = match self.pull_mode {
+        let mode = match self.prefs.pull_mode {
             // Diverged by now: a fast-forward cannot work.
             PullMode::FfOnly => PullMode::Rebase,
             mode => mode,
@@ -1050,7 +1097,7 @@ impl RepoView {
                 if succeeded {
                     this.announce(true, cx);
                 } else if behind.load(Ordering::Relaxed) {
-                    this.confirm = Some(Confirm::PullThenPush(mode));
+                    this.dialogs.confirm = Some(Confirm::PullThenPush(mode));
                 }
             },
         );
@@ -1090,7 +1137,7 @@ impl RepoView {
                 let outcome = ended.lock().ok().and_then(|mut slot| slot.take());
                 match (outcome, then) {
                     (Some(Outcome::NeedsStash(_, paths)), Some(then)) => {
-                        this.confirm = Some(Confirm::StashFirst(then, paths, push));
+                        this.dialogs.confirm = Some(Confirm::StashFirst(then, paths, push));
                     }
                     (Some(Outcome::Unresolved(_)), _) => this.show_page(Page::Changes, cx),
                     // Nothing was restored, so the stash is not a spare copy.

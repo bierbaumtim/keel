@@ -17,11 +17,17 @@ pub enum MergeMode {
     Squash,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Incoming {
+    pub oid: String,
+    pub subject: String,
+}
+
 /// What a merge would do, found without touching the working tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
-    /// Commits that would come in, newest first: id and subject.
-    pub commits: Vec<(String, String)>,
+    /// Commits that would come in, newest first.
+    pub commits: Vec<Incoming>,
     pub files: Vec<Change>,
     /// The merge base, which `files` are compared from.
     pub base: String,
@@ -163,7 +169,10 @@ impl crate::Git {
             commits: commits
                 .lines()
                 .filter_map(|line| line.split_once(' '))
-                .map(|(oid, subject)| (oid.to_owned(), subject.to_owned()))
+                .map(|(oid, subject)| Incoming {
+                    oid: oid.to_owned(),
+                    subject: subject.to_owned(),
+                })
                 .collect(),
             files: parse_name_status(&files.stdout),
             base,

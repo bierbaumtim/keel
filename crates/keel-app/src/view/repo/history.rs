@@ -228,7 +228,7 @@ impl History {
     /// How many commits the list read for `query` had in all; 0 for another one.
     pub(super) fn total_of(&self, query: &Query) -> usize {
         match (&self.commits, &self.listed) {
-            (Some(Ok((.., total))), Some((refs, search)))
+            (Some(Ok(Graphed { total, .. })), Some((refs, search)))
                 if refs == &query.refs && search == &query.search =>
             {
                 *total
@@ -263,7 +263,6 @@ impl History {
         gone
     }
 
-    /// The file of a commit or stash that is shown.
     /// The commit of the file on display, and what it did to it.
     pub fn shown_revision(&self) -> Option<(String, Option<keel_git::Kind>)> {
         let opened = self.opened.as_ref()?;
@@ -274,6 +273,7 @@ impl History {
         }
     }
 
+    /// The file of a commit or stash that is shown.
     pub fn shown_path(&self) -> Option<PathBuf> {
         let opened = self.opened.as_ref()?;
         Some(opened.files.get(opened.file?)?.1.path.clone())
@@ -361,6 +361,87 @@ fn lanes(row: super::graph::Row, width: f32) -> impl IntoElement {
     .flex_shrink_0()
 }
 
+/// What can be done with a commit of the history.
+fn commit_menu(menu: PopupMenu, view: &WeakEntity<RepoView>, commit: &Commit) -> PopupMenu {
+    let (subject, merge) = (commit.subject.clone(), commit.parents.len() > 1);
+    let (view, menu_oid) = (view.clone(), commit.oid.clone());
+    let item = |label: String, purpose: Option<fn(String) -> Purpose>| {
+        let (view, oid) = (view.clone(), menu_oid.clone());
+        PopupMenuItem::new(label).on_click(move |_, window, cx| {
+            let oid = oid.clone();
+            let _ = view.update(cx, |this, cx| match purpose {
+                Some(purpose) => this.ask(purpose(oid), window, cx),
+                None => this.act(
+                    cx,
+                    move |git, repo| git.checkout_commit(repo, &oid),
+                    |_, _, _| {},
+                ),
+            });
+        })
+    };
+    let current = |label: String, action: CommitAction| {
+        let (view, oid) = (view.clone(), menu_oid.clone());
+        let subject = subject.clone();
+        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            let (oid, subject) = (oid.clone(), subject.clone());
+            let _ = view.update(cx, |this, cx| match action {
+                CommitAction::CherryPick => {
+                    this.may_conflict(cx, move |git, repo| git.cherry_pick(repo, &oid, merge))
+                }
+                CommitAction::Merge => this.open_merge(oid, subject, cx),
+                CommitAction::Rebase => {
+                    this.dialogs.confirm = Some(Confirm::Rebase(oid, subject));
+                    cx.notify();
+                }
+                CommitAction::Interactive => this.open_rebase(oid, cx),
+            });
+        })
+    };
+    let revert = {
+        let (view, oid) = (view.clone(), menu_oid.clone());
+        PopupMenuItem::new(t!("revert").to_string()).on_click(move |_, _, cx| {
+            let oid = oid.clone();
+            let _ = view.update(cx, |this, cx| {
+                this.may_conflict(cx, move |git, repo| git.revert(repo, &oid, merge))
+            });
+        })
+    };
+    let reset = |label: String, mode: Reset| {
+        let (view, oid) = (view.clone(), menu_oid.clone());
+        let subject = subject.clone();
+        PopupMenuItem::new(label).on_click(move |_, _, cx| {
+            let confirm = Confirm::Reset {
+                mode,
+                oid: oid.clone(),
+                subject: subject.clone(),
+            };
+            let _ = view.update(cx, |this, cx| {
+                this.dialogs.confirm = Some(confirm);
+                cx.notify();
+            });
+        })
+    };
+    menu.item(item(t!("checkout").into(), None))
+        .item(item(t!("branch_here").into(), Some(Purpose::Branch)))
+        .item(item(t!("tag_here").into(), Some(Purpose::Tag)))
+        .separator()
+        .item(current(t!("cherry_pick").into(), CommitAction::CherryPick))
+        .item(current(t!("merge_commit").into(), CommitAction::Merge))
+        .item(current(
+            t!("rebase_onto_commit").into(),
+            CommitAction::Rebase,
+        ))
+        .item(current(
+            t!("rebase_from_here").into(),
+            CommitAction::Interactive,
+        ))
+        .item(revert)
+        .separator()
+        .item(reset(t!("reset_soft").into(), Reset::Soft))
+        .item(reset(t!("reset_mixed").into(), Reset::Mixed))
+        .item(reset(t!("reset_hard").into(), Reset::Hard))
+}
+
 impl RepoView {
     pub(super) fn refs(&self) -> &[Reference] {
         self.state
@@ -371,7 +452,7 @@ impl RepoView {
 
     pub(super) fn commits(&self) -> &[Commit] {
         match &self.history.commits {
-            Some(Ok((commits, ..))) => commits,
+            Some(Ok(graphed)) => &graphed.commits,
             _ => &[],
         }
     }
@@ -399,10 +480,10 @@ impl RepoView {
             return self.close_inspect(cx);
         }
         // A blame or file history is closed; what it covered is kept.
-        if let Some(inspect) = self.inspect.take() {
-            self.content = None;
-            self.text = None;
-            self.selected = inspect.back.or(self.selected.take());
+        if let Some(inspect) = self.dialogs.inspect.take() {
+            self.shown.content = None;
+            self.shown.text = None;
+            self.shown.selected = inspect.back.or(self.shown.selected.take());
         }
         let mut left = Kept::default();
         self.swap_kept(&mut left);
@@ -412,7 +493,7 @@ impl RepoView {
             self.swap_kept(&mut kept);
         }
         // Drops an answer still on its way for the page that was left.
-        self.content_generation += 1;
+        self.shown.generation += 1;
         self.resume_page(cx);
         self.refresh(cx);
         if page == Page::Tags && self.history.hosted.is_none() {
@@ -424,7 +505,7 @@ impl RepoView {
     /// Picks up what a page was doing before its state was set aside.
     pub(super) fn resume_page(&mut self, cx: &mut Context<Self>) {
         // The diff may have been switched between split and unified since.
-        self.set_split(self.split, cx);
+        self.set_split(self.shown.split, cx);
         // Commits and stashes are read once, so ask again for what never came.
         // Changes and files are read again by the refresh.
         if let Some(opened) = &self.history.opened {
@@ -432,7 +513,7 @@ impl RepoView {
                 let (oid, title) = (opened.oid.clone(), opened.title.clone());
                 self.open_commit(oid, title, cx);
             } else if let Some(index) = opened.file
-                && self.content.is_none()
+                && self.shown.content.is_none()
             {
                 self.open_file(index, cx);
             }
@@ -442,25 +523,25 @@ impl RepoView {
     pub(super) fn swap_kept(&mut self, kept: &mut Kept) {
         swap(&mut self.scroll, &mut kept.scroll);
         swap(&mut self.history.opened, &mut kept.opened);
-        swap(&mut self.selected, &mut kept.selected);
+        swap(&mut self.shown.selected, &mut kept.selected);
         swap(&mut self.file, &mut kept.file);
         swap(&mut self.file_view, &mut kept.file_view);
-        swap(&mut self.content, &mut kept.content);
-        swap(&mut self.versions, &mut kept.versions);
-        swap(&mut self.text, &mut kept.text);
-        swap(&mut self.hex_rows, &mut kept.hex_rows);
-        swap(&mut self.zoom, &mut kept.zoom);
-        swap(&mut self.svg_as_text, &mut kept.svg_as_text);
+        swap(&mut self.shown.content, &mut kept.content);
+        swap(&mut self.shown.versions, &mut kept.versions);
+        swap(&mut self.shown.text, &mut kept.text);
+        swap(&mut self.shown.hex_rows, &mut kept.hex_rows);
+        swap(&mut self.shown.zoom, &mut kept.zoom);
+        swap(&mut self.shown.svg_as_text, &mut kept.svg_as_text);
     }
 
     /// Hides the details of the commit or stash on display.
     pub(super) fn close_opened(&mut self, cx: &mut Context<Self>) {
         self.history.opened = None;
         self.history.folded = false;
-        self.selected = None;
-        self.content = None;
-        self.text = None;
-        self.content_generation += 1;
+        self.shown.selected = None;
+        self.shown.content = None;
+        self.shown.text = None;
+        self.shown.generation += 1;
         cx.notify();
     }
 
@@ -522,9 +603,9 @@ impl RepoView {
             file: None,
             loading: true,
         });
-        self.content = None;
-        self.text = None;
-        self.content_generation += 1;
+        self.shown.content = None;
+        self.shown.text = None;
+        self.shown.generation += 1;
         let (git, repo) = (self.git.clone(), self.path.clone());
         let wanted = oid.clone();
         background(
@@ -585,10 +666,10 @@ impl RepoView {
         };
         if opened.file != Some(index) {
             opened.file = Some(index);
-            self.svg_as_text = false;
-            self.zoom = None;
-            self.content = None;
-            self.text = None;
+            self.shown.svg_as_text = false;
+            self.shown.zoom = None;
+            self.shown.content = None;
+            self.shown.text = None;
         }
         self.load(change, source, cx);
     }
@@ -761,10 +842,11 @@ impl RepoView {
     }
 
     fn commit_row(&self, index: usize, width: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let Some(Ok((commits, rows, ..))) = &self.history.commits else {
+        let Some(Ok(Graphed { commits, rows, .. })) = &self.history.commits else {
             return None;
         };
         let commit = commits.get(index)?.clone();
+        let for_menu = commit.clone();
         let hover = self.commit_tip(&commit);
         let graph = rows.get(index).cloned();
         let selected = self
@@ -773,9 +855,7 @@ impl RepoView {
             .as_ref()
             .is_some_and(|opened| opened.oid == commit.oid);
         let (oid, title) = (commit.oid.clone(), commit.subject.clone());
-        let (subject, merge) = (commit.subject.clone(), commit.parents.len() > 1);
         let view = cx.entity().downgrade();
-        let menu_oid = commit.oid.clone();
         let remote = self.remote;
         let cell = |width: f32, text: String| {
             div()
@@ -839,86 +919,10 @@ impl RepoView {
                 .context_menu(move |menu, _, _| {
                     // A cache of a remote repository is only read.
                     if remote {
-                        return menu;
+                        menu
+                    } else {
+                        commit_menu(menu, &view, &for_menu)
                     }
-                    let item = |label: String, purpose: Option<fn(String) -> Purpose>| {
-                        let (view, oid) = (view.clone(), menu_oid.clone());
-                        PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                            let oid = oid.clone();
-                            let _ = view.update(cx, |this, cx| match purpose {
-                                Some(purpose) => this.ask(purpose(oid), window, cx),
-                                None => this.act(
-                                    cx,
-                                    move |git, repo| git.checkout_commit(repo, &oid),
-                                    |_, _, _| {},
-                                ),
-                            });
-                        })
-                    };
-                    let current = |label: String, action: CommitAction| {
-                        let (view, oid) = (view.clone(), menu_oid.clone());
-                        let subject = subject.clone();
-                        PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                            let (oid, subject) = (oid.clone(), subject.clone());
-                            let _ = view.update(cx, |this, cx| match action {
-                                CommitAction::CherryPick => this
-                                    .may_conflict(cx, move |git, repo| {
-                                        git.cherry_pick(repo, &oid, merge)
-                                    }),
-                                CommitAction::Merge => this.open_merge(oid, subject, cx),
-                                CommitAction::Rebase => {
-                                    this.confirm = Some(Confirm::Rebase(oid, subject));
-                                    cx.notify();
-                                }
-                                CommitAction::Interactive => this.open_rebase(oid, cx),
-                            });
-                        })
-                    };
-                    let revert = {
-                        let (view, oid) = (view.clone(), menu_oid.clone());
-                        PopupMenuItem::new(t!("revert").to_string()).on_click(move |_, _, cx| {
-                            let oid = oid.clone();
-                            let _ = view.update(cx, |this, cx| {
-                                this.may_conflict(cx, move |git, repo| {
-                                    git.revert(repo, &oid, merge)
-                                })
-                            });
-                        })
-                    };
-                    let reset = |label: String, mode: Reset| {
-                        let (view, oid) = (view.clone(), menu_oid.clone());
-                        let subject = subject.clone();
-                        PopupMenuItem::new(label).on_click(move |_, _, cx| {
-                            let confirm = Confirm::Reset {
-                                mode,
-                                oid: oid.clone(),
-                                subject: subject.clone(),
-                            };
-                            let _ = view.update(cx, |this, cx| {
-                                this.confirm = Some(confirm);
-                                cx.notify();
-                            });
-                        })
-                    };
-                    menu.item(item(t!("checkout").into(), None))
-                        .item(item(t!("branch_here").into(), Some(Purpose::Branch)))
-                        .item(item(t!("tag_here").into(), Some(Purpose::Tag)))
-                        .separator()
-                        .item(current(t!("cherry_pick").into(), CommitAction::CherryPick))
-                        .item(current(t!("merge_commit").into(), CommitAction::Merge))
-                        .item(current(
-                            t!("rebase_onto_commit").into(),
-                            CommitAction::Rebase,
-                        ))
-                        .item(current(
-                            t!("rebase_from_here").into(),
-                            CommitAction::Interactive,
-                        ))
-                        .item(revert)
-                        .separator()
-                        .item(reset(t!("reset_soft").into(), Reset::Soft))
-                        .item(reset(t!("reset_mixed").into(), Reset::Mixed))
-                        .item(reset(t!("reset_hard").into(), Reset::Hard))
                 })
                 .into_any_element(),
         )
@@ -1189,10 +1193,15 @@ impl RepoView {
         let list = match &self.history.commits {
             None => waiting(t!("loading_history"), cx).into_any_element(),
             Some(Err(error)) => self.note(error.clone(), cx),
-            Some(Ok((commits, ..))) if commits.is_empty() => {
+            Some(Ok(Graphed { commits, .. })) if commits.is_empty() => {
                 nothing(Lucide::GitCommitHorizontal, t!("no_commits")).into_any_element()
             }
-            Some(Ok((commits, _, lanes, total))) => {
+            Some(Ok(Graphed {
+                commits,
+                lanes,
+                total,
+                ..
+            })) => {
                 // A very wide history must not push the text out of view.
                 let width = LANE * (*lanes).min(16) as f32;
                 let (pages, start, shown) =

@@ -10,6 +10,7 @@ mod model;
 mod plugin;
 mod redact;
 mod remote;
+mod secrets;
 mod view;
 mod worker;
 

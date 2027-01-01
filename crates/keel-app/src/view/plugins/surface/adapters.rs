@@ -1,8 +1,15 @@
 //! The components written by hand: they keep state, or take what JSON names
 //! only as data.
 
+mod bar;
+mod inputs;
+mod lists;
+
+use self::bar::bar_button;
+#[cfg(test)]
+pub(super) use self::lists::Entries;
 use std::any::Any;
-use std::collections::VecDeque;
+use std::collections::HashMap;
 
 use gpui_kit::base::input::InputBaseState;
 use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
@@ -37,59 +44,45 @@ use gpui_kit::component::time_field::{TimeField, TimeFieldEvent, TimeFieldState}
 use gpui_kit::component::tree::{Tree, TreeItem, TreeState};
 use gpui_kit::component::{ActiveTheme as _, IndexPath, v_flex};
 use gpui_kit::*;
-use keel_plugin_protocol::Node;
+use keel_plugin_protocol::{MAX_ITEMS, Node};
 use serde_json::{Value, json};
 
 use super::{Choices, MAX_COUNT, Surface, emit, menu_of, strings, style};
 use crate::view::bar::{ActionBar, Btn, Change, Click, SearchField, Tick};
 use std::rc::Rc;
 
+/// The items of a tree by their keys: whether the plugin had each one open,
+/// and the one shown.
+pub(super) type Branches = HashMap<SharedString, (bool, TreeItem)>;
+
 /// What an element keeps between frames.
 pub(super) struct Held {
     /// What it was built from; another value builds it anew.
     key: Value,
-    /// What the plugin sent last as its value.
-    pub(super) given: Option<Value>,
+    /// The items the plugin sent last.
+    given: Option<Value>,
+    /// It has got the value it starts with.
+    started: bool,
     pub(super) state: Box<dyn Any>,
 }
 
-/// A text field of any kind: what it says about itself.
-pub(super) struct Field<M: InputModeKind> {
-    pub(super) state: Entity<InputBaseState<M>>,
-    /// Typed and reported, and not yet sent back: a late echo of it must not
-    /// replace what has been typed since.
-    sent: VecDeque<String>,
-    _changes: Subscription,
+/// The state of a control, and what follows it: its events or its redraws.
+pub(super) struct Control<T> {
+    pub(super) state: Entity<T>,
+    _follows: Subscription,
 }
 
-type Entry<T> = (Entity<T>, Subscription);
+pub(super) struct TreeView {
+    pub(super) state: Entity<TreeState>,
+    pub(super) branches: Branches,
+    _redraw: Subscription,
+}
 
-/// A button of `icon_button`, which tells the plugin when it is clicked.
-fn bar_button(node: &Node, surface: &WeakEntity<Surface>) -> Btn {
-    let (surface, id) = (surface.clone(), node.id.clone());
-    let wants = node.wants("on_click");
-    let click: Click = Rc::new(move |_, cx| {
-        if wants {
-            let _ = surface.update(cx, |_, cx| emit(cx, &id, "on_click", Value::Null));
-        }
-    });
-    let mut button = Btn::new(node.id.clone(), click)
-        .disabled(node.flag("disabled"))
-        .selected(node.flag("selected"));
-    if let Some(name) = node.text("icon") {
-        button = button.icon(super::lucide(Some(name)));
-    }
-    if let Some(text) = node.text("text") {
-        button = button.text(text);
-    }
-    if let Some(label) = node.text("label") {
-        button = button.tip(label);
-    }
-    match node.text("variant") {
-        Some("primary") => button.primary(),
-        Some("ghost") | None if node.text("text").is_none() => button.ghost(),
-        _ => button,
-    }
+struct Scroller {
+    state: Entity<MessageScrollerState>,
+    /// The messages it was last told of.
+    count: usize,
+    _redraw: Subscription,
 }
 
 fn styled<E: Styled + IntoElement>(node: &Node, mut element: E) -> AnyElement {
@@ -100,7 +93,7 @@ fn styled<E: Styled + IntoElement>(node: &Node, mut element: E) -> AnyElement {
 /// The objects of a property that is a list.
 fn objects<'a>(node: &'a Node, name: &str) -> impl Iterator<Item = &'a Value> {
     let list = node.props.get(name).and_then(Value::as_array);
-    list.into_iter().flatten().take(MAX_COUNT)
+    list.into_iter().flatten().take(MAX_ITEMS)
 }
 
 fn word(value: &Value, name: &str) -> SharedString {
@@ -116,17 +109,13 @@ fn number(node: &Node, name: &str, or: f32) -> f32 {
     node.number(name).map_or(or, |value| value as f32)
 }
 
-fn date(value: Option<&str>) -> Option<jiff::civil::Date> {
-    value?.parse().ok()
-}
-
 impl Surface {
     /// The state of an element, made when it is new or `key` differs.
     #[allow(
         clippy::expect_used,
         reason = "the entry is put there right above, with this type"
     )]
-    fn held<T: 'static>(
+    pub(super) fn held<T: 'static>(
         &mut self,
         node: &Node,
         key: Value,
@@ -142,6 +131,7 @@ impl Surface {
             let held = Held {
                 key,
                 given: None,
+                started: false,
                 state: Box::new(make(window, cx)),
             };
             self.held.insert(node.id.clone(), held);
@@ -150,7 +140,33 @@ impl Surface {
         held.state.downcast_mut().expect("just checked")
     }
 
-    /// The value the plugin sends now, if it is not the one it sent before.
+    /// Takes what an element holds into the one built in its place, e.g. for
+    /// another placeholder, unless the plugin has set something since.
+    pub(super) fn carry_over<T: 'static>(
+        &mut self,
+        node: &Node,
+        key: &Value,
+        read: impl FnOnce(&T) -> Value,
+    ) {
+        let replaced = self.held.get(&node.id).filter(|held| held.key != *key);
+        if let Some(old) = replaced.and_then(|held| held.state.downcast_ref::<T>())
+            && !self.pending.contains_key(&node.id)
+        {
+            let value = read(old);
+            self.pending.insert(node.id.clone(), value);
+        }
+    }
+
+    /// What to put into the element: the value it starts with, or one the plugin
+    /// has set since.
+    pub(super) fn value_for(&mut self, node: &Node, name: &str) -> Option<Value> {
+        let set = self.pending.remove(&node.id);
+        let held = self.held.get_mut(&node.id)?;
+        let new = !std::mem::replace(&mut held.started, true);
+        set.or_else(|| new.then(|| node.props.get(name).cloned()).flatten())
+    }
+
+    /// The items the plugin sends now, if they are not the ones it sent before.
     fn changed(&mut self, node: &Node, name: &str) -> Option<Value> {
         let value = node.props.get(name)?;
         let held = self.held.get_mut(&node.id)?;
@@ -161,90 +177,44 @@ impl Surface {
         Some(value.clone())
     }
 
-    /// Single line, several lines or code: what is typed, kept and reported.
-    fn field<M: InputModeKind>(
-        &mut self,
-        node: &Node,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-        build: impl FnOnce(&mut Window, &mut Context<InputBaseState<M>>) -> InputBaseState<M> + 'static,
-    ) -> Entity<InputBaseState<M>> {
-        let key = json!([
-            node.kind,
-            node.props.get("placeholder"),
-            node.props.get("masked"),
-            node.props.get("language"),
-            node.props.get("rows"),
-            node.props.get("min"),
-            node.props.get("max"),
-            node.props.get("step"),
-        ]);
-        let id = node.id.clone();
-        let field = self.held(node, key, window, cx, |window, cx| {
-            let state = cx.new(|cx| build(window, cx));
-            let changes = cx.subscribe_in(
-                &state,
-                window,
-                move |this, state, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) {
-                        let value = state.read(cx).value().to_string();
-                        this.typed::<M>(&id, value, cx);
-                    }
-                },
-            );
-            Field {
-                state,
-                sent: VecDeque::new(),
-                _changes: changes,
-            }
-        });
-        let shown = field.state.clone();
-        if let Some(value) = self.changed(node, "value")
-            && let Some(value) = value.as_str().map(str::to_owned)
-            && let Some(field) = self.field_of::<M>(&node.id)
-        {
-            match field.sent.iter().position(|sent| *sent == value) {
-                Some(at) => drop(field.sent.drain(..=at)),
-                None => {
-                    field.sent.clear();
-                    let state = field.state.clone();
-                    state.update(cx, |state, cx| state.set_value(value, window, cx));
-                }
-            }
-        }
-        shown
-    }
-
-    pub(super) fn field_of<M: InputModeKind>(&mut self, id: &str) -> Option<&mut Field<M>> {
+    /// What an element keeps, if it is of this type.
+    pub(super) fn kept<T: 'static>(&mut self, id: &str) -> Option<&mut T> {
         self.held.get_mut(id)?.state.downcast_mut()
     }
 
-    fn typed<M: InputModeKind>(&mut self, id: &str, value: String, cx: &mut Context<Self>) {
-        if let Some(field) = self.field_of::<M>(id) {
-            field.sent.push_back(value.clone());
-            // A plugin that sends nothing back must not grow this.
-            if field.sent.len() > 64 {
-                field.sent.pop_front();
-            }
-        }
-        emit(cx, id, "on_change", value.into());
-    }
-
-    fn line(
+    /// The control an element keeps. `read` turns an event of it into the value
+    /// the plugin is told of.
+    pub(super) fn control<T: EventEmitter<E> + 'static, E: 'static>(
         &mut self,
         node: &Node,
+        key: Value,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Entity<InputState> {
-        let placeholder = node.text("placeholder").unwrap_or_default().to_owned();
-        let value = node.text("value").unwrap_or_default().to_owned();
-        let masked = node.flag("masked");
-        self.field(node, window, cx, move |window, cx| {
-            InputState::new(window, cx)
-                .placeholder(placeholder)
-                .default_value(value)
-                .masked(masked)
-        })
+        make: impl FnOnce(&mut Window, &mut Context<T>) -> T,
+        read: impl Fn(&T, &E) -> Option<Value> + 'static,
+    ) -> Entity<T> {
+        let id = node.id.clone();
+        let control: &mut Control<T> = self.held(node, key, window, cx, |window, cx| {
+            let state = cx.new(|cx| make(window, cx));
+            let changes = cx.subscribe(&state, move |_, state, event: &E, cx| {
+                if let Some(value) = read(state.read(cx), event) {
+                    emit(cx, &id, "on_change", value);
+                }
+            });
+            Control {
+                state,
+                _follows: changes,
+            }
+        });
+        control.state.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn field_of<M: InputModeKind>(
+        &mut self,
+        id: &str,
+    ) -> Option<&mut Control<InputBaseState<M>>> {
+        self.kept(id)
     }
 
     /// `None` if the kind is not one of these.
@@ -256,273 +226,25 @@ impl Surface {
     ) -> Option<AnyElement> {
         let id = SharedString::from(node.id.clone());
         let element = match node.kind.as_str() {
-            "input" => {
-                let state = self.line(node, window, cx);
-                let mut input = gpui_kit::component::input::Input::new(&state);
-                if let Some(prefix) = node.text("prefix") {
-                    input = input.prefix(super::lucide(Some(prefix)));
-                }
-                styled(node, input)
-            }
             "icon_button" => {
                 let button = bar_button(node, &cx.weak_entity());
                 let element = button.build(id.clone(), gpui_kit::component::Size::Medium);
                 styled(node, element)
             }
             "spacer" => styled(node, div().flex_1()),
-            "action_bar" => {
-                let surface = cx.weak_entity();
-                let size = match node.text("size") {
-                    Some("small") => gpui_kit::component::Size::Small,
-                    Some("xsmall") => gpui_kit::component::Size::XSmall,
-                    _ => gpui_kit::component::Size::Medium,
-                };
-                let mut bar = ActionBar::new(id.clone()).size(size);
-                for child in &node.children {
-                    match child.kind.as_str() {
-                        "icon_button" => bar = bar.button(bar_button(child, &surface)),
-                        "input" => {
-                            bar = bar.search(SearchField {
-                                state: self.line(child, window, cx),
-                                icon: super::lucide(Some(child.text("prefix").unwrap_or("search"))),
-                                label: child.text("placeholder").unwrap_or_default().to_owned(),
-                            });
-                        }
-                        "checkbox" => {
-                            let (node_id, surface) = (child.id.clone(), surface.clone());
-                            let event = if child.wants("on_click") {
-                                "on_click"
-                            } else {
-                                "on_change"
-                            };
-                            let change: Change = Rc::new(move |checked, _, cx| {
-                                let _ = surface.update(cx, |_, cx| {
-                                    emit(cx, &node_id, event, Value::from(checked))
-                                });
-                            });
-                            let label = child.text("label").unwrap_or_default();
-                            let checked = child.props.get("checked").and_then(Value::as_bool);
-                            let tick =
-                                Tick::new(child.id.clone(), label, checked == Some(true), change)
-                                    .disabled(child.flag("disabled"));
-                            bar = bar.tick(tick);
-                        }
-                        "text" => {
-                            let text = child.text("text").unwrap_or_default().to_owned();
-                            bar = bar.custom(None, move |_, cx| {
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(text.clone())
-                                    .into_any_element()
-                            });
-                        }
-                        "select" => {
-                            // The list is built as a page's is; the bar draws it
-                            // in a width of its own.
-                            drop(self.select(child, window, cx));
-                            let Some(choice) = self.selects.get(&child.id) else {
-                                continue;
-                            };
-                            let state = choice.state.clone();
-                            let options = strings(child, "options");
-                            let (node_id, owner) = (child.id.clone(), surface.clone());
-                            let pick: crate::view::bar::Pick = Rc::new(move |value, _, cx| {
-                                let _ = owner.update(cx, |_, cx| {
-                                    emit(cx, &node_id, "on_change", value.into())
-                                });
-                            });
-                            let title = child.text("label").unwrap_or_default().to_owned();
-                            bar = bar.choice(
-                                crate::view::bar::Choice {
-                                    title: if title.is_empty() {
-                                        child.id.clone()
-                                    } else {
-                                        title
-                                    },
-                                    options,
-                                    selected: child.text("selected").map(str::to_owned),
-                                    pick,
-                                },
-                                move |_, _| {
-                                    gpui_kit::component::select::Select::new(&state)
-                                        .into_any_element()
-                                },
-                            );
-                        }
-                        "spacer" => bar = bar.spacer(),
-                        _ => {}
-                    }
-                }
-                super::wrapped(node, bar)
-            }
-            "number_input" => {
-                let step = node.number("step").filter(|step| *step > 0.).unwrap_or(1.);
-                let low = node.number("min").unwrap_or(f64::MIN);
-                let high = node.number("max").unwrap_or(f64::MAX).max(low);
-                let value = node.text("value").unwrap_or_default().to_owned();
-                let placeholder = node.text("placeholder").unwrap_or_default().to_owned();
-                // The state steps within the bounds by itself.
-                let state = self.field(node, window, cx, move |window, cx| {
-                    InputState::new(window, cx)
-                        .step(step)
-                        .min(low)
-                        .max(high)
-                        .placeholder(placeholder)
-                        .default_value(value)
-                });
-                styled(node, NumberInput::new(&state))
-            }
-            "textarea" => {
-                let placeholder = node.text("placeholder").unwrap_or_default().to_owned();
-                let value = node.text("value").unwrap_or_default().to_owned();
-                let rows = (number(node, "rows", 4.) as usize).clamp(1, 100);
-                let state = self.field(node, window, cx, move |window, cx| {
-                    TextareaState::new(window, cx)
-                        .rows(rows)
-                        .placeholder(placeholder)
-                        .default_value(value)
-                });
-                styled(node, Textarea::new(&state))
-            }
-            "editor" => {
-                let value = node.text("value").unwrap_or_default().to_owned();
-                let language = node.text("language").unwrap_or("text").to_owned();
-                let state = self.field(node, window, cx, move |window, cx| {
-                    EditorState::new(window, cx)
-                        .language(language)
-                        .line_number(true)
-                        .default_value(value)
-                });
-                let element = div()
-                    .w_full()
-                    .h(px(120.))
-                    .flex_shrink_0()
-                    .child(Editor::new(&state).h_full());
-                styled(node, element)
-            }
-            "slider" => {
-                let (low, high) = (number(node, "min", 0.), number(node, "max", 100.));
-                let high = high.max(low + 1.);
-                let step = number(node, "step", 1.).abs().max(f32::EPSILON);
-                let start = number(node, "value", low).clamp(low, high);
-                let owner = node.id.clone();
-                let key = json!([low, high, step]);
-                let entry = self.held(node, key, window, cx, |_, cx| {
-                    let state = cx.new(|_| {
-                        SliderState::new()
-                            .min(low)
-                            .max(high)
-                            .step(step)
-                            .default_value(start)
-                    });
-                    let changes = cx.subscribe(&state, move |_, _, event: &SliderEvent, cx| {
-                        if let SliderEvent::Change(SliderValue::Single(value)) = event {
-                            emit(cx, &owner, "on_change", json!(value));
-                        }
-                    });
-                    (state, changes)
-                });
-                let state = entry.0.clone();
-                if let Some(value) = self.changed(node, "value").and_then(|v| v.as_f64()) {
-                    let value = (value as f32).clamp(low, high);
-                    state.update(cx, |state, cx| state.set_value(value, window, cx));
-                }
-                styled(node, Slider::new(&state))
-            }
-            "color_picker" | "color_select" => {
-                let owner = node.id.clone();
-                let entry = self.held(node, Value::Null, window, cx, |window, cx| {
-                    let state = cx.new(|cx| ColorPickerState::new(window, cx));
-                    let changes =
-                        cx.subscribe(&state, move |_, _, event: &ColorPickerEvent, cx| {
-                            let ColorPickerEvent::Change(color) = event;
-                            if let Some(color) = color {
-                                emit(cx, &owner, "on_change", color.to_hex().into());
-                            }
-                        });
-                    (state, changes)
-                });
-                let state = entry.0.clone();
-                if let Some(color) = self.changed(node, "value")
-                    && let Some(color) = color.as_str().and_then(|c| Hsla::parse_hex(c).ok())
-                {
-                    state.update(cx, |state, cx| state.set_value(color, window, cx));
-                }
-                match node.kind.as_str() {
-                    "color_select" => styled(node, ColorSelect::new(&state)),
-                    _ => styled(node, ColorPicker::new(&state)),
-                }
-            }
-            "date_picker" => {
-                let owner = node.id.clone();
-                let entry = self.held(node, Value::Null, window, cx, |window, cx| {
-                    let state = cx.new(|cx| DatePickerState::new(window, cx));
-                    let changes = cx.subscribe(&state, move |_, _, event: &DatePickerEvent, cx| {
-                        let DatePickerEvent::Change(chosen) = event;
-                        if let DateTime::Single(Some(chosen)) = chosen {
-                            let day = chosen.date().to_string();
-                            emit(cx, &owner, "on_change", day.into());
-                        }
-                    });
-                    (state, changes)
-                });
-                let state = entry.0.clone();
-                if let Some(value) = self.changed(node, "value")
-                    && let Some(day) = date(value.as_str())
-                {
-                    state.update(cx, |state, cx| state.set_date(day, window, cx));
-                }
-                styled(node, DatePicker::new(&state))
-            }
-            "calendar" => {
-                let owner = node.id.clone();
-                let entry = self.held(node, Value::Null, window, cx, |window, cx| {
-                    let state = cx.new(|cx| CalendarState::new(window, cx));
-                    let changes = cx.subscribe(&state, move |_, _, event: &CalendarEvent, cx| {
-                        let CalendarEvent::Selected(Date::Single(Some(day))) = event else {
-                            return;
-                        };
-                        emit(cx, &owner, "on_change", day.to_string().into());
-                    });
-                    (state, changes)
-                });
-                let state = entry.0.clone();
-                if let Some(value) = self.changed(node, "value")
-                    && let Some(day) = date(value.as_str())
-                {
-                    state.update(cx, |state, cx| state.set_date(day, window, cx));
-                }
-                styled(node, Calendar::new(&state))
-            }
-            "time_field" => {
-                let owner = node.id.clone();
-                let entry = self.held(node, Value::Null, window, cx, |window, cx| {
-                    let state = cx.new(|cx| TimeFieldState::new(window, cx));
-                    let changes = cx.subscribe(&state, move |_, _, event: &TimeFieldEvent, cx| {
-                        let TimeFieldEvent::Change(time) = event;
-                        emit(cx, &owner, "on_change", time.to_string().into());
-                    });
-                    (state, changes)
-                });
-                let state = entry.0.clone();
-                if let Some(value) = self.changed(node, "value")
-                    && let Some(time) = value.as_str().and_then(|t| t.parse().ok())
-                {
-                    state.update(cx, |state, cx| state.set_time(time, window, cx));
-                }
-                styled(node, TimeField::new(&state))
-            }
             "message_scroller" => {
                 let count = node.children.len();
-                let entry: &mut (Entity<MessageScrollerState>, usize, Subscription) =
-                    self.held(node, Value::Null, window, cx, |_, cx| {
-                        let state = cx.new(|cx| MessageScrollerState::new(count, cx));
-                        let redraw = cx.observe(&state, |_, _, cx| cx.notify());
-                        (state, count, redraw)
-                    });
-                let (state, before) = (entry.0.clone(), entry.1);
-                entry.1 = count;
+                let scroller: &mut Scroller = self.held(node, Value::Null, window, cx, |_, cx| {
+                    let state = cx.new(|cx| MessageScrollerState::new(count, cx));
+                    let redraw = cx.observe(&state, |_, _, cx| cx.notify());
+                    Scroller {
+                        state,
+                        count,
+                        _redraw: redraw,
+                    }
+                });
+                let before = std::mem::replace(&mut scroller.count, count);
+                let state = scroller.state.clone();
                 if count > before {
                     // Added at the end: what is being read stays where it is.
                     state.update(cx, |state, cx| {
@@ -543,164 +265,21 @@ impl Surface {
                 let element = div().w_full().h(px(160.)).flex_shrink_0().child(scroller);
                 styled(node, element)
             }
-            "questionnaire" => self.questionnaire(node, window, cx),
-            "otp_input" => {
-                let length = (number(node, "length", 6.) as usize).clamp(1, 32);
-                let masked = node.flag("masked");
-                let owner = node.id.clone();
-                let key = json!([length, masked]);
-                let entry = self.held(node, key, window, cx, |window, cx| {
-                    let state = cx.new(|cx| OtpState::new(length, window, cx).masked(masked));
-                    let changes = cx.subscribe(&state, move |_, state, event: &OtpEvent, cx| {
-                        if matches!(event, OtpEvent::Change) {
-                            let value = state.read(cx).value().to_string();
-                            emit(cx, &owner, "on_change", value.into());
-                        }
-                    });
-                    (state, changes)
-                });
-                let state = entry.0.clone();
-                if let Some(value) = self.changed(node, "value")
-                    && let Some(value) = value.as_str().map(str::to_owned)
-                    && state.read(cx).value().as_ref() != value
-                {
-                    state.update(cx, |state, cx| state.set_value(value, window, cx));
-                }
-                super::wrapped(node, OtpInput::new(&state))
-            }
-            "combobox" => {
-                let options: Vec<SharedString> = strings(node, "options")
-                    .into_iter()
-                    .map(SharedString::from)
-                    .collect();
-                let owner = node.id.clone();
-                let key = json!([node.props.get("options")]);
-                let items = options.clone();
-                let entry: &mut Entry<ComboboxState<Choices>> =
-                    self.held(node, key, window, cx, |window, cx| {
-                        let state = cx.new(|cx| {
-                            ComboboxState::new(Choices::new(items), Vec::new(), window, cx)
-                                .multiple(true)
-                                .searchable(true)
-                        });
-                        let changes = cx.subscribe(
-                            &state,
-                            move |_, _, event: &ComboboxEvent<Choices>, cx| {
-                                if let ComboboxEvent::Change(values) = event {
-                                    let values: Vec<String> =
-                                        values.iter().map(|v| v.to_string()).collect();
-                                    emit(cx, &owner, "on_change", json!(values));
-                                }
-                            },
-                        );
-                        (state, changes)
-                    });
-                let state = entry.0.clone();
-                if self.changed(node, "selected").is_some() {
-                    let selected = strings(node, "selected");
-                    let rows: Vec<IndexPath> = options
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, option)| selected.iter().any(|s| s == option.as_ref()))
-                        .map(|(row, _)| IndexPath::default().row(row))
-                        .collect();
-                    state.update(cx, |state, cx| {
-                        state.set_selected_indices(rows, window, cx);
-                    });
-                }
-                styled(node, Combobox::new(&state))
-            }
-            "list" => {
-                let owner = node.id.clone();
-                let key = json!([node.props.get("searchable")]);
-                let searchable = node.flag("searchable");
-                let entry: &mut Entry<ListState<Entries>> =
-                    self.held(node, key, window, cx, |window, cx| {
-                        let state = cx.new(|cx| {
-                            ListState::new(Entries::default(), window, cx).searchable(searchable)
-                        });
-                        let events =
-                            cx.subscribe(&state, move |_, state, event: &ListEvent, cx| {
-                                let (name, row) = match event {
-                                    ListEvent::Select(row) => ("on_select", row),
-                                    ListEvent::Confirm(row) => ("on_open", row),
-                                    ListEvent::Cancel => return,
-                                };
-                                if let Some(key) = state.read(cx).delegate().key(row.row) {
-                                    emit(cx, &owner, name, key.to_string().into());
-                                }
-                            });
-                        (state, events)
-                    });
-                let state = entry.0.clone();
-                if self.changed(node, "items").is_some() {
-                    let items = objects(node, "items")
-                        .map(|item| (word(item, "key"), word(item, "title"), word(item, "detail")))
-                        .collect();
-                    state.update(cx, |list, cx| {
-                        list.delegate_mut().take(items);
-                        cx.notify();
-                    });
-                }
-                let element = div()
-                    .id(id)
-                    .w_full()
-                    .h(px(120.))
-                    .flex_shrink_0()
-                    .child(List::new(&state));
-                styled(node, element)
-            }
-            "tree" => {
-                let entry: &mut Entry<TreeState> =
-                    self.held(node, Value::Null, window, cx, |_, cx| {
-                        let state = cx.new(|cx| TreeState::new(cx));
-                        let redraw = cx.observe(&state, |_, _, cx| cx.notify());
-                        (state, redraw)
-                    });
-                let state = entry.0.clone();
-                if self.changed(node, "items").is_some() {
-                    let items = branches(objects(node, "items"), 0);
-                    state.update(cx, |tree, cx| tree.set_items(items, cx));
-                }
-                let (surface, owner) = (cx.weak_entity(), node.id.clone());
-                let tree = Tree::new(&state, move |row, entry, _, _, _| {
-                    let (surface, owner) = (surface.clone(), owner.clone());
-                    let item = entry.item();
-                    let (key, folder) = (item.id.clone(), entry.is_folder());
-                    let open = match (folder, entry.is_expanded()) {
-                        (false, _) => "  ",
-                        (true, true) => "▾ ",
-                        (true, false) => "▸ ",
-                    };
-                    ListItem::new(row)
-                        .pl(px(8. + 16. * entry.depth() as f32))
-                        .child(format!("{open}{}", item.label))
-                        .on_click(move |_, _, cx| {
-                            let key = key.to_string();
-                            let _ = surface
-                                .update(cx, |_, cx| emit(cx, &owner, "on_select", key.into()));
-                        })
-                });
-                let element = div()
-                    .id(id)
-                    .w_full()
-                    .h(px(120.))
-                    .flex_shrink_0()
-                    .child(tree);
-                styled(node, element)
-            }
             "diff" => {
                 let patch = node.text("patch").unwrap_or_default().to_owned();
                 let key = json!([patch]);
-                let parsed: &mut Option<Entry<DiffState>> =
+                let parsed: &mut Option<Control<DiffState>> =
                     self.held(node, key, window, cx, |_, cx| {
                         let files = DiffFile::parse(&patch).ok()?;
                         let state = cx.new(|cx| DiffState::new(files, cx));
                         let redraw = cx.observe(&state, |_, _, cx| cx.notify());
-                        Some((state, redraw))
+                        Some(Control {
+                            state,
+                            _follows: redraw,
+                        })
                     });
                 match parsed {
-                    Some((state, _)) => {
+                    Some(Control { state, .. }) => {
                         let element = div()
                             .w_full()
                             .h(px(160.))
@@ -719,13 +298,16 @@ impl Surface {
             }
             "carousel" => {
                 let count = node.children.len();
-                let entry: &mut Entry<CarouselState> =
+                let control: &mut Control<CarouselState> =
                     self.held(node, json!(count), window, cx, |_, cx| {
                         let state = cx.new(|_| CarouselState::new(count));
                         let redraw = cx.observe(&state, |_, _, cx| cx.notify());
-                        (state, redraw)
+                        Control {
+                            state,
+                            _follows: redraw,
+                        }
                     });
-                let state = entry.0.clone();
+                let state = control.state.clone();
                 let slides: Vec<_> = node
                     .children
                     .iter()
@@ -806,205 +388,13 @@ impl Surface {
                     Err(_) => super::wrapped(node, keys.to_owned()),
                 }
             }
-            _ => return None,
+            "action_bar" => self.action_bar(node, window, cx),
+            _ => {
+                return self
+                    .input(node, window, cx)
+                    .or_else(|| self.list(node, window, cx));
+            }
         };
         Some(element)
-    }
-}
-
-impl Surface {
-    /// Questions answered one after another.
-    fn questionnaire(
-        &mut self,
-        node: &Node,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let owner = node.id.clone();
-        let key = json!([node.props.get("questions")]);
-        // A key used twice would make no questionnaire at all.
-        let questions = once(objects(node, "questions"));
-        let asked = questions.clone();
-        let built: &mut Entry<QuestionnaireState> =
-            self.held(node, key, window, cx, move |window, cx| {
-                let items: Vec<_> = asked
-                    .iter()
-                    .map(|question| {
-                        let title = word(question, "title");
-                        let flag = |name| question.get(name) == Some(&Value::Bool(true));
-                        let mut item =
-                            QuestionnaireItemDefinition::new(word(question, "key"), title.clone())
-                                .with_required(flag("required"))
-                                .with_multiple(flag("multiple"));
-                        for choice in once(choices_of(question)) {
-                            item = item.with_choice(QuestionnaireChoiceDefinition::new(
-                                word(&choice, "key"),
-                                word(&choice, "title"),
-                            ));
-                        }
-                        if flag("text") {
-                            let input = cx.new(|cx| InputState::new(window, cx));
-                            item = item.with_input(QuestionnaireInputDefinition::new(input, title));
-                        }
-                        item
-                    })
-                    .collect();
-                #[allow(
-                    clippy::expect_used,
-                    reason = "a key twice is a bug of the plugin, which has no way to be reported"
-                )]
-                let state = cx
-                    .new(|cx| QuestionnaireState::new(items, cx).expect("every key is there once"));
-                let events = cx.subscribe(&state, move |_, _, event: &QuestionnaireEvent, cx| {
-                    let QuestionnaireEvent::Submit(submission) = event else {
-                        return;
-                    };
-                    let answers: serde_json::Map<String, Value> = submission
-                        .items()
-                        .iter()
-                        .map(|item| {
-                            let answer = item.answer();
-                            let mut given: Vec<String> =
-                                answer.choices().iter().map(|c| c.to_string()).collect();
-                            given.extend(answer.freeform().map(|text| text.to_string()));
-                            (item.name().to_string(), json!(given))
-                        })
-                        .collect();
-                    emit(cx, &owner, "on_submit", Value::Object(answers));
-                });
-                (state, events)
-            });
-        let state = built.0.clone();
-        let items = questions.iter().map(|question| {
-            let key = word(question, "key");
-            let choices = once(choices_of(question)).into_iter().map(|choice| {
-                let value = word(&choice, "key");
-                QuestionnaireChoice::new(&state, key.clone(), value).child(word(&choice, "title"))
-            });
-            let text = (question.get("text") == Some(&Value::Bool(true)))
-                .then(|| QuestionnaireInput::new(&state, key.clone()));
-            QuestionnaireItem::new(&state, key.clone())
-                .child(word(question, "title"))
-                .child(QuestionnaireChoices::new(&state, key.clone()).children(choices))
-                .children(text)
-                .child(QuestionnaireError::new(&state, key))
-        });
-        let questionnaire = Questionnaire::new(&state)
-            .child(QuestionnaireProgress::new(&state))
-            .children(items)
-            .child(QuestionnaireActions::new(&state));
-        styled(node, questionnaire)
-    }
-}
-
-/// The first of each `key`.
-fn once<'a>(items: impl Iterator<Item = &'a Value>) -> Vec<Value> {
-    let mut seen = std::collections::HashSet::new();
-    items
-        .filter(|item| seen.insert(word(item, "key")))
-        .cloned()
-        .collect()
-}
-
-fn choices_of(question: &Value) -> impl Iterator<Item = &Value> {
-    let choices = question.get("choices").and_then(Value::as_array);
-    choices.into_iter().flatten().take(MAX_COUNT)
-}
-
-/// The items of a tree; deeper ones than anyone would open are left out.
-fn branches<'a>(items: impl Iterator<Item = &'a Value>, depth: usize) -> Vec<TreeItem> {
-    items
-        .map(|item| {
-            let children = item.get("children").and_then(Value::as_array);
-            let children = children.into_iter().flatten().take(MAX_COUNT);
-            let branch = TreeItem::new(word(item, "key"), word(item, "title"))
-                .expanded(item.get("expanded") == Some(&Value::Bool(true)));
-            if depth >= 32 {
-                return branch;
-            }
-            branch.children(branches(children, depth + 1))
-        })
-        .collect()
-}
-
-/// The rows of a list, filtered by what is searched for.
-#[derive(Default)]
-struct Entries {
-    /// Key, title and the line below it.
-    all: Vec<(SharedString, SharedString, SharedString)>,
-    shown: Vec<usize>,
-    query: String,
-    selected: Option<usize>,
-}
-
-impl Entries {
-    fn take(&mut self, items: Vec<(SharedString, SharedString, SharedString)>) {
-        self.all = items;
-        self.filter();
-    }
-
-    fn filter(&mut self) {
-        let query = self.query.to_lowercase();
-        self.shown = (0..self.all.len())
-            .filter(|&at| {
-                self.all.get(at).is_some_and(|(_, title, detail)| {
-                    title.to_lowercase().contains(&query) || detail.to_lowercase().contains(&query)
-                })
-            })
-            .collect();
-    }
-
-    fn key(&self, row: usize) -> Option<&SharedString> {
-        Some(&self.all.get(*self.shown.get(row)?)?.0)
-    }
-}
-
-impl ListDelegate for Entries {
-    type Item = ListItem;
-
-    fn items_count(&self, _: usize, _: &App) -> usize {
-        self.shown.len()
-    }
-
-    fn render_item(
-        &mut self,
-        row: IndexPath,
-        _: &mut Window,
-        cx: &mut Context<ListState<Self>>,
-    ) -> Option<ListItem> {
-        let (key, title, detail) = self.all.get(*self.shown.get(row.row)?)?;
-        let detail = (!detail.is_empty()).then(|| {
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(detail.clone())
-        });
-        Some(
-            ListItem::new(SharedString::from(format!("item {key}")))
-                .selected(self.selected == Some(row.row))
-                .child(v_flex().child(title.clone()).children(detail)),
-        )
-    }
-
-    fn set_selected_index(
-        &mut self,
-        row: Option<IndexPath>,
-        _: &mut Window,
-        cx: &mut Context<ListState<Self>>,
-    ) {
-        self.selected = row.map(|row| row.row);
-        cx.notify();
-    }
-
-    fn perform_search(
-        &mut self,
-        query: &str,
-        _: &mut Window,
-        cx: &mut Context<ListState<Self>>,
-    ) -> Task<()> {
-        self.query = query.to_owned();
-        self.filter();
-        cx.notify();
-        Task::ready(())
     }
 }

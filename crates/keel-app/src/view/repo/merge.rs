@@ -5,6 +5,7 @@ use crate::view::style::OffIf as _;
 use crate::view::style::RowHover as _;
 use crate::view::style::clickable;
 use crate::view::style::{Lucide, icon};
+use keel_git::Incoming;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -173,7 +174,7 @@ impl RepoView {
     /// Takes the conflict from the file just read, keeping the choices if it
     /// is still the same.
     pub(super) fn follow_conflict(&mut self, cx: &mut Context<Self>) {
-        let fresh = self.versions.as_ref().and_then(|(path, versions)| {
+        let fresh = self.shown.versions.as_ref().and_then(|(path, versions)| {
             if !self.conflicted(path) {
                 return None;
             }
@@ -181,10 +182,11 @@ impl RepoView {
             Some((path.clone(), versions.disk.clone(), parts))
         });
         let Some((path, disk, parts)) = fresh else {
-            self.conflict = None;
+            self.dialogs.conflict = None;
             return;
         };
         let same = self
+            .dialogs
             .conflict
             .as_ref()
             .is_some_and(|old| old.path == path && old.disk == disk);
@@ -201,7 +203,7 @@ impl RepoView {
         let file = self
             .conflict_file(&path, &disk, masked)
             .filter(|file| file.conflicts().len() == blocks);
-        self.conflict = file.map(|file| {
+        self.dialogs.conflict = file.map(|file| {
             let state = cx.new(|cx| DiffState::new([file], cx).with_context_lines(None));
             let events = cx.subscribe(&state, |_, _, _: &DiffEvent, cx| cx.notify());
             Conflict {
@@ -228,13 +230,13 @@ impl RepoView {
 
     /// Fills the view again when values are hidden or revealed.
     pub(super) fn sync_conflict_redaction(&mut self, cx: &mut Context<Self>) {
-        let Some(conflict) = &self.conflict else {
+        let Some(conflict) = &self.dialogs.conflict else {
             return;
         };
         // The rule goes by what is viewed, which may be something else.
-        if self.selected.as_ref().map(|(path, _)| path) != Some(&conflict.path)
-            || self.merge.is_some()
-            || self.inspect.is_some()
+        if self.shown.selected.as_ref().map(|(path, _)| path) != Some(&conflict.path)
+            || self.dialogs.merge.is_some()
+            || self.dialogs.inspect.is_some()
         {
             return;
         }
@@ -256,20 +258,20 @@ impl RepoView {
                 state.resolve_conflict(&path, index, choice, cx);
             }
         });
-        if let Some(conflict) = &mut self.conflict {
+        if let Some(conflict) = &mut self.dialogs.conflict {
             conflict.masked = masked;
         }
     }
 
     /// The conflicted file on display, as read.
     pub(in crate::view) fn conflict_file_read(&self) -> Option<(PathBuf, Vec<u8>)> {
-        let conflict = self.conflict.as_ref()?;
+        let conflict = self.dialogs.conflict.as_ref()?;
         Some((conflict.path.clone(), conflict.disk.clone()))
     }
 
     /// Writes the chosen sides and marks the file resolved.
     pub(super) fn resolve_file(&mut self, cx: &mut Context<Self>) {
-        let Some(conflict) = &self.conflict else {
+        let Some(conflict) = &self.dialogs.conflict else {
             return;
         };
         let path = conflict.path.clone();
@@ -294,7 +296,7 @@ impl RepoView {
     pub(super) fn open_merge(&mut self, other: String, title: String, cx: &mut Context<Self>) {
         let mut back = Kept::default();
         self.swap_viewer(&mut back);
-        self.merge = Some(MergeDialog {
+        self.dialogs.merge = Some(MergeDialog {
             other: other.clone(),
             title,
             mode: MergeMode::Ff,
@@ -307,7 +309,7 @@ impl RepoView {
             cx,
             move || git.merge_preview(&repo, &other),
             move |this, preview, cx| {
-                if let Some(dialog) = &mut this.merge
+                if let Some(dialog) = &mut this.dialogs.merge
                     && dialog.other == wanted
                 {
                     let any = preview
@@ -326,14 +328,14 @@ impl RepoView {
 
     /// The file whose diff the merge dialog shows.
     pub(super) fn merge_path(&self) -> Option<PathBuf> {
-        let dialog = self.merge.as_ref()?;
+        let dialog = self.dialogs.merge.as_ref()?;
         let preview = dialog.preview.as_ref()?.as_ref().ok()?;
         Some(preview.files.get(dialog.file?)?.path.clone())
     }
 
     /// Shows what the merge brings to one file.
     pub(super) fn show_merge_file(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(dialog) = &mut self.merge else {
+        let Some(dialog) = &mut self.dialogs.merge else {
             return;
         };
         let Some(Ok(preview)) = &dialog.preview else {
@@ -348,10 +350,10 @@ impl RepoView {
         };
         if dialog.file != Some(index) {
             dialog.file = Some(index);
-            self.svg_as_text = false;
-            self.zoom = None;
-            self.content = None;
-            self.text = None;
+            self.shown.svg_as_text = false;
+            self.shown.zoom = None;
+            self.shown.content = None;
+            self.shown.text = None;
         }
         self.load(change, source, cx);
     }
@@ -362,12 +364,12 @@ impl RepoView {
         self.swap_kept(kept);
         self.scroll = scroll;
         // Drops an answer still on its way.
-        self.content_generation += 1;
+        self.shown.generation += 1;
     }
 
     /// Closes the merge dialog and gives the page its viewer back.
     pub(super) fn close_merge(&mut self, cx: &mut Context<Self>) -> Option<MergeDialog> {
-        let mut dialog = self.merge.take()?;
+        let mut dialog = self.dialogs.merge.take()?;
         self.swap_viewer(&mut dialog.back);
         self.resume_page(cx);
         self.refresh(cx);
@@ -393,7 +395,7 @@ impl RepoView {
             |this, result, cx| {
                 match result {
                     Ok((base, steps)) => {
-                        this.rebase = Some(Rebase {
+                        this.dialogs.rebase = Some(Rebase {
                             base,
                             steps,
                             messages: HashMap::new(),
@@ -413,7 +415,7 @@ impl RepoView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(rebase) = &mut self.rebase else {
+        let Some(rebase) = &mut self.dialogs.rebase else {
             return;
         };
         let Some(step) = rebase.steps.get_mut(index) else {
@@ -440,7 +442,7 @@ impl RepoView {
     }
 
     pub(super) fn move_step(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        if let Some(rebase) = &mut self.rebase
+        if let Some(rebase) = &mut self.dialogs.rebase
             && from < rebase.steps.len()
             && to < rebase.steps.len()
         {
@@ -451,7 +453,9 @@ impl RepoView {
     }
 
     pub(super) fn run_rebase(&mut self, cx: &mut Context<Self>) {
-        let Some(rebase) = &self.rebase else { return };
+        let Some(rebase) = &self.dialogs.rebase else {
+            return;
+        };
         let mut steps = rebase.steps.clone();
         for step in &mut steps {
             step.message = rebase
@@ -462,7 +466,7 @@ impl RepoView {
                 .filter(|text| !text.is_empty());
         }
         let base = rebase.base.clone();
-        self.rebase = None;
+        self.dialogs.rebase = None;
         self.may_conflict(cx, move |git, repo| {
             git.rebase_interactive(repo, base.as_deref(), &steps)
         });
@@ -507,7 +511,7 @@ impl RepoView {
                         .label(t!("abort").to_string())
                         .off_if(self.busy)
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.confirm = Some(Confirm::AbortSquash);
+                            this.dialogs.confirm = Some(Confirm::AbortSquash);
                             cx.notify();
                         })),
                 ),
@@ -543,7 +547,7 @@ impl RepoView {
                         .label(t!("delete_stash").to_string())
                         .off_if(self.busy)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.confirm = Some(Confirm::DropStash(stash.clone()));
+                            this.dialogs.confirm = Some(Confirm::DropStash(stash.clone()));
                             cx.notify();
                         })),
                 ),
@@ -610,7 +614,7 @@ impl RepoView {
                         .icon(icon(Lucide::X))
                         .danger()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.confirm = Some(Confirm::Abort(operation));
+                            this.dialogs.confirm = Some(Confirm::Abort(operation));
                             cx.notify();
                         })),
                 ),
@@ -620,14 +624,23 @@ impl RepoView {
     /// Whether the selected file can be opened in the merge editor: a deleted
     /// side has no column, hidden values stay hidden, typed text is not lost.
     pub(super) fn merge_editor_offered(&self) -> bool {
-        let Some((path, Area::Unstaged)) = &self.selected else {
+        let Some((path, Area::Unstaged)) = &self.shown.selected else {
             return false;
         };
         self.conflicted(path)
-            && !self.editors.get(path).is_some_and(|editing| editing.dirty)
-            && self.conflict.as_ref().is_some_and(|c| c.path == *path)
+            && !self
+                .edits
+                .editors
+                .get(path)
+                .is_some_and(|editing| editing.dirty)
+            && self
+                .dialogs
+                .conflict
+                .as_ref()
+                .is_some_and(|c| c.path == *path)
             && self.hidden().is_none()
             && self
+                .shown
                 .sides
                 .as_ref()
                 .is_some_and(|(of, sides)| of == path && *sides == (true, true))
@@ -635,26 +648,31 @@ impl RepoView {
 
     /// The selected conflicted file: its blocks, and ways to settle it.
     pub(super) fn conflict_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (path, area) = self.selected.clone()?;
+        let (path, area) = self.shown.selected.clone()?;
         if area != Area::Unstaged || !self.conflicted(&path) || self.editing().is_some() {
             return None;
         }
         let (current, incoming) = self.labels_of_sides();
-        let dirty = self.editors.get(&path).is_some_and(|editing| editing.dirty);
-        let read = self.versions.as_ref().filter(|(of, _)| *of == path);
+        let dirty = self
+            .edits
+            .editors
+            .get(&path)
+            .is_some_and(|editing| editing.dirty);
+        let read = self.shown.versions.as_ref().filter(|(of, _)| *of == path);
         let change = self.change(&path, area)?;
-        let conflict = self.conflict.as_ref().filter(|c| c.path == path);
+        let conflict = self.dialogs.conflict.as_ref().filter(|c| c.path == path);
         let button =
             |id: &'static str, label: String| clickable(id).small().label(label).off_if(self.busy);
         let side = |incoming: bool| {
             let path = path.clone();
             cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
-                this.confirm = Some(Confirm::TakeSide(path.clone(), incoming));
+                this.dialogs.confirm = Some(Confirm::TakeSide(path.clone(), incoming));
                 cx.notify();
             })
         };
         // A side without the file deleted it; taking it does the same.
         let sides = self
+            .shown
             .sides
             .as_ref()
             .filter(|(of, _)| *of == path)
@@ -723,7 +741,7 @@ impl RepoView {
         let blocks =
             conflict.map(|conflict| Diff::new(&conflict.state).header_visible(false).size_full());
         // Binary files and pictures have no blocks to choose from.
-        let note = if self.content.is_none() {
+        let note = if self.shown.content.is_none() {
             Some(waiting(t!("loading_file"), cx))
         } else if conflict.is_none() {
             let text = if marked {
@@ -759,7 +777,7 @@ impl RepoView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Dialog {
-        let Some(dialog) = &self.merge else {
+        let Some(dialog) = &self.dialogs.merge else {
             return frame_of;
         };
         let muted = cx.theme().muted_foreground;
@@ -771,7 +789,7 @@ impl RepoView {
                 button
             };
             button.on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(dialog) = &mut this.merge {
+                if let Some(dialog) = &mut this.dialogs.merge {
                     dialog.mode = value;
                     cx.notify();
                 }
@@ -804,7 +822,7 @@ impl RepoView {
                         .commits
                         .iter()
                         .take(100)
-                        .map(|(oid, subject)| {
+                        .map(|Incoming { oid, subject }| {
                             div()
                                 .rounded_md()
                                 .row_hover(false, cx)
@@ -894,7 +912,7 @@ impl RepoView {
                                 .and_then(|index| preview.files.get(index))
                                 .map(|change| self.merge_diff_bar(&change.path, cx)),
                         )
-                        .child(div().flex_1().min_h_0().child(match &self.content {
+                        .child(div().flex_1().min_h_0().child(match &self.shown.content {
                             None if dialog.file.is_some() => {
                                 waiting(t!("loading_file"), cx).into_any_element()
                             }
@@ -956,12 +974,12 @@ impl RepoView {
     /// viewer's own bar acts on the page behind the dialog.
     fn merge_diff_bar(&self, path: &Path, cx: &mut Context<Self>) -> Div {
         let svg = matches!(
-            &self.content,
+            &self.shown.content,
             Some(Content::Pictures { patch: Some(_), .. })
         );
-        let preview = matches!(self.content, Some(Content::Text(_, Some(_))));
-        let text = self.text.is_some()
-            && (matches!(self.content, Some(Content::Text(..))) || self.svg_as_text);
+        let preview = matches!(self.shown.content, Some(Content::Text(_, Some(_))));
+        let text = self.shown.text.is_some()
+            && (matches!(self.shown.content, Some(Content::Text(..))) || self.shown.svg_as_text);
         h_flex()
             .gap_2()
             .child(
@@ -978,11 +996,11 @@ impl RepoView {
                     "merge-svg-text",
                     Lucide::Code,
                     t!("as_text").into(),
-                    self.svg_as_text,
+                    self.shown.svg_as_text,
                 )
                 .small()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.svg_as_text = !this.svg_as_text;
+                    this.shown.svg_as_text = !this.shown.svg_as_text;
                     cx.notify();
                 }))
             }))
@@ -992,10 +1010,10 @@ impl RepoView {
                     "merge-split",
                     Lucide::Columns2,
                     t!("side_by_side").into(),
-                    self.split,
+                    self.shown.split,
                 )
                 .small()
-                .on_click(cx.listener(|this, _, _, cx| this.set_split(!this.split, cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.set_split(!this.shown.split, cx)))
             }))
     }
 
@@ -1005,7 +1023,7 @@ impl RepoView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Dialog {
-        let Some(rebase) = &self.rebase else {
+        let Some(rebase) = &self.dialogs.rebase else {
             return dialog;
         };
         let count = rebase.steps.len();
@@ -1090,7 +1108,7 @@ impl RepoView {
             .text_sm()
             .children(rows);
         let leave = |this: &mut Self, cx: &mut Context<Self>| {
-            this.rebase = None;
+            this.dialogs.rebase = None;
             cx.notify();
         };
         let actions = vec![

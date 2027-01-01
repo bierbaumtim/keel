@@ -88,7 +88,7 @@ impl RepoView {
             Lucide::Undo2,
             t!("reset_here"),
             click(cx, move |this, _, cx| {
-                this.confirm = Some(Confirm::Reset {
+                this.dialogs.confirm = Some(Confirm::Reset {
                     mode: Reset::Keep,
                     oid: oid.clone(),
                     subject: subject.clone(),

@@ -42,6 +42,8 @@ pub(super) fn git(dir: &Path, args: &[&str]) {
 pub(super) fn wait(cx: &mut TestAppContext, view: &Entity<Keel>, done: impl Fn(&Keel) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
+        // Keel pauses on a timer, which the test clock only reaches when moved.
+        cx.executor().advance_clock(Duration::from_millis(1));
         cx.run_until_parked();
         if cx.update(|cx| done(view.read(cx))) {
             return;
@@ -105,6 +107,9 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
                     Setup {
                         git,
                         env_read: true,
+                        secrets: std::sync::Arc::new(crate::secrets::Secrets::new(
+                            std::sync::Arc::new(crate::secrets::MemoryVault::default()),
+                        )),
                         env: Vec::new(),
                         version,
                     }
@@ -176,7 +181,7 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
             keel.run(action, keel.targets(), true, cx);
         });
         wait(cx, &view, |keel| {
-            keel.running.is_none() && keel.refreshing.is_empty()
+            keel.running.is_none() && keel.reading.refreshing.is_empty()
         });
     };
     run(cx, Action::Fetch { prune: true });
@@ -197,9 +202,10 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         view.update(cx, |keel, cx| {
             keel.focus_repo(keel.rows[1].entry.path.clone(), cx);
-            keel.grouped = true;
+            keel.list.grouped = true;
             keel.open_switch(window, cx);
-            keel.branch
+            keel.switcher
+                .input
                 .update(cx, |input, cx| input.set_value("only", window, cx));
             keel.arrange(cx);
         });
@@ -208,7 +214,7 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
     .unwrap();
 
     // Opening the field reads the names it suggests.
-    wait(cx, &view, |keel| keel.branch_names.contains("only-in-a"));
+    wait(cx, &view, |keel| keel.switcher.names.contains("only-in-a"));
 
     wait(cx, &view, |keel| {
         keel.details.as_ref().is_some_and(|details| {
@@ -765,7 +771,7 @@ async fn scans_a_folder_and_runs_bulk_actions(cx: &mut TestAppContext) {
         assert_eq!(keel.running.as_ref().map(|running| running.total), Some(1));
     });
     wait(cx, &view, |keel| {
-        keel.running.is_none() && keel.refreshing.is_empty()
+        keel.running.is_none() && keel.reading.refreshing.is_empty()
     });
 
     // Its open tab goes with it.
@@ -837,6 +843,9 @@ async fn focus_reads_each_repository_once(cx: &mut TestAppContext) {
                     Setup {
                         git,
                         env_read: true,
+                        secrets: std::sync::Arc::new(crate::secrets::Secrets::new(
+                            std::sync::Arc::new(crate::secrets::MemoryVault::default()),
+                        )),
                         env: Vec::new(),
                         version,
                     }
@@ -850,7 +859,7 @@ async fn focus_reads_each_repository_once(cx: &mut TestAppContext) {
     view.update(cx, |keel, cx| keel.add_folders(vec![root.clone()], cx));
     wait(cx, &view, |keel| keel.pending.is_some());
     view.update(cx, |keel, cx| keel.accept_pending(cx));
-    let read = |keel: &Keel| keel.rows.len() == 1 && keel.refreshing.is_empty();
+    let read = |keel: &Keel| keel.rows.len() == 1 && keel.reading.refreshing.is_empty();
     wait(cx, &view, read);
     let started =
         |cx: &mut TestAppContext| cx.update(|cx| view.read(cx).git().unwrap().processes_started());
@@ -858,12 +867,15 @@ async fn focus_reads_each_repository_once(cx: &mut TestAppContext) {
     // Long enough ago: focus reads again, and once even if it comes twice.
     let before = started(cx);
     view.update(cx, |keel, cx| {
-        for at in keel.read_started.values_mut() {
+        for at in keel.reading.started.values_mut() {
             *at -= super::FRESH;
         }
         keel.refresh_on_focus(cx);
         keel.refresh_on_focus(cx);
-        assert_eq!(keel.refreshing.values().collect::<Vec<_>>(), [&false]);
+        assert_eq!(
+            keel.reading.refreshing.values().collect::<Vec<_>>(),
+            [&false]
+        );
     });
     wait(cx, &view, read);
     // Filter config and status.
@@ -872,14 +884,14 @@ async fn focus_reads_each_repository_once(cx: &mut TestAppContext) {
     // Just read: focus leaves it, but not what asks for a read after a change.
     view.update(cx, |keel, cx| {
         // A start ahead of the clock stays fresh however slow this machine is.
-        for at in keel.read_started.values_mut() {
+        for at in keel.reading.started.values_mut() {
             *at = Instant::now() + super::FRESH;
         }
         keel.refresh_on_focus(cx);
-        assert!(keel.refreshing.is_empty());
+        assert!(keel.reading.refreshing.is_empty());
         let path = keel.rows[0].entry.path.clone();
         keel.refresh(vec![path], cx);
-        assert_eq!(keel.refreshing.len(), 1);
+        assert_eq!(keel.reading.refreshing.len(), 1);
     });
     wait(cx, &view, read);
     remove_when_idle(cx, &root);
@@ -909,6 +921,9 @@ async fn looks_across_repositories(cx: &mut TestAppContext) {
                     Setup {
                         git,
                         env_read: true,
+                        secrets: std::sync::Arc::new(crate::secrets::Secrets::new(
+                            std::sync::Arc::new(crate::secrets::MemoryVault::default()),
+                        )),
                         env: Vec::new(),
                         version,
                     }
@@ -1080,6 +1095,9 @@ async fn asks_once_about_repositories_local_changes_block(cx: &mut TestAppContex
                     Setup {
                         git,
                         env_read: true,
+                        secrets: std::sync::Arc::new(crate::secrets::Secrets::new(
+                            std::sync::Arc::new(crate::secrets::MemoryVault::default()),
+                        )),
                         env: Vec::new(),
                         version,
                     }
@@ -1106,7 +1124,7 @@ async fn asks_once_about_repositories_local_changes_block(cx: &mut TestAppContex
         );
     });
     wait(cx, &view, |keel| {
-        keel.running.is_none() && keel.refreshing.is_empty()
+        keel.running.is_none() && keel.reading.refreshing.is_empty()
     });
     cx.update_window(window, |_, window, cx| window.render_frame(cx))
         .unwrap();
@@ -1124,7 +1142,7 @@ async fn asks_once_about_repositories_local_changes_block(cx: &mut TestAppContex
         assert!(keel.stash.is_none());
     });
     wait(cx, &view, |keel| {
-        keel.running.is_none() && keel.refreshing.is_empty()
+        keel.running.is_none() && keel.reading.refreshing.is_empty()
     });
     let read = |name: &str| std::fs::read_to_string(repos.join(name).join("f")).unwrap();
     assert_eq!(read("a"), lines("theirs", "mine"));
@@ -1176,6 +1194,9 @@ async fn opens_the_merge_editor_as_a_dialog(cx: &mut TestAppContext) {
                     Setup {
                         git,
                         env_read: true,
+                        secrets: std::sync::Arc::new(crate::secrets::Secrets::new(
+                            std::sync::Arc::new(crate::secrets::MemoryVault::default()),
+                        )),
                         env: Vec::new(),
                         version,
                     }

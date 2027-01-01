@@ -13,7 +13,7 @@ impl Keel {
     /// choice whose plugin is not running shows Git and stays stored.
     pub(super) fn overview_selected(
         &self,
-        sides: &[(String, keel_plugin_protocol::Item, String)],
+        sides: &[(String, keel_plugin_protocol::Page, String)],
     ) -> usize {
         let Some(chosen) = &self.config.overview_side else {
             return 0;

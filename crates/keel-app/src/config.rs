@@ -43,6 +43,9 @@ pub struct PluginEntry {
     pub id: String,
     pub program: PathBuf,
     pub enabled: bool,
+    /// The names of what it keeps in the keychain, never the values.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
     /// Where it was built from, if Keel did that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<PluginSource>,
@@ -241,7 +244,7 @@ impl Config {
         &mut self,
         program: &Path,
         source: &PluginSource,
-    ) -> Option<&mut PluginEntry> {
+    ) -> Option<(&mut PluginEntry, bool)> {
         let older = |entry: &PluginEntry| {
             entry
                 .source
@@ -251,12 +254,12 @@ impl Config {
         let gone = |entry: &PluginEntry| {
             entry.program.file_name() == program.file_name() && !entry.program.exists()
         };
-        let at = self
-            .plugins
-            .iter()
-            .position(older)
-            .or_else(|| self.plugins.iter().position(gone))?;
-        self.plugins.get_mut(at)
+        // Whether it was built from the same place, or only has its name.
+        let (at, same_source) = match self.plugins.iter().position(older) {
+            Some(at) => (at, true),
+            None => (self.plugins.iter().position(gone)?, false),
+        };
+        Some((self.plugins.get_mut(at)?, same_source))
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -392,6 +395,7 @@ mod tests {
                 id: "demo".into(),
                 program: "/p/demo".into(),
                 enabled: true,
+                secrets: Vec::new(),
                 source: None,
             }],
             active_tab: 1,
@@ -462,6 +466,7 @@ path = "/s/Api/Api.csproj"
             id: id.into(),
             program,
             enabled: true,
+            secrets: Vec::new(),
             source,
         };
         let mut config = Config {
@@ -477,7 +482,7 @@ path = "/s/Api/Api.csproj"
         let mut id = |url: &str, name: &str| {
             config
                 .replaced_by(&new, &source(url, name))
-                .map(|entry| entry.id.clone())
+                .map(|(entry, _)| entry.id.clone())
         };
         assert_eq!(id("u", "p").as_deref(), Some("old"));
         assert_eq!(id("elsewhere", "p").as_deref(), Some("gone"));

@@ -58,9 +58,10 @@ Do not guess a builder method; look it up there.
 | Never `println!`; log with `eprintln!`. Stdout belongs to the protocol, also for child processes: null their stdin, pipe or null their stdout | Keel reports unreadable messages |
 | Call `run` at once in `main`; no slow setup before it | Without an answer within 10 seconds the plugin is stopped |
 | Nothing slow in `update`, `load` or `view`: use a thread and `cx.proxy()` | The plugin stops reacting; Keel stops it when 1024 messages wait |
-| Every id is unique on its page and stays with its item. Give `.id()` to anything clickable in a list that changes | Inputs lose their text; a click reaches another item |
+| Every id is unique on its page and stays with its item. Give `.id()` to inputs and to anything in a list that changes | Inputs lose their text or take another one's |
+| Say what you have once (`sections`, `pages`, `overview`, `settings`, `commands`) and what changes in `content` | Keel ignores a second `register` |
 | What you start, you stop in `closed()`; while it runs say so with `cx.busy` | Without `busy`, Keel kills the plugin at once: `closed` may not run, and processes you detached stay behind |
-| No credentials in `cx.save`; use the system's keychain or existing logins | They are written to a plain file |
+| No credentials in `cx.save`; use existing logins, or `cx.secret_set` and `cx.secret_get` | They are written to a plain file |
 | The package builds exactly one program; commit `Cargo.lock` | Keel's install from git fails, or builds with other versions |
 
 | To show or ask | Use |

@@ -45,6 +45,13 @@ pub struct Match {
     pub text: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SparseFile {
+    pub path: PathBuf,
+    /// Checked out, or to be.
+    pub wanted: bool,
+}
+
 impl crate::Git {
     /// Where `HEAD` has been, newest first.
     pub fn reflog(&self, repo: &Path, limit: usize) -> Result<Vec<ReflogEntry>> {
@@ -229,7 +236,7 @@ impl crate::Git {
     }
 
     /// Every tracked file, and whether it is checked out.
-    pub fn sparse_files(&self, repo: &Path) -> Result<Vec<(PathBuf, bool)>> {
+    pub fn sparse_files(&self, repo: &Path) -> Result<Vec<SparseFile>> {
         let output = self.checked(
             repo,
             &args(&[
@@ -242,12 +249,15 @@ impl crate::Git {
                 "--cached",
             ]),
         )?;
-        let mut files: Vec<(PathBuf, bool)> = output
+        let mut files: Vec<SparseFile> = output
             .stdout
             .split(|&byte| byte == 0)
             .filter_map(|name| {
                 let (tag, path) = name.split_at_checked(2)?;
-                Some((os_path(path), tag != b"S "))
+                Some(SparseFile {
+                    path: os_path(path),
+                    wanted: tag != b"S ",
+                })
             })
             .collect();
         // A conflicted file is listed once per side.
@@ -256,8 +266,8 @@ impl crate::Git {
     }
 
     /// Checks out the files marked, of all that [`Git::sparse_files`] listed.
-    pub fn set_sparse(&self, repo: &Path, files: &[(PathBuf, bool)]) -> Result<String> {
-        if files.iter().all(|(_, wanted)| *wanted) {
+    pub fn set_sparse(&self, repo: &Path, files: &[SparseFile]) -> Result<String> {
+        if files.iter().all(|file| file.wanted) {
             return self.change(repo, &["sparse-checkout", "disable"]);
         }
         let (cone, patterns) = sparse_patterns(files)?;
@@ -282,10 +292,10 @@ impl crate::Git {
 /// What to tell `sparse-checkout set`: folders in cone mode where that means
 /// exactly the files marked (it keeps the files beside and above a chosen
 /// folder), else one pattern for each whole folder and single file.
-fn sparse_patterns(files: &[(PathBuf, bool)]) -> Result<(bool, Vec<String>)> {
+fn sparse_patterns(files: &[SparseFile]) -> Result<(bool, Vec<String>)> {
     // Git's own separator, on every platform.
     let mut names = Vec::new();
-    for (path, wanted) in files {
+    for SparseFile { path, wanted } in files {
         let name = path
             .to_str()
             .filter(|name| !name.contains('\n'))

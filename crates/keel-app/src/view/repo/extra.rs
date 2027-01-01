@@ -87,7 +87,7 @@ impl RepoView {
                     cx.emit(Request::RemovedWorktree(gone));
                 } else if !force {
                     // Git refuses with changes or a lock; offer to insist.
-                    this.confirm = Some(Confirm::RemoveWorktree(again, true));
+                    this.dialogs.confirm = Some(Confirm::RemoveWorktree(again, true));
                 }
             },
         );
@@ -95,20 +95,20 @@ impl RepoView {
 
     /// The window found nothing speaking against the removal.
     pub fn confirm_removal(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.confirm = Some(Confirm::RemoveWorktree(path, false));
+        self.dialogs.confirm = Some(Confirm::RemoveWorktree(path, false));
         cx.notify();
     }
 
     fn take_over(&mut self, path: PathBuf, shown: Shown) {
-        let back = match self.inspect.take() {
+        let back = match self.dialogs.inspect.take() {
             Some(old) => old.back,
-            None => self.selected.take(),
+            None => self.shown.selected.take(),
         };
-        self.selected = None;
-        self.content = None;
-        self.text = None;
-        self.content_generation += 1;
-        self.inspect = Some(Inspect {
+        self.shown.selected = None;
+        self.shown.content = None;
+        self.shown.text = None;
+        self.shown.generation += 1;
+        self.dialogs.inspect = Some(Inspect {
             path,
             shown,
             back,
@@ -117,12 +117,12 @@ impl RepoView {
     }
 
     pub(super) fn close_inspect(&mut self, cx: &mut Context<Self>) {
-        let Some(inspect) = self.inspect.take() else {
+        let Some(inspect) = self.dialogs.inspect.take() else {
             return;
         };
-        self.content = None;
-        self.text = None;
-        self.content_generation += 1;
+        self.shown.content = None;
+        self.shown.text = None;
+        self.shown.generation += 1;
         if let Some(path) = self.file.clone() {
             self.load_chosen(path, cx);
         } else if let Some((path, area)) = inspect.back {
@@ -145,7 +145,7 @@ impl RepoView {
             cx,
             move || git.blame(&repo, &file, revision.as_deref()),
             move |this, result, cx| {
-                if let Some(inspect) = &mut this.inspect
+                if let Some(inspect) = &mut this.dialogs.inspect
                     && inspect.path == path
                     && matches!(inspect.shown, Shown::Blame(None))
                 {
@@ -173,7 +173,7 @@ impl RepoView {
             cx,
             move || git.file_history(&repo, &file, rev.as_deref(), HISTORY),
             move |this, result, cx| {
-                if let Some(inspect) = &mut this.inspect
+                if let Some(inspect) = &mut this.dialogs.inspect
                     && inspect.path == path
                     && let Shown::History { commits, .. } = &mut inspect.shown
                 {
@@ -193,7 +193,7 @@ impl RepoView {
         let Some(Inspect {
             shown: Shown::History { commits, chosen },
             ..
-        }) = &mut self.inspect
+        }) = &mut self.dialogs.inspect
         else {
             return;
         };
@@ -208,14 +208,14 @@ impl RepoView {
         // A second click hides the revision again.
         if *chosen == Some(index) {
             *chosen = None;
-            self.content = None;
-            self.text = None;
-            self.content_generation += 1;
+            self.shown.content = None;
+            self.shown.text = None;
+            self.shown.generation += 1;
             return cx.notify();
         }
         *chosen = Some(index);
-        self.content = None;
-        self.text = None;
+        self.shown.content = None;
+        self.shown.text = None;
         let source = Source::Revision {
             base: commit.parents.first().cloned(),
             rev: commit.oid,
@@ -224,7 +224,7 @@ impl RepoView {
     }
 
     pub(super) fn inspect_page(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let inspect = self.inspect.as_ref()?;
+        let inspect = self.dialogs.inspect.as_ref()?;
         let title = match inspect.shown {
             Shown::Blame(_) => t!("blame_of", file = inspect.path.display().to_string()),
             Shown::History { .. } => t!("history_of", file = inspect.path.display().to_string()),
@@ -241,7 +241,7 @@ impl RepoView {
             .children(self.reveal_toggle(cx))
             .children(
                 (self.hidden().is_none()
-                    && matches!(self.content, Some(Content::Text(_, Some(_)))))
+                    && matches!(self.shown.content, Some(Content::Text(_, Some(_)))))
                 .then(|| self.preview_toggle(cx).small()),
             )
             .child(

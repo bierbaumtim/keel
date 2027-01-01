@@ -33,9 +33,9 @@ pub use conflict::{Choice, Part, has_conflict_markers, is_marker, parse_conflict
 pub use extra::{BlameLine, IGNORED_REVS, Submodule, SubmoduleState, Worktree};
 pub use forge::{ReleaseText, TextSource};
 pub use history::{Commit, RefKind, Reference, Remote, Reset, Search, Stash};
-pub use insight::{Finished, MAX_MATCHES, MAX_RECENT, Match, ReflogEntry};
+pub use insight::{Finished, MAX_MATCHES, MAX_RECENT, Match, ReflogEntry, SparseFile};
 pub use notifications::HostNotification;
-pub use ops::{MergeMode, Preview, Proceed, RebaseAction, RebaseStep};
+pub use ops::{Incoming, MergeMode, Preview, Proceed, RebaseAction, RebaseStep};
 pub use patch::{Hunk, Line, hunks, lines_between};
 pub use pool::{joined, run_pool};
 pub use scan::{Found, MAX_DEPTH, normalize, scan};

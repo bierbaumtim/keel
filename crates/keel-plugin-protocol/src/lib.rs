@@ -5,11 +5,13 @@
 
 mod components;
 
+use std::collections::{BTreeMap, HashMap};
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// The version of this protocol, independent of Keel's and of `gpui-kit`'s.
-pub const VERSION: &str = "0.1";
+pub const VERSION: &str = "0.2";
 
 /// The surface of the one dialog; every other surface is a page.
 pub const DIALOG: &str = "dialog";
@@ -17,10 +19,16 @@ pub const DIALOG: &str = "dialog";
 /// Longest line either side reads.
 pub const MAX_LINE: usize = 8 * 1024 * 1024;
 
-/// Whether the other side's version can be talked to.
+/// Whether the other side's version can be talked to: the major version has to
+/// be the same, and below 1.0 the minor one too.
 pub fn compatible(version: &str) -> bool {
-    let major = |v: &str| v.split('.').next().and_then(|n| n.parse::<u32>().ok());
-    major(version).is_some() && major(version) == major(VERSION)
+    let numbers = |version: &str| {
+        let mut parts = version.split('.').map(|part| part.parse::<u32>().ok());
+        let major = parts.next()??;
+        let minor = parts.next().flatten();
+        Some((major, if major == 0 { minor } else { None }))
+    };
+    numbers(version).is_some() && numbers(version) == numbers(VERSION)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30,10 +38,30 @@ pub enum ToPlugin {
     Hello { protocol: String, language: String },
     /// The plugin was accepted; `data` is what it saved last.
     Ready { data: Value },
+    /// The answer to the `secret` of this number: the value of a `get` that
+    /// found one, the values of a `get_many` by their keys, or why it failed.
+    SecretResult {
+        request: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Secret>,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        values: BTreeMap<String, Secret>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// The user asked to stop a task that says it can be.
+    CancelTask { id: String },
+    /// Keel did not do what the plugin asked; for its author.
+    Rejected { what: String, reason: String },
+    /// Keel is shown in another language now. The plugin answers with `register`
+    /// and everything else again.
+    Language { language: String },
     /// One of its commands was chosen.
     Command { command: String },
     /// A page of it is shown for the first time.
     Show { page: String },
+    /// Its tab was closed: it need not be drawn until the next `show`.
+    Hide { page: String },
     Event {
         surface: String,
         /// The id of the element; empty for `ok` and `cancel` of a dialog.
@@ -41,11 +69,18 @@ pub enum ToPlugin {
         name: String,
         #[serde(default)]
         value: Value,
+        /// The id of the dialog, for events of one.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        dialog: String,
+        /// The version of the tree it happened in.
+        #[serde(default)]
+        version: u64,
     },
     /// A folder chosen after `pick_folder`.
     Folder { id: String, path: String },
-    /// The user folded or unfolded a section of the sidebar; `collapsed` is what
-    /// it should be now. The plugin keeps it and says so with `section_collapsed`.
+    /// The user folded or unfolded a section of the sidebar, named by its id;
+    /// `collapsed` is what it should be now. The plugin keeps it and says so in
+    /// its next `update`.
     Section { section: String, collapsed: bool },
     /// The user changed a setting of the plugin: its id and the new value, a
     /// string, a number or a boolean as the setting's kind says.
@@ -54,36 +89,176 @@ pub enum ToPlugin {
     Unknown,
 }
 
-/// A command or page a plugin adds.
+/// How a page is marked in the sidebar and its tab, drawn as a colored dot.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tone {
+    Good,
+    Warn,
+    Bad,
+    #[serde(other)]
+    Info,
+}
+
+/// A part of the sidebar with entries the plugin fills in while it runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Item {
+pub struct Section {
     pub id: String,
     pub title: String,
-    /// Keys that run a command, such as `secondary-shift-d`; `secondary` is Cmd
-    /// on macOS and Ctrl elsewhere.
+    /// The name of a Lucide icon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// Whether the user can fold it; `update` says whether it is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub collapsible: bool,
+}
+
+impl Section {
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            icon: None,
+            collapsible: false,
+        }
+    }
+
+    pub fn icon(mut self, icon: impl Into<String>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn collapsible(mut self) -> Self {
+        self.collapsible = true;
+        self
+    }
+}
+
+/// A page that is always there, or a side of the Overview.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Page {
+    pub id: String,
+    pub title: String,
+}
+
+impl Page {
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+        }
+    }
+}
+
+/// An entry of the command center.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Command {
+    pub id: String,
+    pub title: String,
+    /// Keys that run it, such as `secondary-shift-d`; `secondary` is Cmd on macOS
+    /// and Ctrl elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shortcut: Option<String>,
-    /// How a page is marked in the sidebar and its tab: `good`, `warn`, `bad` or
-    /// `info`, drawn as a colored dot.
+}
+
+impl Command {
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            shortcut: None,
+        }
+    }
+
+    pub fn shortcut(mut self, keys: impl Into<String>) -> Self {
+        self.shortcut = Some(keys.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FieldKind {
+    Text,
+    Number,
+    Flag,
+    /// One of a newer protocol, which Keel leaves out.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A setting a plugin adds to Keel's settings page, under its name. Keel keeps
+/// nothing: the plugin says what it is in `update`, is told each change and keeps
+/// the value (`save`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Field {
+    pub id: String,
+    pub label: String,
+    pub kind: FieldKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tone: Option<String>,
-    /// A short text after the title of a page in the sidebar.
+    pub description: Option<String>,
+    /// Shown in an empty text field, such as what is used without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+}
+
+impl Field {
+    fn new(id: impl Into<String>, label: impl Into<String>, kind: FieldKind) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            kind,
+            description: None,
+            placeholder: None,
+            min: None,
+            max: None,
+        }
+    }
+
+    pub fn text(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self::new(id, label, FieldKind::Text)
+    }
+
+    pub fn number(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self::new(id, label, FieldKind::Number)
+    }
+
+    pub fn flag(id: impl Into<String>, label: impl Into<String>) -> Self {
+        Self::new(id, label, FieldKind::Flag)
+    }
+
+    pub fn placeholder(mut self, text: impl Into<String>) -> Self {
+        self.placeholder = Some(text.into());
+        self
+    }
+
+    pub fn description(mut self, text: impl Into<String>) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+
+    pub fn range(mut self, min: f64, max: f64) -> Self {
+        self.min = Some(min);
+        self.max = Some(max);
+        self
+    }
+}
+
+/// A page listed in a section.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Entry {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<Tone>,
+    /// A short text after the title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    /// Pages with the same section are listed together under its name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section: Option<String>,
-    /// The Lucide icon of the section these pages are listed under (the first
-    /// page of a section that has one decides).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_icon: Option<String>,
-    /// Whether the section these pages are listed under is folded (the first page
-    /// of a section that says decides). Without it the section cannot be folded
-    /// by this plugin.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub section_collapsed: Option<bool>,
-    /// A button after the title of a page in the sidebar; it runs the command
-    /// of this id.
+    /// A button after the title; it runs the command of this id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<ItemAction>,
 }
@@ -99,43 +274,24 @@ pub struct ItemAction {
     pub command: String,
 }
 
-impl Item {
+impl Entry {
     pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
         Self {
             id: id.into(),
             title: title.into(),
-            shortcut: None,
             tone: None,
             detail: None,
-            section: None,
-            section_icon: None,
-            section_collapsed: None,
             action: None,
         }
     }
 
-    pub fn tone(mut self, tone: impl Into<String>) -> Self {
-        self.tone = Some(tone.into());
+    pub fn tone(mut self, tone: Tone) -> Self {
+        self.tone = Some(tone);
         self
     }
 
     pub fn detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
-        self
-    }
-
-    pub fn section(mut self, section: impl Into<String>) -> Self {
-        self.section = Some(section.into());
-        self
-    }
-
-    pub fn section_icon(mut self, icon: impl Into<String>) -> Self {
-        self.section_icon = Some(icon.into());
-        self
-    }
-
-    pub fn section_collapsed(mut self, collapsed: bool) -> Self {
-        self.section_collapsed = Some(collapsed);
         self
     }
 
@@ -152,74 +308,99 @@ impl Item {
         });
         self
     }
+}
 
-    pub fn shortcut(mut self, keys: impl Into<String>) -> Self {
-        self.shortcut = Some(keys.into());
-        self
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SectionContent {
+    #[serde(default)]
+    pub collapsed: bool,
+    #[serde(default)]
+    pub entries: Vec<Entry>,
+}
+
+/// What a fixed page or side of the Overview shows besides its title.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Mark {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<Tone>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// What changes while a plugin runs. Every part is named by an id of `register`;
+/// a part that is not sent stays as it was.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Content {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub sections: BTreeMap<String, SectionContent>,
+    /// By fixed page or side of the Overview.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub marks: BTreeMap<String, Mark>,
+    /// What each setting is now, as a JSON string, number or boolean.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, Value>,
+    /// The commands that depend on what there is, all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commands: Option<Vec<Command>>,
+}
+
+/// A value that must not show in logs: serialized as its text, hidden in
+/// `Debug` output.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(…)")
     }
 }
 
-/// A setting a plugin adds to Keel's settings page, under its name. Keel keeps
-/// nothing: the plugin is told each change and keeps the value (`save`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Setting {
-    pub id: String,
-    pub label: String,
-    /// `text`, `number` or `flag`; Keel leaves out one it does not know.
-    pub kind: String,
-    /// What it is now, as a JSON string, number or boolean.
-    #[serde(default)]
-    pub value: Value,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// Shown in an empty text field, such as what is used without one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub placeholder: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max: Option<f64>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretOp {
+    Get,
+    GetMany,
+    Set,
+    Delete,
 }
 
-impl Setting {
-    fn new(id: impl Into<String>, label: impl Into<String>, kind: &str, value: Value) -> Self {
+/// Long work of a plugin, listed by Keel while it runs.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Task {
+    pub id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// From 0 to 1; without it Keel shows that it works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f32>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancellable: bool,
+}
+
+impl Task {
+    pub fn new(id: impl Into<String>, title: impl Into<String>) -> Self {
         Self {
             id: id.into(),
-            label: label.into(),
-            kind: kind.into(),
-            value,
-            description: None,
-            placeholder: None,
-            min: None,
-            max: None,
+            title: title.into(),
+            ..Self::default()
         }
     }
 
-    pub fn text(id: impl Into<String>, label: impl Into<String>, value: impl Into<String>) -> Self {
-        Self::new(id, label, "text", Value::from(value.into()))
-    }
-
-    pub fn number(id: impl Into<String>, label: impl Into<String>, value: f64) -> Self {
-        Self::new(id, label, "number", Value::from(value))
-    }
-
-    pub fn flag(id: impl Into<String>, label: impl Into<String>, value: bool) -> Self {
-        Self::new(id, label, "flag", Value::from(value))
-    }
-
-    pub fn placeholder(mut self, text: impl Into<String>) -> Self {
-        self.placeholder = Some(text.into());
+    pub fn detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
         self
     }
 
-    pub fn description(mut self, text: impl Into<String>) -> Self {
-        self.description = Some(text.into());
+    pub fn progress(mut self, progress: f32) -> Self {
+        self.progress = Some(progress);
         self
     }
 
-    pub fn range(mut self, min: f64, max: f64) -> Self {
-        self.min = Some(min);
-        self.max = Some(max);
+    /// Keel shows a button that sends `cancel_task`.
+    pub fn cancellable(mut self) -> Self {
+        self.cancellable = true;
         self
     }
 }
@@ -271,24 +452,32 @@ pub enum Level {
     reason = "few at a time, and moved at once"
 )]
 pub enum FromPlugin {
-    /// The answer to `hello`; sent again when commands or pages change.
+    /// The answer to `hello`: what the plugin has, whatever it holds right now.
+    /// Keel takes only the first one.
     Register {
         protocol: String,
         name: String,
+        /// The plugin's own, as its author names it.
         #[serde(default)]
-        commands: Vec<Item>,
+        version: String,
         #[serde(default)]
-        pages: Vec<Item>,
+        sections: Vec<Section>,
+        #[serde(default)]
+        pages: Vec<Page>,
         /// Sides it adds to the Overview, next to Git. Each is shown like a page
         /// (`show`, `view`, events) under its id, which must not be the id of a
-        /// page; `title` is the label of the switch and `detail` a short count
-        /// after it.
+        /// page; `title` is the label of the switch.
         #[serde(default)]
-        overview: Vec<Item>,
+        overview: Vec<Page>,
         /// Settings for Keel's settings page, under the plugin's name.
         #[serde(default)]
-        settings: Vec<Setting>,
+        settings: Vec<Field>,
+        /// The commands that are always there.
+        #[serde(default)]
+        commands: Vec<Command>,
     },
+    /// What the parts of `register` hold now.
+    Update(Content),
     /// The whole tree of a surface.
     View {
         surface: String,
@@ -297,14 +486,58 @@ pub enum FromPlugin {
         /// The label of a dialog's confirming button; none shows no button.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ok: Option<String>,
+        /// The id of a dialog; another id is another dialog.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        dialog: String,
+        /// The confirming button of a dialog shows that the plugin works.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        busy: bool,
+        /// Counts the trees of a surface; events say which one they came from.
+        #[serde(default)]
+        version: u64,
         tree: Node,
     },
     /// Changes to the tree last sent.
     Patch {
         surface: String,
         patches: Vec<Patch>,
+        #[serde(default)]
+        version: u64,
     },
-    CloseDialog,
+    CloseDialog {
+        id: String,
+    },
+    /// Asks Keel to keep a secret of the plugin in the system's keychain.
+    /// Keel answers each `request` once.
+    Secret {
+        request: u64,
+        op: SecretOp,
+        /// Of every request but `get_many`, which names its `keys`.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        key: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        keys: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<Secret>,
+    },
+    /// Long work: a new id starts a task, a known one says how far it is.
+    Task(Task),
+    TaskDone {
+        id: String,
+    },
+    /// The plugin has dealt with OK and keeps the dialog.
+    DialogAnswered {
+        id: String,
+    },
+    /// Puts a value into the field, list or table with this id on one surface: a
+    /// page, a side, or [`DIALOG`]. The `value` or
+    /// `selected` of a tree only says what one starts with; this changes what
+    /// the user sees of one that is there already.
+    SetValue {
+        surface: String,
+        node: String,
+        value: Value,
+    },
     /// Replaces the plugin's stored data.
     Save {
         data: Value,
@@ -396,13 +629,30 @@ impl Node {
         self.events.iter().any(|name| name == event)
     }
 
-    fn find_mut(&mut self, id: &str) -> Option<&mut Node> {
-        if self.id == id {
-            return Some(self);
-        }
-        self.children
-            .iter_mut()
-            .find_map(|child| child.find_mut(id))
+    /// Compares in place: this runs for every element of every drawing.
+    fn same_but_for_children(&self, other: &Node) -> bool {
+        // Named one by one, so that a new field cannot be forgotten.
+        let Node {
+            id,
+            kind,
+            props,
+            style,
+            hover,
+            active,
+            events,
+            menu,
+            drag,
+            children: _,
+        } = self;
+        *id == other.id
+            && *kind == other.kind
+            && *props == other.props
+            && *style == other.style
+            && *hover == other.hover
+            && *active == other.active
+            && *events == other.events
+            && *menu == other.menu
+            && *drag == other.drag
     }
 
     /// The node without its children.
@@ -456,7 +706,7 @@ fn compare(old: &Node, new: &Node, patches: &mut Vec<Patch>) {
         });
         return;
     }
-    if old.shallow() != new.shallow() {
+    if !old.same_but_for_children(new) {
         patches.push(Patch::Update {
             node: new.shallow(),
         });
@@ -466,24 +716,121 @@ fn compare(old: &Node, new: &Node, patches: &mut Vec<Patch>) {
     }
 }
 
-/// Applies the patches; `false` if one names a node the tree does not have, and
-/// the tree is then not to be trusted.
-pub fn apply(tree: &mut Node, patches: Vec<Patch>) -> bool {
-    patches.into_iter().all(|patch| {
-        match patch {
-            Patch::Update { mut node } => tree.find_mut(&node.id).map(|old| {
-                node.children = std::mem::take(&mut old.children);
-                *old = node;
-            }),
-            Patch::Replace { id, node } => tree.find_mut(&id).map(|old| *old = node),
+/// Levels a tree may have, its root being the first. A `view` deeper than about
+/// 62 cannot be parsed at all, so the limit is below that and can be named.
+pub const MAX_DEPTH: usize = 60;
+
+/// How many entries of a list, of one level of a tree or of other `items` are
+/// shown; Keel says when it cuts one.
+pub const MAX_ITEMS: usize = 10_000;
+
+/// Characters of a title, detail or toast that are shown; Keel says when it
+/// cuts one.
+pub const MAX_TEXT: usize = 1_000;
+
+/// Elements a tree may have: Keel draws every one of them.
+pub const MAX_NODES: usize = 10_000;
+
+/// Why a tree is not taken.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TreeError {
+    NoSuchNode(String),
+    TooDeep,
+    TooLarge,
+}
+
+/// Whether the tree is within the limits.
+pub fn check(tree: &Node) -> Result<(), TreeError> {
+    fn measure(node: &Node, depth: usize, nodes: &mut usize) -> Result<(), TreeError> {
+        count(depth, nodes)?;
+        node.children
+            .iter()
+            .try_for_each(|child| measure(child, depth + 1, nodes))
+    }
+    measure(tree, 1, &mut 0)
+}
+
+fn count(depth: usize, nodes: &mut usize) -> Result<(), TreeError> {
+    *nodes += 1;
+    if depth > MAX_DEPTH {
+        Err(TreeError::TooDeep)
+    } else if *nodes > MAX_NODES {
+        Err(TreeError::TooLarge)
+    } else {
+        Ok(())
+    }
+}
+
+/// The patches still to apply, by the id of the node each is for.
+type Waiting = HashMap<String, Vec<Patch>>;
+
+/// Applies the patches in one pass over the tree. After an error the tree is not
+/// to be trusted.
+pub fn apply(tree: &mut Node, patches: Vec<Patch>) -> Result<(), TreeError> {
+    let mut waiting = Waiting::new();
+    for patch in patches {
+        let (Patch::Update {
+            node: Node { id, .. },
         }
-        .is_some()
-    })
+        | Patch::Replace { id, .. }) = &patch;
+        waiting.entry(id.clone()).or_default().push(patch);
+    }
+    visit(tree, &mut waiting, 1, &mut 0)?;
+    match waiting.into_keys().next() {
+        Some(id) => Err(TreeError::NoSuchNode(id)),
+        None => Ok(()),
+    }
+}
+
+// The limits are checked on the way down, so that replacements inside
+// replacements cannot grow a tree the recursion does not survive.
+fn visit(
+    node: &mut Node,
+    waiting: &mut Waiting,
+    depth: usize,
+    nodes: &mut usize,
+) -> Result<(), TreeError> {
+    // A replacement may have another id, which may have patches of its own.
+    while let Some(patches) = waiting.remove(&node.id) {
+        for patch in patches {
+            match patch {
+                Patch::Update { node: mut new } => {
+                    new.children = std::mem::take(&mut node.children);
+                    *node = new;
+                }
+                Patch::Replace { node: new, .. } => *node = new,
+            }
+        }
+    }
+    count(depth, nodes)?;
+    node.children
+        .iter_mut()
+        .try_for_each(|child| visit(child, waiting, depth + 1, nodes))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_output_hides_secrets() {
+        let asked = FromPlugin::Secret {
+            request: 1,
+            op: SecretOp::Set,
+            key: "token".into(),
+            keys: Vec::new(),
+            value: Some(Secret("hunter2".into())),
+        };
+        let answered = ToPlugin::SecretResult {
+            request: 1,
+            values: BTreeMap::new(),
+            value: Some(Secret("hunter2".into())),
+            error: None,
+        };
+        let shown = format!("{asked:?} {answered:?}");
+        assert!(!shown.contains("hunter2"), "{shown}");
+        assert!(shown.contains("token"));
+    }
     use serde_json::json;
 
     fn node(id: &str, label: &str, children: Vec<Node>) -> Node {
@@ -495,6 +842,90 @@ mod tests {
         };
         node.props.insert("text".into(), label.into());
         node
+    }
+
+    /// A tree `levels` deep, with the ids `n{first}` downwards.
+    fn chain(first: usize, levels: usize) -> Node {
+        let mut tree = node(&format!("n{}", first + levels - 1), "", vec![]);
+        for at in (first..first + levels - 1).rev() {
+            tree = node(&format!("n{at}"), "", vec![tree]);
+        }
+        tree
+    }
+
+    fn wide(children: usize) -> Node {
+        let children = (0..children).map(|at| node(&at.to_string(), "", vec![]));
+        node("r", "", children.collect())
+    }
+
+    #[test]
+    fn refuses_a_tree_that_is_too_deep_or_too_large() {
+        assert_eq!(check(&chain(0, MAX_DEPTH)), Ok(()));
+        assert_eq!(check(&chain(0, MAX_DEPTH + 1)), Err(TreeError::TooDeep));
+        assert_eq!(check(&wide(MAX_NODES - 1)), Ok(()));
+        assert_eq!(check(&wide(MAX_NODES)), Err(TreeError::TooLarge));
+    }
+
+    #[test]
+    fn a_replacement_inside_a_replacement_ends_at_the_limit() {
+        let mut tree = chain(0, 1);
+        let patches = (0..10_000)
+            .map(|at| Patch::Replace {
+                id: format!("n{}", at * 49),
+                node: chain(at * 49, 50),
+            })
+            .collect();
+        assert_eq!(apply(&mut tree, patches), Err(TreeError::TooDeep));
+    }
+
+    #[test]
+    fn a_patch_for_a_missing_node_is_an_error() {
+        let patch = Patch::Replace {
+            id: "nope".into(),
+            node: chain(0, 1),
+        };
+        let missing = Err(TreeError::NoSuchNode("nope".into()));
+        assert_eq!(apply(&mut chain(0, 2), vec![patch]), missing);
+    }
+
+    #[test]
+    fn a_tree_at_the_depth_limit_can_be_sent() {
+        let view = FromPlugin::View {
+            surface: "s".into(),
+            title: String::new(),
+            ok: None,
+            dialog: String::new(),
+            busy: false,
+            version: 1,
+            tree: chain(0, MAX_DEPTH),
+        };
+        let patch = FromPlugin::Patch {
+            surface: "s".into(),
+            patches: vec![Patch::Replace {
+                id: "n0".into(),
+                node: chain(0, MAX_DEPTH),
+            }],
+            version: 2,
+        };
+        for message in [view, patch] {
+            let line = serde_json::to_string(&message).unwrap();
+            assert_eq!(serde_json::from_str::<FromPlugin>(&line).unwrap(), message);
+        }
+    }
+
+    #[test]
+    #[ignore = "timing; run with --release"]
+    fn patches_every_node_of_a_full_tree_within_a_frame() {
+        let mut tree = wide(MAX_NODES - 1);
+        let patches = (0..MAX_NODES - 1)
+            .map(|at| Patch::Update {
+                node: node(&at.to_string(), "new", vec![]),
+            })
+            .collect();
+        let since = std::time::Instant::now();
+        assert_eq!(apply(&mut tree, patches), Ok(()));
+        let taken = since.elapsed();
+        assert!(taken.as_millis() < 16, "{taken:?}");
     }
 
     #[test]
@@ -517,47 +948,48 @@ mod tests {
             let patches = diff(&old, &new);
             assert_eq!(patches.is_empty(), old == new);
             let mut tree = old.clone();
-            assert!(apply(&mut tree, patches));
+            assert_eq!(apply(&mut tree, patches), Ok(()));
             assert_eq!(tree, new);
         }
         let mut tree = old.clone();
         let update = Patch::Update {
             node: node("gone", "", vec![]),
         };
-        assert!(!apply(&mut tree, vec![update]));
+        assert!(apply(&mut tree, vec![update]).is_err());
     }
 
     #[test]
-    fn a_section_is_folded_by_message_and_registered_by_field() {
-        let message: ToPlugin =
-            serde_json::from_value(json!({"type": "section", "section": "A", "collapsed": true}))
-                .unwrap();
-        assert_eq!(
-            message,
-            ToPlugin::Section {
-                section: "A".into(),
-                collapsed: true
-            }
-        );
-        let item: Item = serde_json::from_value(json!({"id": "x", "title": "X"})).unwrap();
-        assert_eq!(item.section_collapsed, None);
-        let item = item.section_collapsed(false);
-        assert_eq!(
-            serde_json::to_value(&item).unwrap()["section_collapsed"],
-            false
-        );
+    fn an_update_says_only_what_it_changes() {
+        let line = json!({"type": "update", "sections": {"s": {"collapsed": true,
+            "entries": [{"id": "e", "title": "E", "tone": "loud"}]}}});
+        let FromPlugin::Update(content) = serde_json::from_value(line).unwrap() else {
+            panic!("not an update");
+        };
+        let section = &content.sections["s"];
+        assert!(section.collapsed);
+        // A tone of a newer protocol is still a mark.
+        assert_eq!(section.entries[0].tone, Some(Tone::Info));
+        let empty = serde_json::to_value(FromPlugin::Update(Content::default())).unwrap();
+        assert_eq!(empty, json!({"type": "update"}));
     }
 
     #[test]
-    fn register_has_overview_sides_only_when_the_plugin_adds_them() {
-        let old: FromPlugin =
-            serde_json::from_value(json!({"type": "register", "protocol": "0.1", "name": "p"}))
-                .unwrap();
-        assert!(matches!(old, FromPlugin::Register { overview, .. } if overview.is_empty()));
-        let new: FromPlugin = serde_json::from_value(json!({"type": "register",
-            "protocol": "0.1", "name": "p", "overview": [{"id": "o", "title": "O"}]}))
-        .unwrap();
-        assert!(matches!(new, FromPlugin::Register { overview, .. } if overview.len() == 1));
+    fn below_1_0_each_minor_version_stands_alone() {
+        assert!(compatible("0.2") && !compatible("0.1") && !compatible("1.2"));
+        assert!(!compatible("x"));
+    }
+
+    /// Or its user would see an unreadable line instead of "rebuild it".
+    #[test]
+    fn a_register_of_protocol_0_1_still_parses() {
+        let old = r#"{"type":"register","protocol":"0.1","name":"Old",
+            "pages":[{"id":"a","title":"A","section":"s","tone":"good"}],
+            "settings":[{"id":"x","label":"X","kind":"text","value":""}]}"#;
+        let parsed: FromPlugin = serde_json::from_str(old).unwrap();
+        assert!(
+            matches!(&parsed, FromPlugin::Register { protocol, .. } if protocol == "0.1"),
+            "{parsed:?}"
+        );
     }
 
     /// The tag of a release says which protocol it has.
@@ -582,6 +1014,6 @@ mod tests {
                 ..
             }
         ));
-        assert!(compatible("0.9") && !compatible("1.0") && !compatible("x"));
+        assert!(compatible("0.2.9") && !compatible("0"));
     }
 }

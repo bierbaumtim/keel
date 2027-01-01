@@ -19,11 +19,13 @@ use gpui_kit::component::{
     v_flex,
 };
 use gpui_kit::*;
-use keel_plugin_protocol::{MenuEntry, Node, Patch, apply};
+use keel_plugin_protocol::{MAX_DEPTH, MAX_NODES, MenuEntry, Node, Patch, TreeError, apply, check};
 use rust_i18n::t;
 use serde_json::{Map, Value, json};
 
 mod adapters;
+
+use self::adapters::Control;
 
 /// Lines of a log that are drawn.
 // shortcut: older lines are dropped from view; virtualize as the server console
@@ -43,15 +45,9 @@ pub struct SurfaceEvent {
 
 type Choices = SearchableVec<SharedString>;
 
-struct Choice {
-    state: Entity<SelectState<Choices>>,
-    options: Vec<SharedString>,
-    given: Option<String>,
-    _changes: Subscription,
-}
-
 struct Grid {
     state: Entity<TableState<Rows>>,
+    /// The properties it was last filled from.
     given: Map<String, Value>,
     _events: Subscription,
 }
@@ -101,11 +97,15 @@ fn menu_of(
 pub struct Surface {
     /// The id of the plugin it shows.
     owner: String,
+    /// Which of the plugin's trees is shown, for its events to say.
+    pub version: u64,
     tree: Option<Node>,
+    /// Why there is no tree: the plugin's was over a limit.
+    refused: Option<TreeError>,
     held: HashMap<String, adapters::Held>,
-    selects: HashMap<String, Choice>,
-    tables: HashMap<String, Grid>,
-    logs: HashMap<String, (ScrollHandle, usize)>,
+    /// Values the plugin set, until their elements are drawn next: that is where
+    /// there is a window.
+    pending: HashMap<String, Value>,
 }
 
 impl EventEmitter<SurfaceEvent> for Surface {}
@@ -118,21 +118,55 @@ impl Surface {
         }
     }
 
+    /// Its tree was over a limit and is not drawn.
+    pub fn is_refused(&self) -> bool {
+        self.refused.is_some()
+    }
+
     #[cfg(test)]
     pub fn tree(&self) -> Option<&Node> {
         self.tree.as_ref()
     }
 
-    pub fn set_tree(&mut self, tree: Node, cx: &mut Context<Self>) {
-        self.tree = Some(tree);
+    pub fn set_tree(&mut self, tree: Node, cx: &mut Context<Self>) -> Result<(), TreeError> {
+        let taken = check(&tree);
+        self.tree = taken.is_ok().then_some(tree);
+        self.refused = taken.clone().err();
         self.forget_gone(cx);
+        taken
     }
 
-    /// `false` if the patches do not fit the tree held.
-    pub fn patch(&mut self, patches: Vec<Patch>, cx: &mut Context<Self>) -> bool {
-        let fits = self.tree.as_mut().is_some_and(|tree| apply(tree, patches));
+    pub fn patch(&mut self, patches: Vec<Patch>, cx: &mut Context<Self>) -> Result<(), TreeError> {
+        // They are for the tree that was not taken.
+        if self.refused.is_some() {
+            return Ok(());
+        }
+        let applied = match &mut self.tree {
+            Some(tree) => apply(tree, patches),
+            None => Err(TreeError::NoSuchNode(String::new())),
+        };
+        if let Err(error @ (TreeError::TooDeep | TreeError::TooLarge)) = &applied {
+            self.tree = None;
+            self.refused = Some(error.clone());
+        }
         self.forget_gone(cx);
-        fits
+        applied
+    }
+
+    /// Nothing happens for an element the tree does not hold.
+    #[cfg(test)]
+    pub fn pending(&self, node: &str) -> Option<&Value> {
+        self.pending.get(node)
+    }
+
+    pub fn set_value(&mut self, node: String, value: Value, cx: &mut Context<Self>) {
+        fn holds(tree: &Node, id: &str) -> bool {
+            tree.id == id || tree.children.iter().any(|child| holds(child, id))
+        }
+        if self.tree.as_ref().is_some_and(|tree| holds(tree, &node)) {
+            self.pending.insert(node, value);
+            cx.notify();
+        }
     }
 
     fn forget_gone(&mut self, cx: &mut Context<Self>) {
@@ -145,9 +179,7 @@ impl Surface {
             ids(tree, &mut there);
         }
         self.held.retain(|id, _| there.contains(id.as_str()));
-        self.selects.retain(|id, _| there.contains(id.as_str()));
-        self.tables.retain(|id, _| there.contains(id.as_str()));
-        self.logs.retain(|id, _| there.contains(id.as_str()));
+        self.pending.retain(|id, _| there.contains(id.as_str()));
         cx.notify();
     }
 
@@ -165,7 +197,7 @@ impl Surface {
             }
             "spinner" => wrapped(node, Spinner::new()),
             "divider" => wrapped(node, div().w_full().h(px(1.)).bg(cx.theme().border)),
-            "log" => self.log(node, cx),
+            "log" => self.log(node, window, cx),
             "select" => self.select(node, window, cx),
             "table" => self.table(node, window, cx),
             _ if let Some(element) = self.adapter(node, window, cx) => element,
@@ -282,9 +314,10 @@ impl Surface {
             .into_any_element()
     }
 
-    fn log(&mut self, node: &Node, cx: &mut Context<Self>) -> AnyElement {
+    fn log(&mut self, node: &Node, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let lines = strings(node, "lines");
-        let (scroll, seen) = self.logs.entry(node.id.clone()).or_default();
+        let (scroll, seen): &mut (ScrollHandle, usize) =
+            self.held(node, Value::Null, window, cx, |_, _| Default::default());
         if *seen != lines.len() {
             *seen = lines.len();
             scroll.scroll_to_bottom();
@@ -306,57 +339,59 @@ impl Surface {
         element.into_any_element()
     }
 
-    fn select(&mut self, node: &Node, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The list of a select, as it is to be shown now.
+    fn select_state(
+        &mut self,
+        node: &Node,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<SelectState<Choices>> {
         let options: Vec<SharedString> = strings(node, "options")
             .into_iter()
             .map(SharedString::from)
             .collect();
-        let given = node.text("selected").map(str::to_owned);
-        // The choice just made comes back from the plugin: the list stays.
-        if let Some(choice) = self.selects.get_mut(&node.id)
-            && choice.state.read(cx).selected_value().map(|v| v.as_ref()) == given.as_deref()
-        {
-            choice.given = given.clone();
-        }
-        let stale = self
-            .selects
-            .get(&node.id)
-            .is_none_or(|choice| choice.options != options || choice.given != given);
-        if stale {
-            let selected = given
-                .as_deref()
-                .and_then(|given| options.iter().position(|option| option == given))
-                .map(|row| IndexPath::default().row(row));
-            let items = SearchableVec::new(options.clone());
-            let state = cx.new(|cx| SelectState::new(items, selected, window, cx));
-            let id = node.id.clone();
-            let changes = cx.subscribe(&state, move |_, _, event: &SelectEvent<Choices>, cx| {
+        let key = json!(strings(node, "options"));
+        // New options leave what was chosen.
+        self.carry_over(node, &key, |control: &Control<SelectState<Choices>>| {
+            json!(
+                control
+                    .state
+                    .read(cx)
+                    .selected_value()
+                    .map(ToString::to_string)
+            )
+        });
+        let items = SearchableVec::new(options.clone());
+        let state = self.control(
+            node,
+            key,
+            window,
+            cx,
+            |window, cx| SelectState::new(items, None, window, cx),
+            |_, event: &SelectEvent<Choices>| {
                 let SelectEvent::Confirm(value) = event;
-                if let Some(value) = value {
-                    emit(cx, &id, "on_change", value.to_string().into());
-                }
-            });
-            let choice = Choice {
-                state,
-                options,
-                given,
-                _changes: changes,
-            };
-            self.selects.insert(node.id.clone(), choice);
+                value.as_ref().map(|value| value.to_string().into())
+            },
+        );
+        if let Some(value) = self.value_for(node, "selected") {
+            let row = row_of(&options, value.as_str());
+            state.update(cx, |state, cx| state.set_selected_index(row, window, cx));
         }
-        let Some(choice) = self.selects.get(&node.id) else {
-            return div().into_any_element();
-        };
-        let mut element = Select::new(&choice.state);
+        state
+    }
+
+    fn select(&mut self, node: &Node, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.select_state(node, window, cx);
+        let mut element = Select::new(&state);
         element.style().refine(&style(&node.style));
         element.into_any_element()
     }
 
     fn table(&mut self, node: &Node, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if !self.tables.contains_key(&node.id) {
-            let rows = Rows::new(cx.weak_entity(), self.owner.clone(), node.id.clone());
+        let (owner, id) = (self.owner.clone(), node.id.clone());
+        let grid: &mut Grid = self.held(node, Value::Null, window, cx, |window, cx| {
+            let rows = Rows::new(cx.weak_entity(), owner, id.clone());
             let state = cx.new(|cx| TableState::new(rows, window, cx).col_movable(false));
-            let id = node.id.clone();
             let events = cx.subscribe(&state, move |_, table, event: &TableEvent, cx| {
                 if let TableEvent::DoubleClickedRow(row) = event
                     && let Some(row) = table.read(cx).delegate().rows.get(*row)
@@ -364,25 +399,32 @@ impl Surface {
                     emit(cx, &id, "on_open", row.0.clone().into());
                 }
             });
-            let grid = Grid {
+            Grid {
                 state,
                 given: Map::new(),
                 _events: events,
-            };
-            self.tables.insert(node.id.clone(), grid);
-        }
-        let Some(grid) = self.tables.get_mut(&node.id) else {
-            return Empty.into_any_element();
-        };
-        if grid.state.read(cx).delegate().menu != node.menu {
+            }
+        });
+        let Grid { state, given, .. } = grid;
+        if state.read(cx).delegate().menu != node.menu {
             let menu = node.menu.clone();
-            grid.state
-                .update(cx, |table, _| table.delegate_mut().menu = menu);
+            state.update(cx, |table, _| table.delegate_mut().menu = menu);
         }
-        if grid.given != node.props {
-            grid.given = node.props.clone();
-            grid.state.update(cx, |table, cx| {
-                table.delegate_mut().take(node);
+        let first = given.is_empty();
+        let changed = *given != node.props;
+        if changed {
+            *given = node.props.clone();
+        }
+        let state = state.clone();
+        if changed {
+            state.update(cx, |table, cx| {
+                table.delegate_mut().take(node, first);
+                table.refresh(cx);
+            });
+        }
+        if let Some(Value::Array(keys)) = self.pending.remove(&node.id) {
+            state.update(cx, |table, cx| {
+                table.delegate_mut().tick(&keys);
                 table.refresh(cx);
             });
         }
@@ -390,7 +432,7 @@ impl Surface {
             .id(SharedString::from(node.id.clone()))
             .size_full()
             .min_h(px(120.))
-            .child(DataTable::new(&grid.state));
+            .child(DataTable::new(&state));
         element.style().refine(&style(&node.style));
         #[cfg(test)]
         let element = element.test_support();
@@ -401,12 +443,25 @@ impl Surface {
 impl Render for Surface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(tree) = self.tree.take() else {
-            return Spinner::new().into_any_element();
+            return match &self.refused {
+                Some(TreeError::TooDeep) => refusal(t!("plugin_tree_too_deep", limit = MAX_DEPTH)),
+                Some(_) => refusal(t!("plugin_tree_too_large", limit = MAX_NODES)),
+                None => Spinner::new().into_any_element(),
+            };
         };
         let element = self.element(&tree, window, cx);
         self.tree = Some(tree);
         element
     }
+}
+
+fn row_of(options: &[SharedString], chosen: Option<&str>) -> Option<IndexPath> {
+    let row = options.iter().position(|option| Some(&**option) == chosen);
+    row.map(|row| IndexPath::default().row(row))
+}
+
+fn refusal(text: impl Into<SharedString>) -> AnyElement {
+    div().p_2().child(text.into()).into_any_element()
 }
 
 fn emit(cx: &mut Context<Surface>, node: &str, name: &'static str, value: Value) {
@@ -417,7 +472,6 @@ fn emit(cx: &mut Context<Surface>, node: &str, name: &'static str, value: Value)
     });
 }
 
-/// The strings of a property that is a list.
 /// The colored parts of line `at` of a log, as far as they fit the text.
 fn log_marks(
     node: &Node,
@@ -474,6 +528,7 @@ fn log_marks(
     marks
 }
 
+/// The strings of a property that is a list.
 fn strings(node: &Node, name: &str) -> Vec<String> {
     let list = node.props.get(name).and_then(Value::as_array);
     list.into_iter()
@@ -780,7 +835,8 @@ impl Rows {
         }
     }
 
-    fn take(&mut self, node: &Node) {
+    /// `first`: the rows ticked at the start are the tree's to say.
+    fn take(&mut self, node: &Node, first: bool) {
         self.selectable = node.flag("selectable");
         self.draggable = node.flag("draggable");
         let names = strings(node, "columns");
@@ -806,12 +862,22 @@ impl Rows {
                 Some((row.get("key")?.as_str()?.to_owned(), cells.collect()))
             })
             .collect();
-        if node.props.contains_key("selected") {
+        if first {
             self.ticked = strings(node, "selected").into_iter().collect();
         }
+        self.drop_gone_ticks();
+        self.sort();
+    }
+
+    fn tick(&mut self, keys: &[Value]) {
+        let keys = keys.iter().filter_map(Value::as_str);
+        self.ticked = keys.map(str::to_owned).collect();
+        self.drop_gone_ticks();
+    }
+
+    fn drop_gone_ticks(&mut self) {
         let keys: HashSet<&str> = self.rows.iter().map(|row| row.0.as_str()).collect();
         self.ticked.retain(|key| keys.contains(key.as_str()));
-        self.sort();
     }
 
     fn sort(&mut self) {
@@ -940,6 +1006,9 @@ pub(super) fn dialog_button(id: &'static str, label: String, primary: bool) -> B
 /// Real clicks, keys and drags, from the widget to the event.
 #[cfg(test)]
 mod tests {
+    use super::Grid;
+    use super::adapters::{Control, TreeView};
+    use gpui_kit::component::select::SelectState;
     use std::cell::RefCell;
     use std::rc::Rc;
 
@@ -950,7 +1019,15 @@ mod tests {
     };
     use serde_json::{Value, json};
 
-    use super::{Surface, SurfaceEvent};
+    use gpui_kit::component::input::InputMode;
+    use gpui_kit::component::slider::{SliderState, SliderValue};
+    use keel_plugin_protocol::{MAX_DEPTH, TreeError};
+
+    use super::adapters::Entries;
+    use super::{Choices, Surface, SurfaceEvent};
+    use gpui_kit::component::combobox::ComboboxState;
+    use gpui_kit::component::list::ListState;
+    use gpui_kit::component::tree::TreeItem;
 
     fn node(id: &str, kind: &str, extra: Value) -> Value {
         let mut node = json!({"id": id, "kind": kind,
@@ -1009,7 +1086,9 @@ mod tests {
             .detach();
         });
         surface.update(cx, |surface, cx| {
-            surface.set_tree(serde_json::from_value(tree).unwrap(), cx)
+            surface
+                .set_tree(serde_json::from_value(tree).unwrap(), cx)
+                .unwrap();
         });
         (window, surface, seen)
     }
@@ -1030,6 +1109,105 @@ mod tests {
 
     fn took(seen: &Seen) -> Vec<(String, &'static str, Value)> {
         seen.borrow_mut().drain(..).collect()
+    }
+
+    /// A `div` in a `div` and so on, with text at the bottom.
+    fn nested(levels: usize) -> Value {
+        let mut tree = json!({"id": "bottom", "kind": "text", "props": {"text": "bottom"}});
+        for at in 1..levels {
+            tree = json!({"id": at.to_string(), "kind": "div", "children": [tree]});
+        }
+        tree
+    }
+
+    #[gpui_kit::test]
+    async fn draws_a_tree_at_the_depth_limit_and_refuses_a_deeper_one(cx: &mut TestAppContext) {
+        let (window, surface, _) = show(cx, nested(MAX_DEPTH)).await;
+        act(cx, window, |_, _| {});
+        let take = |cx: &mut TestAppContext, levels| {
+            let tree = serde_json::from_value(nested(levels)).unwrap();
+            surface.update(cx, |surface, cx| surface.set_tree(tree, cx))
+        };
+        assert_eq!(take(cx, MAX_DEPTH + 1), Err(TreeError::TooDeep));
+        assert_eq!(
+            surface.read_with(cx, |surface, _| surface.tree().cloned()),
+            None
+        );
+        // Patches for the tree it did not take are no news.
+        let patched = surface.update(cx, |surface, cx| surface.patch(Vec::new(), cx));
+        assert_eq!(patched, Ok(()));
+        act(cx, window, |_, _| {});
+        assert_eq!(take(cx, 2), Ok(()));
+        act(cx, window, |_, _| {});
+    }
+
+    #[gpui_kit::test]
+    async fn a_value_is_set_by_saying_so(cx: &mut TestAppContext) {
+        let form = |late: bool| {
+            let mut children = vec![
+                json!({"id": "name", "kind": "input", "props": {"value": "start"}}),
+                json!({"id": "color", "kind": "select",
+                    "props": {"options": ["red", "blue"], "selected": "red"}}),
+                json!({"id": "size", "kind": "slider", "props": {"value": 10}}),
+                json!({"id": "notes", "kind": "table", "props": {"columns": ["N"],
+                    "rows": [{"key": "a", "cells": ["a"]}], "selectable": true}}),
+            ];
+            if late {
+                children.push(json!({"id": "late", "kind": "input", "props": {"value": "x"}}));
+            }
+            json!({"id": "r", "kind": "v_flex", "children": children})
+        };
+        let (window, surface, _) = show(cx, form(false)).await;
+        act(cx, window, |_, _| {});
+        let typed = |cx: &mut TestAppContext, id: &str| {
+            surface.update(cx, |surface, cx| {
+                let field = surface.field_of::<InputMode>(id).unwrap();
+                field.state.read(cx).value().to_string()
+            })
+        };
+        let update = |cx: &mut TestAppContext, late| {
+            let tree = serde_json::from_value(form(late)).unwrap();
+            surface.update(cx, |surface, cx| surface.set_tree(tree, cx).unwrap());
+        };
+        let set = |cx: &mut TestAppContext, id: &str, value: Value| {
+            surface.update(cx, |surface, cx| surface.set_value(id.into(), value, cx));
+        };
+        assert_eq!(typed(cx, "name"), "start");
+        act(cx, window, |window, cx| {
+            surface.update(cx, |surface, cx| {
+                let state = surface.field_of::<InputMode>("name").unwrap().state.clone();
+                state.update(cx, |state, cx| state.set_value("abc", window, cx));
+            });
+        });
+        // The same value again says nothing about what has been typed.
+        update(cx, false);
+        act(cx, window, |_, _| {});
+        assert_eq!(typed(cx, "name"), "abc");
+
+        set(cx, "name", "".into());
+        set(cx, "color", "blue".into());
+        set(cx, "size", 40.into());
+        set(cx, "notes", json!(["a"]));
+        update(cx, true);
+        set(cx, "late", "y".into());
+        act(cx, window, |_, _| {});
+        assert_eq!(typed(cx, "name"), "");
+        assert_eq!(typed(cx, "late"), "y");
+        surface.update(cx, |surface, cx| {
+            let color = surface
+                .kept::<Control<SelectState<Choices>>>("color")
+                .unwrap();
+            let chosen = color.state.read(cx).selected_value();
+            assert_eq!(chosen.map(|v| v.as_ref()), Some("blue"));
+            let size = surface.held["size"]
+                .state
+                .downcast_ref::<Control<SliderState>>()
+                .unwrap();
+            assert_eq!(size.state.read(cx).value(), SliderValue::Single(40.));
+            let notes = surface.kept::<Grid>("notes").unwrap();
+            let ticked = &notes.state.read(cx).delegate().ticked;
+            assert_eq!(ticked.iter().collect::<Vec<_>>(), ["a"]);
+        });
     }
 
     #[gpui_kit::test]
@@ -1254,7 +1432,7 @@ mod tests {
 
     #[gpui_kit::test]
     async fn a_questionnaire_reports_its_answers(cx: &mut TestAppContext) {
-        use gpui_kit::{Subscription, component::questionnaire::QuestionnaireState};
+        use gpui_kit::component::questionnaire::QuestionnaireState;
 
         let ask = node(
             "ask",
@@ -1270,8 +1448,8 @@ mod tests {
             let state = surface.update(cx, |surface, _| {
                 let held = surface.held["ask"]
                     .state
-                    .downcast_ref::<(Entity<QuestionnaireState>, Subscription)>();
-                held.unwrap().0.clone()
+                    .downcast_ref::<Control<QuestionnaireState>>();
+                held.unwrap().state.clone()
             });
             state.update(cx, |state, cx| {
                 state.activate_choice("why", "a", cx).unwrap();
@@ -1348,5 +1526,124 @@ mod tests {
             window.drag(from, to, cx);
         });
         assert_eq!(took(&seen), [("to".to_owned(), "on_drop", "milk".into())]);
+    }
+
+    #[gpui_kit::test]
+    async fn a_field_keeps_its_text_when_it_is_built_anew(cx: &mut TestAppContext) {
+        let form = |placeholder: &str, options: &[&str]| {
+            json!({"id": "r", "kind": "v_flex", "children": [
+                {"id": "name", "kind": "input", "props": {"placeholder": placeholder}},
+                {"id": "tags", "kind": "combobox",
+                    "props": {"options": options, "selected": ["a"]}},
+            ]})
+        };
+        let (window, surface, _) = show(cx, form("Name", &["a", "b"])).await;
+        act(cx, window, |_, _| {});
+        act(cx, window, |window, cx| {
+            surface.update(cx, |surface, cx| {
+                let state = surface.field_of::<InputMode>("name").unwrap().state.clone();
+                state.update(cx, |state, cx| state.set_value("abc", window, cx));
+            });
+        });
+        let tree = serde_json::from_value(form("Your name", &["b", "a"])).unwrap();
+        surface.update(cx, |surface, cx| surface.set_tree(tree, cx).unwrap());
+        act(cx, window, |_, _| {});
+        surface.update(cx, |surface, cx| {
+            let field = surface.field_of::<InputMode>("name").unwrap();
+            assert_eq!(field.state.read(cx).value(), "abc");
+            let tags = surface.held["tags"]
+                .state
+                .downcast_ref::<Control<ComboboxState<Choices>>>()
+                .unwrap();
+            assert_eq!(tags.state.read(cx).selected_values(), ["a"]);
+        });
+    }
+
+    #[gpui_kit::test]
+    async fn a_folder_stays_as_the_user_left_it_until_the_plugin_says_otherwise(
+        cx: &mut TestAppContext,
+    ) {
+        let form = |title: &str, expanded: bool| {
+            json!({"id": "tree", "kind": "tree", "props": {"items": [
+                {"key": "folder", "title": title, "expanded": expanded, "children": [
+                    {"key": "child", "title": "Child"}]}]}})
+        };
+        let (window, surface, _) = show(cx, form("1", true)).await;
+        act(cx, window, |_, _| {});
+        let open = |cx: &mut TestAppContext| {
+            surface.update(cx, |surface, _| {
+                let tree = surface.kept::<TreeView>("tree").unwrap();
+                tree.branches["folder"].1.is_expanded()
+            })
+        };
+        let send = |cx: &mut TestAppContext, tree: Value| {
+            let tree = serde_json::from_value(tree).unwrap();
+            surface.update(cx, |surface, cx| surface.set_tree(tree, cx).unwrap());
+            act(cx, window, |_, _| {});
+        };
+
+        // A clone shares whether it is open, so this closes the folder shown.
+        surface.update(cx, |surface, _| {
+            let tree = surface.kept::<TreeView>("tree").unwrap();
+            let folder = tree.branches["folder"].1.clone();
+            let _ = folder.expanded(false);
+        });
+        send(cx, form("2", true));
+        assert!(!open(cx), "the user closed it");
+        send(cx, form("3", false));
+        send(cx, form("4", true));
+        assert!(open(cx), "the plugin opened it");
+    }
+
+    #[gpui_kit::test]
+    async fn new_items_keep_what_the_user_opened_and_chose(cx: &mut TestAppContext) {
+        let form = |status: &str, first: bool| {
+            let mut items = vec![json!({"key": "b", "title": format!("B {status}")})];
+            if first {
+                items.insert(0, json!({"key": "a", "title": "A"}));
+            }
+            json!({"id": "r", "kind": "v_flex", "children": [
+                {"id": "tree", "kind": "tree", "props": {"items": [
+                    {"key": "folder", "title": format!("Folder {status}"), "children": [
+                        {"key": "child", "title": "Child"}]}]}},
+                {"id": "list", "kind": "list", "props": {"items": items}},
+            ]})
+        };
+        let (window, surface, _) = show(cx, form("stopped", false)).await;
+        act(cx, window, |_, _| {});
+        let tree = |surface: &Surface| {
+            let held = surface.held["tree"].state.downcast_ref::<TreeView>();
+            held.unwrap().state.clone()
+        };
+        surface.update(cx, |surface, cx| {
+            // Choosing the child opens its folder, as the user does.
+            tree(surface).update(cx, |tree, cx| {
+                tree.set_selected_item(Some(&TreeItem::new("child", "Child")), cx)
+            });
+            surface.set_value("list".into(), "b".into(), cx);
+        });
+        act(cx, window, |_, _| {});
+        let next = serde_json::from_value(form("running", true)).unwrap();
+        surface.update(cx, |surface, cx| surface.set_tree(next, cx).unwrap());
+        act(cx, window, |_, _| {});
+        surface.read_with(cx, |surface, cx| {
+            let tree = tree(surface);
+            let chosen = tree
+                .read(cx)
+                .selected_item()
+                .map(|item| item.id.to_string());
+            assert_eq!(chosen.as_deref(), Some("child"), "the folder stays open");
+            let list = surface.held["list"]
+                .state
+                .downcast_ref::<Control<ListState<Entries>>>()
+                .unwrap()
+                .state
+                .read(cx);
+            let row = list.selected_index().unwrap().row;
+            assert_eq!(
+                list.delegate().key(row).map(|k| k.to_string()).as_deref(),
+                Some("b")
+            );
+        });
     }
 }

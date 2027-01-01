@@ -27,7 +27,7 @@ Developed on macOS; Windows is a target but has not been tried on a real machine
 - Sparse checkout of chosen folders and files; blame skips the commits in `.git-blame-ignore-revs`
 - Across all repositories: text search, recent commits, and clean-up of merged or gone branches
 
-Keel stores no credentials. It uses your existing credential helpers, SSH agent and signing setup, and passes an SSH or GPG key passphrase through when one is asked for.
+Keel stores no credentials of its own. It uses your existing credential helpers, SSH agent and signing setup, and passes an SSH or GPG key passphrase through when one is asked for. A plugin can keep secrets in the system keychain through Keel, apart from other plugins; other programs of your user can read the keychain too.
 
 **Notifications** from GitHub and GitLab, read through the `gh` and `glab` CLIs with their own login (install and log in to them first; Keel stores nothing). The sidebar shows the unread count.
 
@@ -143,6 +143,8 @@ The release notes are made from the commits since the last tag of the same kind 
 Keel and the plugin are only released with a released protocol: if it has changed since the last `protocol/v…` tag, release it first. `scripts/check-release.sh <tag>` checks this for a local tag.
 
 Keel's packages contain the licenses of its dependencies. A dependency with a license that is not in `about.toml` stops the release; `scripts/license-notices.sh` writes the same file locally.
+
+How the code is put together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 The design is described in [docs/SPEC.md](docs/SPEC.md) (German).
 

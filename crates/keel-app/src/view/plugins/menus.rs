@@ -39,7 +39,7 @@ pub(in crate::view) fn bind(cx: &mut Context<Keel>) {
     let keel = cx.weak_entity();
     App::on_action(cx, move |_: &ShowSettings, cx| {
         let _ = keel.update(cx, |this, cx| {
-            this.plugin_opens.push(Tab::Settings);
+            this.host.opens.push(Tab::Settings);
             cx.notify();
         });
     });
@@ -50,7 +50,7 @@ pub(in crate::view) fn bind(cx: &mut Context<Keel>) {
                 return;
             }
             if choice.page {
-                this.plugin_opens.push(Tab::Plugin {
+                this.host.opens.push(Tab::Plugin {
                     plugin: choice.plugin.clone(),
                     page: choice.id.clone(),
                 });
@@ -126,7 +126,7 @@ impl Keel {
         self.quit_asked
             || self.confirm.is_some()
             || self.clone.is_some()
-            || self.plugin_install.is_some()
+            || self.host.install.is_some()
             || self.asking()
             || self.palette.is_some()
             || self
@@ -136,9 +136,9 @@ impl Keel {
 
     /// The command a key press stands for.
     pub(in crate::view) fn plugin_shortcut(&self, pressed: &Keystroke) -> Option<(String, String)> {
-        let running = self.plugins.iter().filter(|(_, l)| l.process.is_some());
+        let running = self.host.loaded.iter().filter(|(_, l)| l.process.is_some());
         running
-            .flat_map(|(id, loaded)| loaded.commands.iter().map(move |item| (id, item)))
+            .flat_map(|(id, loaded)| loaded.all_commands().map(move |item| (id, item)))
             .find(|(_, item)| {
                 let keys = item.shortcut.as_deref().and_then(shortcut);
                 keys.is_some_and(|keys| {
@@ -152,24 +152,31 @@ impl Keel {
     pub(in crate::view) fn set_menus(&mut self, cx: &mut Context<Self>) {
         let menus = || {
             let plugins: Vec<MenuItem> = self
-                .plugins
+                .host
+                .loaded
                 .iter()
                 .filter(|(_, l)| {
-                    l.process.is_some() && !(l.pages.is_empty() && l.commands.is_empty())
+                    l.process.is_some()
+                        && (l.titles().next().is_some() || l.all_commands().next().is_some())
                 })
                 .map(|(id, loaded)| {
-                    let choose = |item: &keel_plugin_protocol::Item, page: bool| {
+                    let choose = |item: &str, title: &str, page: bool| {
                         let choice = Choose {
                             plugin: id.clone(),
-                            id: item.id.clone(),
+                            id: item.to_owned(),
                             page,
                         };
-                        MenuItem::action(item.title.clone(), choice)
+                        MenuItem::action(title.to_owned(), choice)
                     };
-                    let pages = loaded.pages.iter().map(|item| choose(item, true));
-                    let between = (!loaded.pages.is_empty() && !loaded.commands.is_empty())
-                        .then(MenuItem::separator);
-                    let commands = loaded.commands.iter().map(|item| choose(item, false));
+                    let pages = loaded
+                        .titles()
+                        .map(|(page, title)| choose(page, title, true));
+                    let between = (loaded.titles().next().is_some()
+                        && loaded.all_commands().next().is_some())
+                    .then(MenuItem::separator);
+                    let commands = loaded
+                        .all_commands()
+                        .map(|item| choose(&item.id, &item.title, false));
                     let name = self.plugin_name(id);
                     MenuItem::submenu(Menu::new(name).items(pages.chain(between).chain(commands)))
                 })

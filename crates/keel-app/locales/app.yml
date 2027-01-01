@@ -1427,6 +1427,9 @@ plugin_trust:
 plugin_running:
   en: "Running as %{name}"
   de: "Läuft als %{name}"
+plugin_page_gone:
+  en: "The plugin no longer has this page."
+  de: "Das Plugin hat diese Seite nicht mehr."
 plugin_starting:
   en: "Starting…"
   de: "Startet…"
@@ -1446,17 +1449,23 @@ plugin_exited:
   en: "The plugin ended. %{output}"
   de: "Das Plugin wurde beendet. %{output}"
 plugin_version:
-  en: "The plugin speaks protocol %{theirs}, this Keel %{ours}."
-  de: "Das Plugin spricht Protokoll %{theirs}, dieses Keel %{ours}."
+  en: "The plugin speaks protocol %{theirs}. Rebuild it for protocol %{ours}."
+  de: "Das Plugin spricht Protokoll %{theirs}. Baue es für Protokoll %{ours} neu."
 plugin_stuck:
   en: "The plugin does not read what Keel sends it, and was stopped."
   de: "Das Plugin liest nicht, was Keel ihm sendet, und wurde gestoppt."
+plugin_broken:
+  en: "The plugin sends only unreadable lines, and was stopped."
+  de: "Das Plugin sendet nur unlesbare Zeilen und wurde gestoppt."
+plugin_tree_too_deep:
+  en: "The plugin's page is nested deeper than %{limit} levels."
+  de: "Die Seite des Plugins ist tiefer als %{limit} Ebenen verschachtelt."
+plugin_tree_too_large:
+  en: "The plugin's page has more than %{limit} elements."
+  de: "Die Seite des Plugins hat mehr als %{limit} Elemente."
 plugin_unreadable:
   en: "The plugin sent a line that is no message."
   de: "Das Plugin hat eine Zeile gesendet, die keine Nachricht ist."
-plugin_bad_patch:
-  en: "The plugin's changes do not fit what is shown. Restart it."
-  de: "Die Änderungen des Plugins passen nicht zur Anzeige. Starte es neu."
 plugin_data_failed:
   en: "Its data could not be read, so it was not started: %{error}"
   de: "Seine Daten sind nicht lesbar, deshalb wurde es nicht gestartet: %{error}"
@@ -1514,3 +1523,15 @@ remote_not_partial:
 remote_lean:
   en: "Very large repository: download only the commits (much smaller; file history, blame and commit files are slower)"
   de: "Sehr großes Repository: nur Commits laden (viel kleiner; Dateihistorie, Blame und Commit-Dateien sind langsamer)"
+tasks_running:
+  en: "%{n} tasks"
+  de: "%{n} Aufgaben"
+tasks_running_one:
+  en: "1 task"
+  de: "1 Aufgabe"
+task_cancel:
+  en: "Cancel"
+  de: "Abbrechen"
+plugin_secrets_failed:
+  en: "Its secrets could not be deleted: %{error}"
+  de: "Seine Geheimnisse konnten nicht gelöscht werden: %{error}"

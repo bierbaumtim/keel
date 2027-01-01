@@ -44,11 +44,11 @@ impl RepoView {
         }
         self.rev = rev;
         self.file = None;
-        self.content = None;
-        self.text = None;
+        self.shown.content = None;
+        self.shown.text = None;
         self.file_view = None;
         self.file_rows = None;
-        self.content_generation += 1;
+        self.shown.generation += 1;
         self.refresh(cx);
         cx.notify();
     }
@@ -138,33 +138,33 @@ impl RepoView {
     /// Builds the explorer's tree unless it is there already. A large
     /// repository has too many files to sort them on every draw.
     pub(super) fn ensure_file_rows(&mut self) {
-        if matches!(&self.file_rows, Some((as_list, _)) if *as_list == self.as_list) {
+        if matches!(&self.file_rows, Some((as_list, _)) if *as_list == self.prefs.as_list) {
             return;
         }
         let paths: Vec<&Path> = self.files().iter().map(PathBuf::as_path).collect();
         let rows = Rc::new(self.tree_rows(List::Files, &paths));
-        self.file_rows = Some((self.as_list, rows));
+        self.file_rows = Some((self.prefs.as_list, rows));
     }
 
     /// A click on a file: shows it, or hides it if it is shown.
     pub(super) fn choose_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.content = None;
-        self.text = None;
+        self.shown.content = None;
+        self.shown.text = None;
         self.file_view = None;
-        self.content_generation += 1;
+        self.shown.generation += 1;
         if self.file.as_ref() == Some(&path) {
             self.file = None;
             return cx.notify();
         }
-        self.zoom = None;
+        self.shown.zoom = None;
         self.load_chosen(path, cx);
     }
 
     /// Reads the chosen file again; also how it is followed when it changes.
     pub(super) fn load_chosen(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.file = Some(path.clone());
-        self.content_generation += 1;
-        let generation = self.content_generation;
+        self.shown.generation += 1;
+        let generation = self.shown.generation;
         let (git, repo, at_rev) = (self.git.clone(), self.path.clone(), self.at_rev());
         let rev = self.rev().to_owned();
         background(
@@ -174,7 +174,7 @@ impl RepoView {
                 false => viewer::load_file(&git, &repo, &path),
             },
             move |this, content, cx| {
-                if this.content_generation == generation {
+                if this.shown.generation == generation {
                     this.show(content, cx);
                 }
             },
@@ -185,7 +185,7 @@ impl RepoView {
     /// The read-only editor showing a text file. Needs the window, so it is
     /// made while drawing.
     pub(super) fn ensure_file_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(path), Some(Content::Source(text, _))) = (&self.file, &self.content) else {
+        let (Some(path), Some(Content::Source(text, _))) = (&self.file, &self.shown.content) else {
             return;
         };
         let masked = self.hidden_file(path);
@@ -199,7 +199,7 @@ impl RepoView {
             Some(rule) => redact::text(rule, text).into(),
             None => text.clone(),
         };
-        let wrap = self.wrap;
+        let wrap = self.prefs.wrap;
         let state = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language(language)
@@ -221,9 +221,9 @@ impl RepoView {
         let (history, blame) = (path.to_path_buf(), path.to_path_buf());
         let hidden = self.hidden().is_some();
         let outlined = !hidden
-            && !self.raw_markdown
+            && !self.rendering.raw_markdown
             && matches!(
-                self.content,
+                self.shown.content,
                 Some(Content::Source(_, Some(Rendered::Markdown(_))))
             );
         h_flex()
@@ -239,19 +239,21 @@ impl RepoView {
             )
             .children(self.reveal_toggle(cx))
             .children(
-                (!hidden && matches!(self.content, Some(Content::Source(_, Some(_))))).then(|| {
-                    toggle(
-                        "raw-markdown",
-                        Lucide::Code,
-                        t!("as_text").into(),
-                        self.raw_markdown,
-                    )
-                    .xsmall()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.raw_markdown = !this.raw_markdown;
-                        cx.notify();
-                    }))
-                }),
+                (!hidden && matches!(self.shown.content, Some(Content::Source(_, Some(_))))).then(
+                    || {
+                        toggle(
+                            "raw-markdown",
+                            Lucide::Code,
+                            t!("as_text").into(),
+                            self.rendering.raw_markdown,
+                        )
+                        .xsmall()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.rendering.raw_markdown = !this.rendering.raw_markdown;
+                            cx.notify();
+                        }))
+                    },
+                ),
             )
             .children((!new).then(|| {
                 clickable("explorer-history")
