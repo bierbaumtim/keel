@@ -1814,6 +1814,104 @@ async fn draws_25_sidebar_pages_of_a_plugin_and_opens_the_others(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+async fn cuts_long_texts_and_says_so(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "long texts").await;
+    view.update(cx, |keel, cx| {
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        keel.plugin_message("x", register, cx);
+        let sent = listen(keel);
+        let long = "ä".repeat(1001);
+        let task = PluginTask::new("t", &long).detail(&long);
+        keel.plugin_message("x", FromPlugin::Task(task), cx);
+        let mut content = Content::default();
+        let section = SectionContent {
+            entries: vec![Entry::new("e", &long).detail(&long)],
+            ..SectionContent::default()
+        };
+        content.sections.insert("s".into(), section);
+        keel.plugin_message("x", FromPlugin::Update(content), cx);
+        let notify = FromPlugin::Notify {
+            level: Level::Info,
+            text: long.clone(),
+        };
+        keel.plugin_message("x", notify, cx);
+        // An id names the task, so a cut one would name another.
+        let task = PluginTask::new(&long, "T");
+        keel.plugin_message("x", FromPlugin::Task(task), cx);
+
+        let length = |text: &str| text.chars().count();
+        let tasks = keel.plugin_tasks();
+        assert_eq!(tasks.len(), 1);
+        let task = &tasks[0].2;
+        assert_eq!(length(&task.title), 1000);
+        assert_eq!(task.detail.as_deref().map(length), Some(1000));
+        let (_, sections) = keel.plugin_sidebar();
+        let entry = &sections[0].pages[0].0;
+        assert_eq!(length(&entry.title), 1000);
+        assert_eq!(entry.detail.as_deref().map(length), Some(1000));
+        assert_eq!(refused(&sent), ["task", "update", "notify", "task"]);
+    });
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
+async fn says_that_a_tree_is_refused(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "refused tree").await;
+    view.update(cx, |keel, cx| {
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        keel.plugin_message("x", register, cx);
+        let sent = listen(keel);
+        let mut tree = Node::default();
+        for _ in 0..keel_plugin_protocol::MAX_DEPTH {
+            tree = Node {
+                children: vec![tree],
+                ..Node::default()
+            };
+        }
+        let view = FromPlugin::View {
+            surface: "dialog".into(),
+            title: String::new(),
+            ok: None,
+            dialog: "d".into(),
+            busy: false,
+            version: 1,
+            tree,
+        };
+        keel.plugin_message("x", view, cx);
+        assert_eq!(refused(&sent), ["view"]);
+    });
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
+async fn a_folded_section_takes_no_room_in_the_sidebar(cx: &mut TestAppContext) {
+    let (root, view) = fed(cx, "folded").await;
+    view.update(cx, |keel, cx| {
+        let register = registering(Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        keel.plugin_message("x", register, cx);
+        keel.plugins.get_mut("x").unwrap().sections =
+            vec![Section::new("s", "S").collapsible(), Section::new("t", "T")];
+        let content = |section: &str, entries: usize, collapsed: bool| {
+            let entries = (0..entries)
+                .map(|at| Entry::new(format!("{section}{at}"), "E"))
+                .collect();
+            (section.to_owned(), SectionContent { entries, collapsed })
+        };
+        for (folded, drawn) in [(true, [25, 2]), (false, [25, 0])] {
+            let mut update = Content::default();
+            update.sections = [content("s", 30, folded), content("t", 2, false)].into();
+            keel.plugin_message("x", FromPlugin::Update(update), cx);
+            // Past the pause between two updates.
+            keel.show_content("x", cx);
+            let (_, sections) = keel.plugin_sidebar();
+            let sizes: Vec<_> = sections.iter().map(|s| s.pages.len()).collect();
+            assert_eq!(sizes, drawn, "folded: {folded}");
+        }
+    });
+    remove_when_idle(cx, &root);
+}
+
+#[gpui_kit::test]
 async fn says_that_a_list_is_cut(cx: &mut TestAppContext) {
     let (root, view) = fed(cx, "items").await;
     view.update(cx, |keel, cx| {

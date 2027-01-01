@@ -101,6 +101,8 @@
 - The sidebar draws 25 pages of a plugin: fixed pages first, then entries. Keep
   the list short; show everything on a page or overview side of the plugin and
   open the others from it with `cx.open_page`.
+- Keel shows the first 1,000 characters of a title, detail or toast. Put long
+  output on a page, not into a task's detail.
 
 ## Folders
 

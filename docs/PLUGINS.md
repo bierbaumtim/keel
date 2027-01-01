@@ -76,7 +76,11 @@ Von `items` (auch je Ebene eines Baums) zeigt Keel höchstens 10.000 und meldet 
 
 ### Seitenleiste
 
-Von jedem Plugin zeigt die Seitenleiste höchstens 25 Seiten: erst die festen `pages`, dann die Einträge der Abschnitte. Die übrigen gibt es weiterhin; das Plugin führt sie auf einer eigenen Seite oder im Overview auf und öffnet sie mit `open_page`.
+Von jedem Plugin zeigt die Seitenleiste höchstens 25 Seiten: erst die festen `pages`, dann die Einträge der Abschnitte. Ein gefalteter Abschnitt verbraucht davon nichts, und die Überschriften bleiben. Die übrigen gibt es weiterhin; das Plugin führt sie auf einer eigenen Seite oder im Overview auf und öffnet sie mit `open_page`.
+
+### Lange Texte
+
+Von einem Titel, einer Detailzeile (Aufgaben, Seitenleiste, Übersicht) oder einem Hinweis (`notify`) zeigt Keel die ersten 1.000 Zeichen und meldet das mit `rejected`. Eine Aufgabe mit längerer `id` lehnt es ab.
 
 ### Geheimnisse
 

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use gpui_kit::App;
-use keel_plugin_protocol::{Command, Content, Tone as Mark};
+use keel_plugin_protocol::{Command, Content, MAX_TEXT, Tone as Mark};
 
 use super::{Loaded, menus};
 use crate::view::style::Tone;
@@ -19,6 +19,31 @@ const MAX_CLASHES: usize = 8;
 pub(super) fn cut<T>(list: &mut Vec<T>) -> bool {
     let long = list.len() > MAX_LISTED;
     list.truncate(MAX_LISTED);
+    long
+}
+
+/// Cuts a text to what is shown; `true` if it was longer.
+pub(super) fn shorten(text: &mut String) -> bool {
+    let end = text.char_indices().nth(MAX_TEXT).map(|(at, _)| at);
+    if let Some(end) = end {
+        text.truncate(end);
+        // Else what was sent stays in memory.
+        text.shrink_to_fit();
+    }
+    end.is_some()
+}
+
+/// Cuts the texts of the entries and marks of an update.
+pub(super) fn shorten_content(content: &mut Content) -> bool {
+    let mut long = false;
+    let entries = content.sections.values_mut().flat_map(|s| &mut s.entries);
+    for entry in entries {
+        long |= shorten(&mut entry.title);
+        long |= entry.detail.as_mut().is_some_and(shorten);
+    }
+    for mark in content.marks.values_mut() {
+        long |= mark.detail.as_mut().is_some_and(shorten);
+    }
     long
 }
 

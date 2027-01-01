@@ -27,13 +27,13 @@ use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::*;
 use keel_plugin_protocol::{
     Command as PluginCommand, Content, DIALOG, Entry, Field, FieldKind, FromPlugin, Level,
-    MAX_ITEMS, Node, Page, Patch, Section, Task as PluginTask, ToPlugin, TreeError, VERSION,
-    compatible,
+    MAX_DEPTH, MAX_ITEMS, MAX_NODES, MAX_TEXT, Node, Page, Patch, Section, Task as PluginTask,
+    ToPlugin, TreeError, VERSION, compatible,
 };
 use rust_i18n::t;
 use serde_json::{Map, Value};
 
-use self::contents::{MAX_LISTED, cut, cut_content};
+use self::contents::{MAX_LISTED, cut, cut_content, shorten, shorten_content};
 use self::secrets::Asked;
 pub(super) use self::surface::lucide;
 use self::surface::{Surface, SurfaceEvent, dialog_button};
@@ -258,6 +258,10 @@ fn too_many() -> String {
     format!("at most {MAX_LISTED} of each are kept")
 }
 
+fn too_wordy() -> String {
+    format!("only the first {MAX_TEXT} characters of a text are shown")
+}
+
 impl Keel {
     /// Tells a plugin that what it asked for was not done, for its author.
     fn reject(&mut self, id: &str, what: &str, reason: impl Into<String>, cx: &mut Context<Self>) {
@@ -274,6 +278,16 @@ impl Keel {
     }
 
     /// The parts of a tree that will not show as meant.
+    /// A surface shows why it took no tree; the plugin is told too.
+    fn reject_tree(&mut self, id: &str, taken: Result<(), TreeError>, cx: &mut Context<Self>) {
+        let reason = match taken {
+            Ok(()) => return,
+            Err(TreeError::TooDeep) => format!("more than {MAX_DEPTH} levels"),
+            Err(_) => format!("more than {MAX_NODES} elements"),
+        };
+        self.reject(id, "view", reason, cx);
+    }
+
     fn check_trees<'a>(
         &mut self,
         id: &str,
@@ -469,11 +483,15 @@ impl Keel {
                 let Some(content) = loaded.content.sections.get(&section.id) else {
                     continue;
                 };
-                let drawn: Vec<_> = content.entries.iter().take(room).collect();
-                if drawn.is_empty() {
+                // Its heading stays, also when there is no room below it.
+                if content.entries.is_empty() {
                     continue;
                 }
-                room -= drawn.len();
+                let drawn: Vec<_> = content.entries.iter().take(room).collect();
+                // What is folded away leaves its room to what follows.
+                if !(section.collapsible && content.collapsed) {
+                    room -= drawn.len();
+                }
                 sections.push(SidebarSection {
                     plugin: id.clone(),
                     id: section.id.clone(),
@@ -790,12 +808,16 @@ impl Keel {
             }
             FromPlugin::Update(mut content) => {
                 let too_long = cut_content(&mut content);
+                let wordy = shorten_content(&mut content);
                 loaded.hold(content);
                 if loaded.showing.is_none() {
                     self.show_content(id, cx);
                 }
                 if too_long {
                     self.reject(id, "update", too_many(), cx);
+                }
+                if wordy {
+                    self.reject(id, "update", too_wordy(), cx);
                 }
             }
             FromPlugin::View {
@@ -814,8 +836,7 @@ impl Keel {
                         Some(before) if before.id == dialog => (before.surface, before.waiting),
                         _ => (Self::new_surface(id, DIALOG, cx), false),
                     };
-                    // A tree it refuses, it says so itself.
-                    let _ = shown.0.update(cx, |surface, cx| {
+                    let taken = shown.0.update(cx, |surface, cx| {
                         surface.version = version;
                         surface.set_tree(tree, cx)
                     });
@@ -830,12 +851,14 @@ impl Keel {
                             waiting,
                         });
                     }
+                    self.reject_tree(id, taken, cx);
                 } else if let Some((shown, _)) = loaded.surfaces.get(&surface) {
                     loaded.resyncing.remove(&surface);
-                    let _ = shown.update(cx, |surface, cx| {
+                    let taken = shown.update(cx, |surface, cx| {
                         surface.version = version;
                         surface.set_tree(tree, cx)
                     });
+                    self.reject_tree(id, taken, cx);
                 }
             }
             FromPlugin::Patch {
@@ -862,14 +885,25 @@ impl Keel {
                     }
                 }
             }
-            FromPlugin::Task(task) => match loaded.tasks.put(task, Instant::now()) {
-                Taken::Changed => {}
-                Taken::Held => self.release_tasks_later(id, cx),
-                Taken::Refused => {
-                    let reason = format!("at most {OPEN_TASKS} at once");
-                    self.reject(id, "task", reason, cx);
+            FromPlugin::Task(mut task) => {
+                // A cut id would name another task.
+                if task.id.chars().count() > MAX_TEXT {
+                    let reason = format!("an id of more than {MAX_TEXT} characters");
+                    return self.reject(id, "task", reason, cx);
                 }
-            },
+                let wordy = shorten(&mut task.title) | task.detail.as_mut().is_some_and(shorten);
+                match loaded.tasks.put(task, Instant::now()) {
+                    Taken::Changed => {}
+                    Taken::Held => self.release_tasks_later(id, cx),
+                    Taken::Refused => {
+                        let reason = format!("at most {OPEN_TASKS} at once");
+                        self.reject(id, "task", reason, cx);
+                    }
+                }
+                if wordy {
+                    self.reject(id, "task", too_wordy(), cx);
+                }
+            }
             FromPlugin::TaskDone { id: done } => {
                 loaded.tasks.done(&done);
             }
@@ -925,11 +959,12 @@ impl Keel {
                     }));
                 }
             }
-            FromPlugin::Notify { level, text } => {
+            FromPlugin::Notify { level, mut text } => {
                 if !loaded.may_toast() {
                     let reason = format!("at most {TOASTS} toasts in {TOAST_SPAN:?}");
                     return self.reject(id, "notify", reason, cx);
                 }
+                let wordy = shorten(&mut text);
                 let toast = match level {
                     Level::Success => Notification::success(text),
                     Level::Error => Notification::error(text),
@@ -937,6 +972,9 @@ impl Keel {
                 };
                 let name = self.plugin_name(id);
                 self.toasts.push(toast.title(name));
+                if wordy {
+                    self.reject(id, "notify", too_wordy(), cx);
+                }
             }
             FromPlugin::OpenPage { page } => {
                 if !loaded.has_page(&page) {

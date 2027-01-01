@@ -698,6 +698,10 @@ pub const MAX_DEPTH: usize = 60;
 /// shown; Keel says when it cuts one.
 pub const MAX_ITEMS: usize = 10_000;
 
+/// Characters of a title, detail or toast that are shown; Keel says when it
+/// cuts one.
+pub const MAX_TEXT: usize = 1_000;
+
 /// Elements a tree may have: Keel draws every one of them.
 pub const MAX_NODES: usize = 10_000;
 
