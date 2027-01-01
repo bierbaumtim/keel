@@ -724,7 +724,7 @@ impl Keel {
             }))
             .children(self.tabs.iter().enumerate().map(|(index, tab)| {
                 let title = self.tab_title(tab);
-                let health = self.tab_health(tab, cx);
+                let health = self.tab_health(tab);
                 // Said as well, as the colour alone does not reach everyone.
                 let spoken = match health {
                     Some(Tone::Good) => format!("{title}, {}", t!("health_good")),

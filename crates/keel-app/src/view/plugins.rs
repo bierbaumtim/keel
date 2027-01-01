@@ -158,17 +158,6 @@ pub(super) struct Loaded {
 }
 
 impl Loaded {
-    fn may_open(&mut self) -> bool {
-        let now = Instant::now();
-        let may = self
-            .opened_page
-            .is_none_or(|last| now.duration_since(last) >= OPEN_EVERY);
-        if may {
-            self.opened_page = Some(now);
-        }
-        may
-    }
-
     pub(super) fn has_settings(&self) -> bool {
         self.process.is_some() && !self.settings.is_empty()
     }
@@ -183,6 +172,16 @@ impl Loaded {
         } else {
             self.name.clone()
         }
+    }
+
+    /// The page, side or dialog of that name, if it is open.
+    fn surface(&self, name: &str) -> Option<&Entity<Surface>> {
+        let shown = if name == DIALOG {
+            self.dialog.as_ref().map(|dialog| &dialog.surface)
+        } else {
+            self.surfaces.get(name)
+        };
+        shown.map(|(surface, _)| surface)
     }
 
     /// Ends a run that cannot go on: nothing of it stays open or counted.
@@ -200,6 +199,28 @@ impl Loaded {
     fn may_toast(&mut self) -> bool {
         within(&mut self.toasted, TOASTS)
     }
+}
+
+/// Whether `every` has passed since the last time; if so, this is the new one.
+fn due(last: &mut Option<Instant>, every: Duration) -> bool {
+    let now = Instant::now();
+    let due = last.is_none_or(|last| now.duration_since(last) >= every);
+    if due {
+        *last = Some(now);
+    }
+    due
+}
+
+fn draw(
+    surface: &Entity<Surface>,
+    version: u64,
+    tree: Node,
+    cx: &mut App,
+) -> Result<(), TreeError> {
+    surface.update(cx, |surface, cx| {
+        surface.version = version;
+        surface.set_tree(tree, cx)
+    })
 }
 
 /// Counts one more in the span that runs, or the first of a new one.
@@ -364,10 +385,7 @@ impl Keel {
                     && loaded.name.is_empty()
                     && loaded.process.is_some()
                 {
-                    loaded.process = None;
-                    loaded.reading = None;
-                    loaded.error = Some(t!("plugin_no_answer").into());
-                    cx.notify();
+                    this.fail(&waited, t!("plugin_no_answer").into(), cx);
                 }
             })
             .ok();
@@ -384,7 +402,7 @@ impl Keel {
     }
 
     /// The dot of a tab.
-    pub(super) fn tab_health(&self, tab: &Tab, _cx: &App) -> Option<Tone> {
+    pub(super) fn tab_health(&self, tab: &Tab) -> Option<Tone> {
         match tab {
             Tab::Plugin { plugin, page } => self.plugin_tone(plugin, page),
             _ => None,
@@ -647,10 +665,20 @@ impl Keel {
     }
 
     fn plugin_name(&self, id: &str) -> String {
-        match self.plugins.get(id) {
-            Some(loaded) if !loaded.name.is_empty() => loaded.name.clone(),
-            _ => id.to_owned(),
-        }
+        let loaded = self.plugins.get(id);
+        loaded.map_or_else(|| id.to_owned(), |loaded| loaded.display_name(id))
+    }
+
+    /// Ends a run that cannot go on, and says why.
+    fn fail(&mut self, id: &str, reason: String, cx: &mut Context<Self>) {
+        let Some(loaded) = self.plugins.get_mut(id) else {
+            return;
+        };
+        loaded.halt();
+        loaded.error = Some(reason.clone());
+        self.plugin_error(id, reason);
+        self.set_menus(cx);
+        cx.notify();
     }
 
     fn plugin_error(&mut self, id: &str, text: String) {
@@ -670,23 +698,10 @@ impl Keel {
             Output::Unreadable => {
                 loaded.error = Some(t!("plugin_unreadable").into());
             }
-            Output::Broken => {
-                loaded.halt();
-                let text: String = t!("plugin_broken").into();
-                loaded.error = Some(text.clone());
-                self.plugin_error(id, text);
-                self.set_menus(cx);
-            }
+            Output::Broken => self.fail(id, t!("plugin_broken").into(), cx),
             Output::Exited(complaints) => {
                 self.flush_save(id);
-                let Some(loaded) = self.plugins.get_mut(id) else {
-                    return;
-                };
-                loaded.halt();
-                let text: String = t!("plugin_exited", output = complaints).into();
-                loaded.error = Some(text.clone());
-                self.plugin_error(id, text);
-                self.set_menus(cx);
+                self.fail(id, t!("plugin_exited", output = complaints).into(), cx);
             }
             Output::Message(message, _permit) => {
                 // One bad line does not stay on a plugin that goes on working.
@@ -736,13 +751,8 @@ impl Keel {
                 ..
             } => {
                 if !compatible(&protocol) {
-                    loaded.process = None;
-                    loaded.reading = None;
-                    let text: String =
-                        t!("plugin_version", theirs = protocol, ours = VERSION).into();
-                    loaded.error = Some(text.clone());
-                    self.plugin_error(id, text);
-                    return;
+                    let text = t!("plugin_version", theirs = protocol, ours = VERSION);
+                    return self.fail(id, text.into(), cx);
                 }
                 let too_long = [
                     cut(&mut sections),
@@ -787,11 +797,8 @@ impl Keel {
                         }
                         // Going on would replace the data with none.
                         Err(error) => {
-                            loaded.process = None;
-                            loaded.reading = None;
-                            let text: String = t!("plugin_data_failed", error = error).into();
-                            loaded.error = Some(text.clone());
-                            self.plugin_error(id, text);
+                            let text = t!("plugin_data_failed", error = error);
+                            self.fail(id, text.into(), cx);
                         }
                     }
                 }
@@ -836,10 +843,7 @@ impl Keel {
                         Some(before) if before.id == dialog => (before.surface, before.waiting),
                         _ => (Self::new_surface(id, DIALOG, cx), false),
                     };
-                    let taken = shown.0.update(cx, |surface, cx| {
-                        surface.version = version;
-                        surface.set_tree(tree, cx)
-                    });
+                    let taken = draw(&shown.0, version, tree, cx);
                     if let Some(loaded) = self.plugins.get_mut(id) {
                         loaded.resyncing.remove(DIALOG);
                         loaded.dialog = Some(PluginDialog {
@@ -854,10 +858,7 @@ impl Keel {
                     self.reject_tree(id, taken, cx);
                 } else if let Some((shown, _)) = loaded.surfaces.get(&surface) {
                     loaded.resyncing.remove(&surface);
-                    let taken = shown.update(cx, |surface, cx| {
-                        surface.version = version;
-                        surface.set_tree(tree, cx)
-                    });
+                    let taken = draw(shown, version, tree, cx);
                     self.reject_tree(id, taken, cx);
                 }
             }
@@ -866,13 +867,8 @@ impl Keel {
                 patches,
                 version,
             } => {
-                let shown = if surface == DIALOG {
-                    loaded.dialog.as_ref().map(|dialog| &dialog.surface)
-                } else {
-                    loaded.surfaces.get(&surface)
-                };
                 // A dialog the user closed, or a tab never shown: nothing to do.
-                if let Some((shown, _)) = shown {
+                if let Some(shown) = loaded.surface(&surface) {
                     let lost = shown.update(cx, |shown, cx| {
                         shown.version = version;
                         let missed =
@@ -939,12 +935,7 @@ impl Keel {
                 node,
                 value,
             } => {
-                let shown = if surface == DIALOG {
-                    loaded.dialog.as_ref().map(|dialog| &dialog.surface)
-                } else {
-                    loaded.surfaces.get(&surface)
-                };
-                if let Some((shown, _)) = shown {
+                if let Some(shown) = loaded.surface(&surface) {
                     shown.update(cx, |shown, cx| shown.set_value(node, value, cx));
                 }
             }
@@ -979,7 +970,7 @@ impl Keel {
             FromPlugin::OpenPage { page } => {
                 if !loaded.has_page(&page) {
                     self.reject(id, "open_page", format!("there is no page \"{page}\""), cx);
-                } else if !loaded.may_open() {
+                } else if !due(&mut loaded.opened_page, OPEN_EVERY) {
                     self.reject(id, "open_page", "one page or repository a second", cx);
                 } else {
                     self.plugin_opens.push(Tab::Plugin {
@@ -1002,17 +993,12 @@ impl Keel {
                 cx.notify();
             }
             FromPlugin::OpenUrl { url } => {
-                let now = Instant::now();
-                let fresh = loaded
-                    .opened_url
-                    .is_none_or(|last| now.duration_since(last) >= URL_EVERY);
                 // Only web addresses: a plugin does not get to start other programs.
                 if !url.starts_with("http://") && !url.starts_with("https://") {
                     self.reject(id, "open_url", "only http and https are opened", cx);
-                } else if !fresh {
+                } else if !due(&mut loaded.opened_url, URL_EVERY) {
                     self.reject(id, "open_url", "one address a second", cx);
                 } else {
-                    loaded.opened_url = Some(now);
                     cx.open_url(&url);
                 }
             }
@@ -1060,7 +1046,7 @@ impl Keel {
                 if !self.rows.iter().any(|row| row.entry.path == path) {
                     let reason = format!("Keel lists no repository {}", path.display());
                     self.reject(id, "open_repo", reason, cx);
-                } else if !loaded.may_open() {
+                } else if !due(&mut loaded.opened_page, OPEN_EVERY) {
                     self.reject(id, "open_repo", "one page or repository a second", cx);
                 } else {
                     self.plugin_opens.push(Tab::Repo(path));
@@ -1112,12 +1098,7 @@ impl Keel {
         };
         process.send(message);
         if process.is_stuck() {
-            loaded.halt();
-            let text: String = t!("plugin_stuck").into();
-            loaded.error = Some(text.clone());
-            self.plugin_error(id, text);
-            self.set_menus(cx);
-            cx.notify();
+            self.fail(id, t!("plugin_stuck").into(), cx);
         }
     }
 
@@ -1150,11 +1131,7 @@ impl Keel {
                 };
                 loaded.resyncing.remove(&page);
                 // A page closed meanwhile is not to be drawn again.
-                let open = match &*page {
-                    DIALOG => loaded.dialog.is_some(),
-                    _ => loaded.surfaces.contains_key(&page),
-                };
-                if open {
+                if loaded.surface(&page).is_some() {
                     loaded.resynced.insert(page.clone(), Instant::now());
                     this.plugin_send(&plugin, ToPlugin::Show { page }, cx);
                 }
@@ -1468,10 +1445,6 @@ impl Keel {
         dialog.map_or_else(String::new, |dialog| dialog.id.clone())
     }
 
-    fn add_plugins(&mut self, programs: Vec<PathBuf>, cx: &mut Context<Self>) {
-        self.add_plugins_from(programs, None, cx);
-    }
-
     /// Adds a plugin that Keel built, in place of its older version if there is
     /// one: that keeps the id, and with it the data and the open tabs.
     pub(super) fn add_built_plugin(
@@ -1481,7 +1454,7 @@ impl Keel {
         cx: &mut Context<Self>,
     ) {
         let Some((entry, same_source)) = self.config.replaced_by(&program, &source) else {
-            return self.add_plugins_from(vec![program], Some(source), cx);
+            return self.add_plugins(vec![program], Some(source), cx);
         };
         let id = entry.id.clone();
         if same_source || entry.secrets.is_empty() {
@@ -1517,7 +1490,7 @@ impl Keel {
         }
     }
 
-    fn add_plugins_from(
+    fn add_plugins(
         &mut self,
         programs: Vec<PathBuf>,
         source: Option<PluginSource>,
@@ -1554,7 +1527,7 @@ impl Keel {
             let Ok(Ok(Some(paths))) = paths.await else {
                 return Ok(());
             };
-            this.update(cx, |this, cx| this.add_plugins(paths, cx))
+            this.update(cx, |this, cx| this.add_plugins(paths, None, cx))
         })
         .detach();
     }
