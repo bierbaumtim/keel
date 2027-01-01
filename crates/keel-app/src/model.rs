@@ -93,7 +93,6 @@ fn compare(rows: &[Row], text: &[String], a: usize, b: usize, column: Column) ->
     }
 }
 
-/// Filtered and sorted rows. Worktrees stay directly below their repository.
 /// A conflict, an unfinished merge or the like, or commits not pushed.
 fn needs_attention(info: &Snapshot) -> bool {
     info.status.conflicted > 0
@@ -101,6 +100,7 @@ fn needs_attention(info: &Snapshot) -> bool {
         || info.status.ahead_behind.is_some_and(|(ahead, _)| ahead > 0)
 }
 
+/// Filtered and sorted rows. Worktrees stay directly below their repository.
 #[allow(
     clippy::indexing_slicing,
     reason = "every index is from `0..rows.len()`, and `groups` has one entry per row"

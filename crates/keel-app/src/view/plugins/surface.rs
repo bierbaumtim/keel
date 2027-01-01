@@ -458,7 +458,6 @@ fn emit(cx: &mut Context<Surface>, node: &str, name: &'static str, value: Value)
     });
 }
 
-/// The strings of a property that is a list.
 /// The colored parts of line `at` of a log, as far as they fit the text.
 fn log_marks(
     node: &Node,
@@ -515,6 +514,7 @@ fn log_marks(
     marks
 }
 
+/// The strings of a property that is a list.
 fn strings(node: &Node, name: &str) -> Vec<String> {
     let list = node.props.get(name).and_then(Value::as_array);
     list.into_iter()

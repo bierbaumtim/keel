@@ -110,7 +110,6 @@ impl EventEmitter<Finished> for RepoView {}
 /// Something in the repository changed; others may want to read it again.
 pub struct Changed;
 
-/// Commits with their places in the graph.
 /// Commits, their graph, how many lanes it is wide, and how many commits
 /// there are in all.
 type Graphed = (Vec<Commit>, Vec<graph::Row>, usize, usize);

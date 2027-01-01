@@ -263,7 +263,6 @@ impl History {
         gone
     }
 
-    /// The file of a commit or stash that is shown.
     /// The commit of the file on display, and what it did to it.
     pub fn shown_revision(&self) -> Option<(String, Option<keel_git::Kind>)> {
         let opened = self.opened.as_ref()?;
@@ -274,6 +273,7 @@ impl History {
         }
     }
 
+    /// The file of a commit or stash that is shown.
     pub fn shown_path(&self) -> Option<PathBuf> {
         let opened = self.opened.as_ref()?;
         Some(opened.files.get(opened.file?)?.1.path.clone())
