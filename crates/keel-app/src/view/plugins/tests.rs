@@ -245,6 +245,8 @@ async fn runs_a_plugin_with_a_page_a_dialog_and_stored_data(cx: &mut TestAppCont
     let shows = |cx: &mut TestAppContext, surface: &str, id: &str, name: &str, wanted: Value| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
+            cx.executor()
+                .advance_clock(std::time::Duration::from_millis(1));
             cx.run_until_parked();
             let found = cx.update(|cx| property(view.read(cx), cx, surface, id, name));
             if found.as_ref() == Some(&wanted) {

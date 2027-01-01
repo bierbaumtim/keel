@@ -42,6 +42,8 @@ pub(super) fn git(dir: &Path, args: &[&str]) {
 pub(super) fn wait(cx: &mut TestAppContext, view: &Entity<Keel>, done: impl Fn(&Keel) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
+        // Keel pauses on a timer, which the test clock only reaches when moved.
+        cx.executor().advance_clock(Duration::from_millis(1));
         cx.run_until_parked();
         if cx.update(|cx| done(view.read(cx))) {
             return;

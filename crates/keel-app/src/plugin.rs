@@ -249,7 +249,18 @@ pub async fn drain<P: Future<Output = ()>>(
     pause: impl Fn() -> P,
 ) {
     let mut since = Instant::now();
-    while let Ok(output) = outputs.recv().await {
+    loop {
+        let output = match outputs.try_recv() {
+            Ok(output) => output,
+            Err(_) => {
+                let Ok(output) = outputs.recv().await else {
+                    break;
+                };
+                // Waiting let the window draw, so it is not time to pause for.
+                since = Instant::now();
+                output
+            }
+        };
         if !handle(output) {
             break;
         }
@@ -630,6 +641,24 @@ mod tests {
             .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
         assert!(drained.is_ready());
         assert!(pauses.get() >= 10, "{}", pauses.get());
+    }
+
+    #[test]
+    fn does_not_pause_after_waiting_for_a_message() {
+        let (sender, outputs) = async_channel::unbounded();
+        let pauses = std::cell::Cell::new(0);
+        let pause = || {
+            pauses.set(pauses.get() + 1);
+            std::future::ready(())
+        };
+        let mut drained = std::pin::pin!(drain(outputs, SLICE, |_| true, pause));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(drained.as_mut().poll(&mut cx).is_pending());
+        thread::sleep(SLICE * 2);
+        sender.try_send(Output::Unreadable).unwrap();
+        sender.close();
+        assert!(drained.as_mut().poll(&mut cx).is_ready());
+        assert_eq!(pauses.get(), 0);
     }
 
     #[test]
