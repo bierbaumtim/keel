@@ -127,9 +127,7 @@ enum Msg {
     Dropped(Vec<String>),
     RootInput(String),
     AddRoot,
-    Start,
-    Stop,
-    Restart,
+    Selected(Act),
     /// An entry of a row's menu, and the row.
     Menu(String, String),
     /// The page of a server or group, which the sidebar may not have room for.
@@ -158,12 +156,12 @@ enum Act {
     Restart,
 }
 
-enum Ask {
-    Group {
-        name: String,
-        picked: Vec<String>,
-        error: String,
-    },
+/// What has been entered in the dialog for a new group.
+#[derive(Default)]
+struct NewGroup {
+    name: String,
+    picked: Vec<String>,
+    error: String,
 }
 
 struct Dotnets {
@@ -172,7 +170,7 @@ struct Dotnets {
     selected: Vec<String>,
     filters: BTreeMap<PathBuf, String>,
     root_input: String,
-    ask: Option<Ask>,
+    new_group: Option<NewGroup>,
     /// Asked of Keel last, so that it is only told when it changes.
     busy: u32,
     busy_paths: Vec<String>,
@@ -192,7 +190,7 @@ impl Dotnets {
             selected: Vec::new(),
             filters: BTreeMap::new(),
             root_input: String::new(),
-            ask: None,
+            new_group: None,
             busy: 0,
             busy_paths: Vec::new(),
             active: Arc::default(),
@@ -1011,9 +1009,7 @@ impl Plugin for Dotnets {
                     );
                 }
             }
-            Msg::Start => self.act(self.targets(None), Act::Start, cx),
-            Msg::Stop => self.act(self.targets(None), Act::Stop, cx),
-            Msg::Restart => self.act(self.targets(None), Act::Restart, cx),
+            Msg::Selected(act) => self.act(self.targets(None), act, cx),
             Msg::Open(page) => cx.open_page(page),
             Msg::Menu(entry, row) => match entry.as_str() {
                 "start" => self.act(self.targets(Some(row)), Act::Start, cx),
@@ -1048,29 +1044,23 @@ impl Plugin for Dotnets {
                 self.data.groups.retain(|g| g.name != name);
                 self.save(cx);
             }
-            Msg::NewGroup => {
-                self.ask = Some(Ask::Group {
-                    name: String::new(),
-                    picked: Vec::new(),
-                    error: String::new(),
-                });
-            }
+            Msg::NewGroup => self.new_group = Some(NewGroup::default()),
             Msg::GroupName(text) => {
-                if let Some(Ask::Group { name, .. }) = &mut self.ask {
-                    *name = text;
+                if let Some(group) = &mut self.new_group {
+                    group.name = text;
                 }
             }
             Msg::GroupPick(list) => {
-                if let Some(Ask::Group { picked, .. }) = &mut self.ask {
-                    *picked = list;
+                if let Some(group) = &mut self.new_group {
+                    group.picked = list;
                 }
             }
             Msg::GroupSave => {
-                let Some(Ask::Group {
+                let Some(NewGroup {
                     name,
                     picked,
                     error,
-                }) = &mut self.ask
+                }) = &mut self.new_group
                 else {
                     return;
                 };
@@ -1092,10 +1082,10 @@ impl Plugin for Dotnets {
                     .map(|e| e.path.clone())
                     .collect();
                 self.data.groups.push(Grouping { name, servers });
-                self.ask = None;
+                self.new_group = None;
                 self.save(cx);
             }
-            Msg::Close => self.ask = None,
+            Msg::Close => self.new_group = None,
         }
         self.settle(cx);
     }
@@ -1111,7 +1101,7 @@ impl Plugin for Dotnets {
     }
 
     fn dialog(&self) -> Option<Dialog<Msg>> {
-        self.ask_dialog()
+        self.group_dialog()
     }
 }
 
@@ -1175,17 +1165,17 @@ impl Dotnets {
                             icon_button("start", "play", self.tr("Start", "Starten"))
                                 .primary()
                                 .disabled(none)
-                                .on_click(Msg::Start),
+                                .on_click(Msg::Selected(Act::Start)),
                         )
                         .child(
                             icon_button("stop", "square", self.tr("Stop", "Stoppen"))
                                 .disabled(none)
-                                .on_click(Msg::Stop),
+                                .on_click(Msg::Selected(Act::Stop)),
                         )
                         .child(
                             icon_button("restart", "rotate-cw", self.tr("Restart", "Neu starten"))
                                 .disabled(none)
-                                .on_click(Msg::Restart),
+                                .on_click(Msg::Selected(Act::Restart)),
                         )
                         .child(
                             icon_button(
@@ -1249,40 +1239,32 @@ impl Dotnets {
             )
     }
 
-    fn ask_dialog(&self) -> Option<Dialog<Msg>> {
-        match self.ask.as_ref()? {
-            Ask::Group {
-                name,
-                picked,
-                error,
-            } => {
-                let options: Vec<String> = self.data.servers.iter().map(Entry::long_name).collect();
-                let body = v_flex()
-                    .gap(px(8.))
-                    .child(
-                        input("group-name")
-                            .placeholder(self.tr("Name", "Name"))
-                            .value(name.clone())
-                            .on_change(Msg::GroupName),
-                    )
-                    .child(
-                        combobox("group-servers")
-                            .options(options)
-                            .selected(picked.clone())
-                            .on_change(Msg::GroupPick),
-                    )
-                    .child(text(error.clone()).text_color(rgb(0xd03030)));
-                Some(
-                    Dialog::new(
-                        "group",
-                        self.tr("New group", "Neue Gruppe"),
-                        Msg::Close,
-                        body,
-                    )
-                    .ok(self.tr("Create", "Anlegen"), Msg::GroupSave),
-                )
-            }
-        }
+    fn group_dialog(&self) -> Option<Dialog<Msg>> {
+        let NewGroup {
+            name,
+            picked,
+            error,
+        } = self.new_group.as_ref()?;
+        let options: Vec<String> = self.data.servers.iter().map(Entry::long_name).collect();
+        let body = v_flex()
+            .gap(px(8.))
+            .child(
+                input("group-name")
+                    .placeholder(self.tr("Name", "Name"))
+                    .value(name.clone())
+                    .on_change(Msg::GroupName),
+            )
+            .child(
+                combobox("group-servers")
+                    .options(options)
+                    .selected(picked.clone())
+                    .on_change(Msg::GroupPick),
+            )
+            .child(text(error.clone()).text_color(rgb(0xd03030)));
+        let title = self.tr("New group", "Neue Gruppe");
+        let dialog = Dialog::new("group", title, Msg::Close, body)
+            .ok(self.tr("Create", "Anlegen"), Msg::GroupSave);
+        Some(dialog)
     }
 }
 
