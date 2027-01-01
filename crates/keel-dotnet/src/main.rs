@@ -143,6 +143,20 @@ impl Dotnets {
         Dotnet::new(program, std::env::vars_os().collect()).with_grace(self.data.grace())
     }
 
+    /// Why no group can be made under `name`.
+    fn refused_group_name(&self, name: &str) -> Option<String> {
+        if name.is_empty() {
+            Some(self.tr("A name is needed.", "Ein Name ist nötig."))
+        } else if self.data.groups.iter().any(|g| g.name == name) {
+            Some(self.tr(
+                "A group of that name exists.",
+                "Eine Gruppe mit diesem Namen gibt es schon.",
+            ))
+        } else {
+            None
+        }
+    }
+
     fn save(&self, cx: &mut Context<Msg>) {
         if let Ok(data) = serde_json::to_value(&self.data) {
             cx.save(data);
@@ -671,6 +685,10 @@ impl Plugin for Dotnets {
                 }
             }
             Msg::GroupSave => {
+                let Some(group) = &self.new_group else {
+                    return;
+                };
+                let refusal = self.refused_group_name(group.name.trim());
                 let Some(NewGroup {
                     name,
                     picked,
@@ -680,13 +698,8 @@ impl Plugin for Dotnets {
                     return;
                 };
                 let name = name.trim().to_owned();
-                let used = self.data.groups.iter().any(|g| g.name == name);
-                if name.is_empty() || used {
-                    *error = if used {
-                        "A group of that name exists.".into()
-                    } else {
-                        "A name is needed.".into()
-                    };
+                if let Some(refusal) = refusal {
+                    *error = refusal;
                     return;
                 }
                 let servers = self
@@ -761,6 +774,20 @@ mod tests {
         // Drawing needs no process; the SDK turns these into the tree.
         let _ = (plugin.view("servers"), plugin.dialog(), plugin.content());
         assert_eq!(plugin.targets(None), [PathBuf::from("/s/a.csproj")]);
+    }
+
+    #[test]
+    fn says_in_german_why_a_group_name_is_refused() {
+        let mut plugin = Dotnets::new();
+        plugin.german = true;
+        plugin.data.groups.push(Grouping {
+            name: "g".into(),
+            servers: Vec::new(),
+        });
+        let refused = |name: &str| plugin.refused_group_name(name).unwrap();
+        assert_eq!(refused(""), "Ein Name ist nötig.");
+        assert_eq!(refused("g"), "Eine Gruppe mit diesem Namen gibt es schon.");
+        assert_eq!(plugin.refused_group_name("h"), None);
     }
 
     #[test]
