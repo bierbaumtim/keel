@@ -452,11 +452,18 @@ fn read<M>(mut reader: impl BufRead, sender: Sender<Incoming<M>>) {
     let _ = sender.send(Incoming::Closed);
 }
 
-struct Sent {
-    id: String,
+/// What a `view` says about a surface besides its tree; empty for a page.
+#[derive(Default, PartialEq)]
+struct Head {
+    /// The id of the dialog.
+    dialog: String,
     title: String,
     ok: Option<String>,
     busy: bool,
+}
+
+struct Sent {
+    head: Head,
     tree: Node,
 }
 
@@ -615,7 +622,12 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
         value: Value,
     ) -> Option<P::Msg> {
         // What was done in a dialog is not for the one that has taken its place.
-        if surface == DIALOG && self.dialog.as_ref().is_none_or(|sent| sent.id != of) {
+        if surface == DIALOG
+            && self
+                .dialog
+                .as_ref()
+                .is_none_or(|sent| sent.head.dialog != of)
+        {
             return None;
         }
         if surface == DIALOG && node.is_empty() {
@@ -702,36 +714,47 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
         self.writer.flush()
     }
 
+    /// Tells Keel of `tree`: what changed of the one it `has`, else all of it.
+    fn draw(
+        &mut self,
+        surface: &str,
+        has: Option<&Node>,
+        head: &Head,
+        tree: &Node,
+        handlers: Handlers<P::Msg>,
+    ) -> io::Result<()> {
+        let version = self.newest(surface) + 1;
+        let message = match has {
+            Some(old) => {
+                let patches = protocol::diff(old, tree);
+                (!patches.is_empty()).then(|| FromPlugin::Patch {
+                    version,
+                    surface: surface.into(),
+                    patches,
+                })
+            }
+            None => Some(FromPlugin::View {
+                version,
+                surface: surface.into(),
+                title: head.title.clone(),
+                ok: head.ok.clone(),
+                dialog: head.dialog.clone(),
+                busy: head.busy,
+                tree: tree.clone(),
+            }),
+        };
+        self.keep(surface, handlers, message.is_some());
+        message.map_or(Ok(()), |message| self.send(&message))
+    }
+
     fn draw_pages(&mut self) -> io::Result<()> {
         let pages: Vec<String> = self.pages.keys().cloned().collect();
         for page in pages {
             let mut handlers = Handlers::new();
             let tree = self.plugin.view(&page).render("~", &mut handlers);
-            let version = self.newest(&page);
-            let message = match self.pages.get(&page).and_then(Option::as_ref) {
-                None => Some(FromPlugin::View {
-                    version: version + 1,
-                    surface: page.clone(),
-                    title: String::new(),
-                    ok: None,
-                    dialog: String::new(),
-                    busy: false,
-                    tree: tree.clone(),
-                }),
-                Some(old) => {
-                    let patches = protocol::diff(old, &tree);
-                    (!patches.is_empty()).then(|| FromPlugin::Patch {
-                        version: version + 1,
-                        surface: page.clone(),
-                        patches,
-                    })
-                }
-            };
-            self.keep(&page, handlers, message.is_some());
-            if let Some(message) = message {
-                self.send(&message)?;
-                self.pages.insert(page, Some(tree));
-            }
+            let has = self.pages.get_mut(&page).and_then(Option::take);
+            self.draw(&page, has.as_ref(), &Head::default(), &tree, handlers)?;
+            self.pages.insert(page, Some(tree));
         }
         Ok(())
     }
@@ -742,50 +765,25 @@ impl<P: Plugin, W: Write> Runtime<P, W> {
             self.dismissed = None;
         }
         let Some(dialog) = dialog.filter(|d| self.dismissed.as_ref() != Some(&d.id)) else {
-            if let Some(Sent { id, .. }) = self.dialog.take() {
+            if let Some(sent) = self.dialog.take() {
+                let id = sent.head.dialog;
                 self.send(&FromPlugin::CloseDialog { id })?;
             }
             return Ok(());
         };
         let mut handlers = Handlers::new();
         let tree = dialog.body.render("~", &mut handlers);
-        let version = self.newest(DIALOG);
-        let ok = dialog.ok.map(|(label, _)| label);
-        let message = match &self.dialog {
-            Some(old)
-                if old.id == dialog.id
-                    && old.title == dialog.title
-                    && old.ok == ok
-                    && old.busy == dialog.busy =>
-            {
-                let patches = protocol::diff(&old.tree, &tree);
-                (!patches.is_empty()).then(|| FromPlugin::Patch {
-                    version: version + 1,
-                    surface: DIALOG.into(),
-                    patches,
-                })
-            }
-            _ => Some(FromPlugin::View {
-                version: version + 1,
-                surface: DIALOG.into(),
-                title: dialog.title.clone(),
-                ok: ok.clone(),
-                dialog: dialog.id.clone(),
-                busy: dialog.busy,
-                tree: tree.clone(),
-            }),
+        let head = Head {
+            dialog: dialog.id,
+            title: dialog.title,
+            ok: dialog.ok.map(|(label, _)| label),
+            busy: dialog.busy,
         };
-        self.keep(DIALOG, handlers, message.is_some());
-        if let Some(message) = message {
-            self.send(&message)?;
-            self.dialog = Some(Sent {
-                id: dialog.id,
-                title: dialog.title,
-                busy: dialog.busy,
-                ok,
-                tree,
-            });
-        }
+        // Another head is not said by a patch.
+        let has = self.dialog.take().filter(|sent| sent.head == head);
+        let has = has.as_ref().map(|sent| &sent.tree);
+        self.draw(DIALOG, has, &head, &tree, handlers)?;
+        self.dialog = Some(Sent { head, tree });
         Ok(())
     }
 }

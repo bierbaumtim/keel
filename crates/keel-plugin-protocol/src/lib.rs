@@ -629,6 +629,32 @@ impl Node {
         self.events.iter().any(|name| name == event)
     }
 
+    /// Compares in place: this runs for every element of every drawing.
+    fn same_but_for_children(&self, other: &Node) -> bool {
+        // Named one by one, so that a new field cannot be forgotten.
+        let Node {
+            id,
+            kind,
+            props,
+            style,
+            hover,
+            active,
+            events,
+            menu,
+            drag,
+            children: _,
+        } = self;
+        *id == other.id
+            && *kind == other.kind
+            && *props == other.props
+            && *style == other.style
+            && *hover == other.hover
+            && *active == other.active
+            && *events == other.events
+            && *menu == other.menu
+            && *drag == other.drag
+    }
+
     /// The node without its children.
     fn shallow(&self) -> Node {
         Node {
@@ -680,7 +706,7 @@ fn compare(old: &Node, new: &Node, patches: &mut Vec<Patch>) {
         });
         return;
     }
-    if old.shallow() != new.shallow() {
+    if !old.same_but_for_children(new) {
         patches.push(Patch::Update {
             node: new.shallow(),
         });
@@ -735,70 +761,22 @@ fn count(depth: usize, nodes: &mut usize) -> Result<(), TreeError> {
     }
 }
 
-/// The patches still to apply, found by the id of the node each is for. A patch
-/// is large, so they stay where they are and only their places are grouped.
-struct Waiting {
-    patches: Vec<Option<Patch>>,
-    by_id: HashMap<String, Places>,
-}
-
-/// Almost every node has one patch, which then needs no list of its own.
-enum Places {
-    One(usize),
-    Many(Vec<usize>),
-}
-
-impl Waiting {
-    fn new(patches: Vec<Patch>) -> Self {
-        let mut by_id = HashMap::<String, Places>::with_capacity(patches.len());
-        for (at, patch) in patches.iter().enumerate() {
-            let id = match patch {
-                Patch::Update { node } => &node.id,
-                Patch::Replace { id, .. } => id,
-            };
-            match by_id.get_mut(id) {
-                None => drop(by_id.insert(id.clone(), Places::One(at))),
-                Some(places @ Places::One(_)) => {
-                    if let Places::One(first) = *places {
-                        *places = Places::Many(vec![first, at]);
-                    }
-                }
-                Some(Places::Many(places)) => places.push(at),
-            }
-        }
-        Self {
-            patches: patches.into_iter().map(Some).collect(),
-            by_id,
-        }
-    }
-
-    fn apply_to(&mut self, node: &mut Node) {
-        // A replacement may have another id, which may have patches of its own.
-        while let Some(places) = self.by_id.remove(&node.id) {
-            let places = match places {
-                Places::One(at) => &[at][..],
-                Places::Many(ref places) => places,
-            };
-            for &at in places {
-                match self.patches.get_mut(at).and_then(Option::take) {
-                    Some(Patch::Update { node: mut new }) => {
-                        new.children = std::mem::take(&mut node.children);
-                        *node = new;
-                    }
-                    Some(Patch::Replace { node: new, .. }) => *node = new,
-                    None => {}
-                }
-            }
-        }
-    }
-}
+/// The patches still to apply, by the id of the node each is for.
+type Waiting = HashMap<String, Vec<Patch>>;
 
 /// Applies the patches in one pass over the tree. After an error the tree is not
 /// to be trusted.
 pub fn apply(tree: &mut Node, patches: Vec<Patch>) -> Result<(), TreeError> {
-    let mut waiting = Waiting::new(patches);
+    let mut waiting = Waiting::new();
+    for patch in patches {
+        let (Patch::Update {
+            node: Node { id, .. },
+        }
+        | Patch::Replace { id, .. }) = &patch;
+        waiting.entry(id.clone()).or_default().push(patch);
+    }
     visit(tree, &mut waiting, 1, &mut 0)?;
-    match waiting.by_id.into_keys().next() {
+    match waiting.into_keys().next() {
         Some(id) => Err(TreeError::NoSuchNode(id)),
         None => Ok(()),
     }
@@ -812,7 +790,18 @@ fn visit(
     depth: usize,
     nodes: &mut usize,
 ) -> Result<(), TreeError> {
-    waiting.apply_to(node);
+    // A replacement may have another id, which may have patches of its own.
+    while let Some(patches) = waiting.remove(&node.id) {
+        for patch in patches {
+            match patch {
+                Patch::Update { node: mut new } => {
+                    new.children = std::mem::take(&mut node.children);
+                    *node = new;
+                }
+                Patch::Replace { node: new, .. } => *node = new,
+            }
+        }
+    }
     count(depth, nodes)?;
     node.children
         .iter_mut()
